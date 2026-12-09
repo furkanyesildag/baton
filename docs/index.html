@@ -8,6 +8,7 @@
 <meta name="keywords" content="multi-agent orchestration, AI agent team, lead agent, terminal dashboard, Claude Code, Codex CLI, Google Antigravity, agy, Gemini CLI, MCP server, AGENTS.md, CLAUDE.md, coding agents, agent handoff, AI code review">
 <link rel="canonical" href="https://furkanyesildag.github.io/headagent/">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/logo.png">
 <meta property="og:type" content="website">
 <meta property="og:title" content="headagent: put one coding agent in charge of the others">
 <meta property="og:description" content="A lead agent on any model plans the work; Claude Code, Codex, Antigravity and Gemini CLI do it; an optional auditor checks the lead. Watch it live in your terminal.">
@@ -49,6 +50,8 @@
 
   header.top { display: flex; justify-content: space-between; align-items: baseline; padding: 26px 0 0; font-size: 15px; }
   header.top .name { font-family: var(--mono); font-weight: 700; text-decoration: none; letter-spacing: -.01em; }
+  header.top .name { display: inline-flex; align-items: baseline; gap: 7px; color: inherit; }
+  header.top .name .mark { width: 16px; height: 21px; align-self: center; position: relative; top: -1px; }
   header.top .name small { font-weight: 400; color: var(--faint); margin-left: 6px; }
   header.top nav a { color: var(--soft); margin-left: 18px; text-decoration: none; }
   header.top nav a:hover { color: var(--mark); }
@@ -110,7 +113,7 @@
 
 <div class="col">
   <header class="top">
-    <a class="name" href="./">headagent<small>v0.5</small></a>
+    <a class="name" href="./"><svg class="mark" viewBox="22 10 80 106" aria-hidden="true"><path d="M44 48 V102 M44 86 Q44 66 66 66 Q88 66 88 86 V102" fill="none" stroke="currentColor" stroke-width="15" stroke-linecap="round"/><circle cx="44" cy="25" r="14" fill="var(--mark)"/></svg>headagent<small>v0.5</small></a>
     <nav>
       <a class="opt" href="#run">A real run</a>
       <a class="opt" href="#tested">What's tested</a>
