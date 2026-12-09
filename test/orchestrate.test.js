@@ -27,8 +27,14 @@ function team(names = ['alpha', 'beta', 'gamma']) {
 
 test('built-in runners use each CLI\'s headless flags', () => {
   const ctx = { tmp: join('/tmp', 'x') };
-  assert.deepEqual(getRunner('claude').args('P', 'write', ctx), ['-p', 'P', '--output-format', 'json', '--permission-mode', 'acceptEdits']);
-  assert.deepEqual(getRunner('claude').args('P', 'read', ctx).slice(-1), ['plan']);
+  assert.deepEqual(getRunner('claude').args('P', 'write', ctx).slice(0, 6), ['-p', 'P', '--output-format', 'json', '--permission-mode', 'acceptEdits']);
+  assert.match(getRunner('claude').args('P', 'write', ctx)[7], /Bash\(npm test:\*\),.*Bash\(git diff:\*\)/);
+  assert.ok(!getRunner('claude').args('P', 'write', ctx)[7].includes('Bash(rm'));
+  assert.deepEqual(getRunner('claude').args('P', 'read', ctx).slice(4), ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit']);
+  const extra = { agents: { claude: { args: { write: ['--allowedTools', 'Bash(npm test:*)'] } }, codex: { args: ['-m', 'o4'] } } };
+  assert.deepEqual(getRunner('claude', extra).args('P', 'write', ctx).slice(-2), ['--allowedTools', 'Bash(npm test:*)']);
+  assert.deepEqual(getRunner('claude', extra).args('P', 'read', ctx).slice(-1), ['Edit,Write,MultiEdit,NotebookEdit']);
+  assert.deepEqual(getRunner('codex', extra).args('P', 'read', ctx).slice(-3), ['-m', 'o4', 'P'], 'prompt stays last');
   assert.deepEqual(getRunner('codex').args('P', 'read', ctx), ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--output-last-message', join('/tmp', 'x', 'last-message.txt'), 'P']);
   assert.ok(getRunner('codex').args('P', 'write', ctx).includes('workspace-write'));
   assert.ok(getRunner('codex').args('P', 'yolo', ctx).includes('--dangerously-bypass-approvals-and-sandbox'));

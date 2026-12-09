@@ -1,4 +1,4 @@
-<!-- baton:generated hash:b45258e79c43 · source of truth is .baton/ — edit there, then run `baton sync` -->
+<!-- baton:generated hash:68bfafeee51e · source of truth is .baton/ — edit there, then run `baton sync` -->
 # baton
 
 The team layer for AI coding agents: one portable context (`.baton/`) rendered into every agent's native instruction files, session handoffs (Claude Code / Codex transcripts, Antigravity brain artifacts), a file-based agent bus (messages + task board), headless orchestration across vendors (delegate / fanout / relay / work), and an MCP server exposing all of it.
@@ -19,7 +19,9 @@ The team layer for AI coding agents: one portable context (`.baton/`) rendered i
 - `src/bus.js` — agent bus: lock, messages, cursors, presence, task board
 - `src/runners.js` — headless runners per CLI (flags per mode), custom runners, depth guard
 - `src/orchestrate.js` — delegate / fanout / relay (roles, verdict loop) / work
+- `src/setup.js` — `baton setup` (wire MCP into each agent's config, with backups) and `baton doctor`
 - `src/mcp.js` — dependency-free async MCP stdio server; `src/cli.js` — CLI
+- `docs/` — landing page + brand assets (`scripts/demo-svg.mjs` renders the README demo from `docs/assets/demo.json`, taken from a real run)
 - `spec/` — the bundle format spec + JSON schema
 
 ## Conventions

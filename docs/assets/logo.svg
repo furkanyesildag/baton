@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="baton logo">
+  <defs>
+    <linearGradient id="b" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#F97316"/>
+      <stop offset="0.5" stop-color="#E11D48"/>
+      <stop offset="1" stop-color="#6366F1"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="#0B0F17"/>
+  <path d="M30 92 C 30 52, 98 76, 98 36" fill="none" stroke="url(#b)" stroke-opacity="0.35" stroke-width="10" stroke-linecap="round"/>
+  <path d="M30 92 C 30 52, 98 76, 98 36" fill="none" stroke="url(#b)" stroke-width="10" stroke-linecap="round" stroke-dasharray="18 10"/>
+  <circle cx="30" cy="92" r="13" fill="#F97316"/>
+  <circle cx="64" cy="64" r="13" fill="#E11D48"/>
+  <circle cx="98" cy="36" r="13" fill="#6366F1"/>
+  <rect x="50" y="58" width="28" height="12" rx="6" fill="#fff" transform="rotate(-38 64 64)"/>
+</svg>

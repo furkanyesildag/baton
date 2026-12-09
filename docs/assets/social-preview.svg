@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" role="img" aria-label="baton — the team layer for AI coding agents">
+  <defs>
+    <linearGradient id="b" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#F97316"/><stop offset="0.5" stop-color="#E11D48"/><stop offset="1" stop-color="#6366F1"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.2" cy="0.5" r="0.7">
+      <stop offset="0" stop-color="#E11D48" stop-opacity="0.22"/><stop offset="1" stop-color="#0B0F17" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#ffffff" stroke-opacity="0.04"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="640" fill="#0B0F17"/>
+  <rect width="1280" height="640" fill="url(#grid)"/>
+  <rect width="1280" height="640" fill="url(#glow)"/>
+  <g transform="translate(110 192) scale(2)">
+    <path d="M30 92 C 30 52, 98 76, 98 36" fill="none" stroke="url(#b)" stroke-opacity="0.35" stroke-width="10" stroke-linecap="round"/>
+    <path d="M30 92 C 30 52, 98 76, 98 36" fill="none" stroke="url(#b)" stroke-width="10" stroke-linecap="round" stroke-dasharray="18 10">
+    </path>
+    <circle cx="30" cy="92" r="13" fill="#F97316"/>
+    <circle cx="64" cy="64" r="13" fill="#E11D48"/>
+    <circle cx="98" cy="36" r="13" fill="#6366F1"/>
+    <rect x="50" y="58" width="28" height="12" rx="6" fill="#fff" transform="rotate(-38 64 64)"/>
+  </g>
+  <g transform="translate(0 120)" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
+    <text x="440" y="178" fill="#F9FAFB" font-size="104" font-weight="800" letter-spacing="-3">baton</text>
+    <text x="444" y="232" fill="#CBD5E1" font-size="34" font-weight="500">The team layer for AI coding agents</text>
+    <g font-size="20" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
+      <rect x="444" y="268" width="150" height="40" rx="20" fill="#F97316" fill-opacity="0.14" stroke="#F97316" stroke-opacity="0.5"/>
+      <text x="519" y="294" fill="#FDBA74" text-anchor="middle">Claude Code</text>
+      <rect x="606" y="268" width="104" height="40" rx="20" fill="#E5E7EB" fill-opacity="0.08" stroke="#E5E7EB" stroke-opacity="0.35"/>
+      <text x="658" y="294" fill="#E5E7EB" text-anchor="middle">Codex</text>
+      <rect x="722" y="268" width="156" height="40" rx="20" fill="#6366F1" fill-opacity="0.16" stroke="#6366F1" stroke-opacity="0.55"/>
+      <text x="800" y="294" fill="#A5B4FC" text-anchor="middle">Antigravity</text>
+      <rect x="890" y="268" width="136" height="40" rx="20" fill="#3B82F6" fill-opacity="0.14" stroke="#3B82F6" stroke-opacity="0.5"/>
+      <text x="958" y="294" fill="#93C5FD" text-anchor="middle">Gemini CLI</text>
+      <rect x="1038" y="268" width="110" height="40" rx="20" fill="#E11D48" fill-opacity="0.12" stroke="#E11D48" stroke-opacity="0.45"/>
+      <text x="1093" y="294" fill="#FDA4AF" text-anchor="middle">+ more</text>
+    </g>
+    <text x="444" y="352" fill="#64748B" font-size="20">share context · message each other · delegate · cross-review · hand off</text>
+  </g>
+  <text x="444" y="530" fill="#94A3B8" font-size="26" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">github.com/furkanyesildag/baton · MIT · zero dependencies</text>
+</svg>

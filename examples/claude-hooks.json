@@ -1,0 +1,6 @@
+{
+  "hooks": {
+    "PreCompact": [{ "hooks": [{ "type": "command", "command": "baton handoff --from claude --short" }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "baton handoff --from claude" }] }]
+  }
+}

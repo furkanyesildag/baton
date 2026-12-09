@@ -32,12 +32,25 @@ function lastJson(stdout) {
   return null;
 }
 
+// In write mode Claude may edit files and run the usual verify commands (tests, linters,
+// read-only git) — parity with Codex's sandboxed workspace-write, without arbitrary shell.
+const CLAUDE_VERIFY_TOOLS = [
+  'npm test', 'npm run test', 'npm run lint', 'npm run build', 'npx tsc', 'pnpm test', 'pnpm run', 'yarn test', 'yarn run', 'bun test',
+  'node --test', 'pytest', 'python -m pytest', 'go test', 'go vet', 'cargo test', 'cargo check', 'cargo clippy', 'make test',
+  'git status', 'git diff', 'git log', 'git show',
+].map((c) => `Bash(${c}:*)`).join(',');
+
 export const RUNNERS = {
   claude: {
     label: 'Claude Code',
     bin: 'claude',
-    args: (prompt, mode) => ['-p', prompt, '--output-format', 'json',
-      '--permission-mode', { read: 'plan', write: 'acceptEdits', yolo: 'bypassPermissions' }[mode]],
+    // read: normal permissions with every editing tool removed (anything needing approval is
+    // denied in -p mode). Verified against Claude Code 2.1: edits and shell writes are refused.
+    args: (prompt, mode) => ['-p', prompt, '--output-format', 'json', ...{
+      read: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit'],
+      write: ['--permission-mode', 'acceptEdits', '--allowedTools', CLAUDE_VERIFY_TOOLS],
+      yolo: ['--permission-mode', 'bypassPermissions'],
+    }[mode]],
     parse(stdout) {
       const j = lastJson(stdout);
       if (!j) return { output: stdout.trim() };
@@ -126,7 +139,21 @@ export function getRunner(agent, manifest = {}) {
   const base = RUNNERS[agent];
   const ov = manifest.agents?.[agent];
   if (!base && !ov?.command) throw new Error(`Unknown agent "${agent}". Known: ${RUNNER_IDS.join(', ')} (or add one under "agents" in .baton/baton.json)`);
-  if (!ov?.command) return { id: agent, ...base };
+  if (!ov?.command) {
+    // Built-in runner, optionally with extra per-repo flags, e.g.
+    // "claude": { "args": ["--allowedTools", "Bash(npm test:*)"] }, or per mode: { "args": { "write": [...] } }
+    const extra = ov?.args;
+    if (!extra) return { id: agent, ...base };
+    return {
+      id: agent, ...base,
+      args: (prompt, mode, ctx) => {
+        const add = Array.isArray(extra) ? extra : extra[mode] || [];
+        const a = base.args(prompt, mode, ctx);
+        // Keep the prompt last for CLIs that take it positionally (codex exec).
+        return a.at(-1) === prompt && agent === 'codex' ? [...a.slice(0, -1), ...add, prompt] : [...a, ...add];
+      },
+    };
+  }
   const [bin, ...tmpl] = ov.command;
   return {
     id: agent,

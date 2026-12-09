@@ -1,0 +1,139 @@
+// `baton setup` wires the baton MCP server into every agent installed on this machine.
+// `baton doctor` reports what is installed, what is wired, and what to fix.
+
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { hasBundle } from './bundle.js';
+import { listAgents, listTasks } from './bus.js';
+import { checkBundle } from './ops.js';
+import { onPath, resolveWindowsCommand } from './runners.js';
+import { readText, writeText } from './util/fs.js';
+
+const home = () => process.env.BATON_HOME || homedir();
+
+/** How agents should launch baton: the global install if present, else npx from GitHub. */
+export function serverCommand() {
+  if (onPath('baton')) return { command: 'baton', args: ['mcp'] };
+  return { command: 'npx', args: ['-y', 'github:furkanyesildag/baton', 'mcp'] };
+}
+
+function readJson(p) {
+  const t = readText(p);
+  if (t == null || !t.trim()) return {};
+  try { return JSON.parse(t); } catch { throw new Error(`${p} is not valid JSON; fix it or add baton by hand.`); }
+}
+
+function backup(p) {
+  if (existsSync(p) && !existsSync(`${p}.baton.bak`)) copyFileSync(p, `${p}.baton.bak`);
+}
+
+function jsonClient(id, label, file, { detect, extra = {} }) {
+  return {
+    id, label, file,
+    detect,
+    wired: () => Boolean(readJson(file()).mcpServers?.baton),
+    install(cmd, { dryRun }) {
+      const cfg = readJson(file());
+      if (cfg.mcpServers?.baton) return 'already configured';
+      if (dryRun) return `would add mcpServers.baton to ${file()}`;
+      backup(file());
+      cfg.mcpServers = { ...(cfg.mcpServers || {}), baton: { ...cmd, ...extra } };
+      writeText(file(), JSON.stringify(cfg, null, 2) + '\n');
+      return `added to ${file()}`;
+    },
+  };
+}
+
+const codexToml = () => join(process.env.CODEX_HOME || join(home(), '.codex'), 'config.toml');
+
+function run(bin, args, opts = {}) {
+  const w = process.platform === 'win32' ? resolveWindowsCommand(bin, args) : { command: bin, args };
+  if (!w) return { status: null, stdout: '', stderr: `${bin} not found` };
+  return spawnSync(w.command, w.args, { encoding: 'utf8', timeout: 20_000, shell: Boolean(w.shell), ...opts });
+}
+
+export const CLIENTS = [
+  {
+    id: 'claude',
+    label: 'Claude Code',
+    file: () => join(home(), '.claude.json'),
+    detect: () => onPath('claude'),
+    wired() {
+      const cfg = readJson(join(home(), '.claude.json'));
+      return Boolean(cfg.mcpServers?.baton || Object.values(cfg.projects || {}).some((p) => p?.mcpServers?.baton));
+    },
+    install(cmd, { dryRun }) {
+      if (this.wired()) return 'already configured';
+      const args = ['mcp', 'add', '--scope', 'user', 'baton', '--', cmd.command, ...cmd.args];
+      if (dryRun) return `would run: claude ${args.join(' ')}`;
+      const r = run('claude', args);
+      if (r.status !== 0) throw new Error(`claude mcp add failed: ${(r.stderr || r.stdout || '').trim().split('\n').pop()}`);
+      return 'added with `claude mcp add --scope user`';
+    },
+  },
+  {
+    id: 'codex',
+    label: 'Codex CLI',
+    file: codexToml,
+    detect: () => onPath('codex') || existsSync(join(process.env.CODEX_HOME || join(home(), '.codex'))),
+    wired: () => /^\s*\[mcp_servers\.baton\]/m.test(readText(codexToml()) || ''),
+    install(cmd, { dryRun }) {
+      if (this.wired()) return 'already configured';
+      const block = `\n[mcp_servers.baton]\ncommand = ${JSON.stringify(cmd.command)}\nargs = ${JSON.stringify(cmd.args)}\ntool_timeout_sec = 1800\n`;
+      if (dryRun) return `would append [mcp_servers.baton] to ${codexToml()}`;
+      backup(codexToml());
+      writeText(codexToml(), (readText(codexToml()) || '').replace(/\s*$/, '\n') + block);
+      return `added to ${codexToml()}`;
+    },
+  },
+  jsonClient('antigravity', 'Antigravity', () => join(home(), '.gemini', 'config', 'mcp_config.json'), {
+    detect: () => onPath('agy') || existsSync(join(home(), '.gemini', 'antigravity')) || existsSync(join(home(), '.gemini', 'antigravity-cli')),
+  }),
+  jsonClient('gemini', 'Gemini CLI', () => join(home(), '.gemini', 'settings.json'), {
+    detect: () => onPath('gemini'),
+    extra: { timeout: 1_800_000 },
+  }),
+  jsonClient('cursor', 'Cursor', () => join(home(), '.cursor', 'mcp.json'), {
+    detect: () => onPath('cursor-agent') || existsSync(join(home(), '.cursor')),
+  }),
+];
+
+export function setup({ only, dryRun = false } = {}) {
+  const cmd = serverCommand();
+  const results = [];
+  for (const c of CLIENTS) {
+    if (only?.length && !only.includes(c.id)) continue;
+    if (!only?.length && !c.detect()) { results.push({ id: c.id, label: c.label, status: 'skipped', detail: 'not installed' }); continue; }
+    try {
+      const detail = c.install(cmd, { dryRun });
+      results.push({ id: c.id, label: c.label, status: detail === 'already configured' ? 'ok' : dryRun ? 'planned' : 'added', detail });
+    } catch (e) {
+      results.push({ id: c.id, label: c.label, status: 'error', detail: e.message });
+    }
+  }
+  return { command: cmd, results };
+}
+
+function version(bin) {
+  if (!onPath(bin)) return null;
+  const r = run(bin, ['--version'], { timeout: 8000 });
+  return (r.stdout || r.stderr || '').trim().split('\n')[0].slice(0, 60) || 'installed';
+}
+
+const BINS = { claude: 'claude', codex: 'codex', antigravity: 'agy', gemini: 'gemini', cursor: 'cursor-agent' };
+
+export function doctor(root) {
+  const agents = CLIENTS.map((c) => {
+    let wired = false;
+    let error;
+    try { wired = c.wired(); } catch (e) { error = e.message; }
+    return { id: c.id, label: c.label, cli: version(BINS[c.id]), detected: c.detect(), wired, error };
+  });
+  const repo = { bundle: hasBundle(root), drift: null, git: false };
+  try { repo.git = execFileSync('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() === 'true'; } catch { /* not a repo */ }
+  if (repo.bundle) repo.drift = checkBundle(root).length;
+  const bus = { agents: listAgents(root).length, open: listTasks(root, { status: 'open' }).length, claimed: listTasks(root, { status: 'claimed' }).length };
+  return { node: process.version, server: serverCommand(), agents, repo, bus };
+}

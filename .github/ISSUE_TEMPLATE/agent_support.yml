@@ -1,0 +1,26 @@
+name: Agent support / format changed
+description: An agent changed its transcript format, CLI flags or rule files — or you want a new agent supported
+labels: [agents]
+body:
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      options: [Claude Code, Codex CLI, Antigravity (IDE), Antigravity CLI (agy), Gemini CLI, Cursor, Copilot, Windsurf, Cline, Other]
+    validations: { required: true }
+  - type: input
+    id: agent_version
+    attributes:
+      label: Agent version
+  - type: dropdown
+    id: area
+    attributes:
+      label: What is affected?
+      multiple: true
+      options: [Headless runner (relay/delegate/work), Session handoff, Rule files (sync/import), MCP setup, New agent request]
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: Error output, links to the agent's docs, and a REDACTED snippet of a transcript line if a format changed. Never paste secrets or private prompts.
+    validations: { required: true }

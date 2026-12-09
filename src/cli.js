@@ -6,6 +6,7 @@ import { completeTask, createTask, inbox, listAgents, listTasks, readLog, send, 
 import { serve } from './mcp.js';
 import { ROLES, defaultChain, delegate, fanout, manifestOf, parseChain, relay, work } from './orchestrate.js';
 import { installedAgents } from './runners.js';
+import { doctor, setup } from './setup.js';
 import { checkBundle, importFiles, initBundle, syncBundle } from './ops.js';
 import { agentLabel, listSessions, resolveSession } from './sessions/index.js';
 import { TARGETS, TARGET_IDS } from './targets.js';
@@ -50,9 +51,10 @@ ${bold('Context')} (one source of truth → every agent's native file)
   baton context [--path f]        Print merged context
   baton targets                   List supported agents
 
-${bold('MCP')}
-  baton mcp                       Run the MCP server (stdio)
-  baton mcp --setup               How to add it to Claude Code, Codex, Antigravity, Gemini CLI, Cursor
+${bold('Setup')}
+  baton setup                     Connect every installed agent to baton (MCP) in one go   ${dim('[--agent a,b] [--dry-run]')}
+  baton doctor                    What's installed, what's wired, what to fix
+  baton mcp                       Run the MCP server (stdio)   ${dim('· baton mcp --setup prints manual config')}
 
 Options: --cwd <dir>   -h, --help   -v, --version
 `;
@@ -104,6 +106,15 @@ const timeout = (args) => (args.timeout ? Number(args.timeout) * 1000 : undefine
 function printRun(r) {
   const head = `${r.ok ? green('✓') : red('✗')} ${bold(r.agent)} ${dim(`${Math.round(r.durationMs / 1000)}s`)}`;
   console.log(`\n${head}\n${r.ok ? r.output : red(r.error || 'failed')}${!r.ok && r.output ? `\n${r.output}` : ''}`);
+}
+
+/** First meaningful lines of an agent's answer, markdown stripped, cut at a word boundary. */
+export function previewLines(text, n = 3, width = 104) {
+  return String(text).split('\n')
+    .map((l) => l.replace(/^\s*#{1,6}\s+/, '').replace(/\*\*/g, '').replace(/`/g, '').trimEnd())
+    .filter((l) => l.trim() && !/^[-*_]{3,}$/.test(l.trim()))
+    .slice(0, n)
+    .map((l) => (l.length > width ? `${l.slice(0, width).replace(/\s+\S*$/, '')}…` : l));
 }
 
 function printMsg(m) {
@@ -282,7 +293,7 @@ const COMMANDS = {
         else {
           const v = e.verdict ? `  ${e.verdict === 'APPROVE' ? green('APPROVE') : yellow('CHANGES')}` : '';
           console.log(`${e.ok ? green('✓') : red('✗')} ${tag} ${dim(`${Math.round(e.durationMs / 1000)}s`)}${v}`);
-          const preview = (e.ok ? e.output : e.error || '').trim().split('\n').slice(0, 6).map((l) => dim(`     ${l.slice(0, 120)}`)).join('\n');
+          const preview = previewLines(e.ok ? e.output : e.error || '', e.verdict ? 4 : 3).map((l) => dim(`     ${l}`)).join('\n');
           if (preview) console.log(preview);
         }
       },
@@ -361,6 +372,37 @@ const COMMANDS = {
       msgs.forEach(printMsg);
       if (msgs.length) last = msgs.at(-1).seq;
     }
+  },
+
+
+  setup(args) {
+    const only = args.agent ? String(args.agent).split(',').map((s) => s.trim()) : undefined;
+    const { command, results } = setup({ only, dryRun: args['dry-run'] });
+    console.log(`${bold('baton setup')} ${dim(`· server: ${command.command} ${command.args.join(' ')}`)}\n`);
+    const icon = { added: green('✓'), ok: green('✓'), planned: cyan('→'), skipped: dim('·'), error: red('✗') };
+    for (const r of results) console.log(`  ${icon[r.status]} ${r.label.padEnd(12)} ${r.status === 'skipped' ? dim(r.detail) : r.detail}`);
+    const added = results.filter((r) => r.status === 'added').length;
+    if (results.some((r) => r.status === 'error')) process.exitCode = 1;
+    if (!args['dry-run']) console.log(`\n${added ? `${green('✓')} Restart those agents to load baton. ` : ''}Check anytime with ${cyan('baton doctor')}.`);
+  },
+
+  doctor(args, cwd) {
+    const d = doctor(cwd);
+    const ok = (b) => (b ? green('✓') : red('✗'));
+    console.log(`${bold('baton doctor')} ${dim(`· node ${d.node} · server: ${d.server.command} ${d.server.args.join(' ')}`)}\n`);
+    console.log(bold('Agents'));
+    for (const a of d.agents) {
+      const cli = a.cli ? green(a.cli) : dim('CLI not on PATH');
+      const mcp = a.error ? red(a.error) : a.wired ? green('MCP connected') : a.detected ? yellow('MCP not connected → baton setup') : dim('MCP not connected');
+      console.log(`  ${a.cli || a.wired ? ok(a.wired) : dim('·')} ${a.label.padEnd(12)} ${cli}  ·  ${mcp}`);
+    }
+    console.log(`\n${bold('This repo')}`);
+    console.log(`  ${ok(d.repo.git)} git repository`);
+    console.log(`  ${ok(d.repo.bundle)} .baton/ bundle${d.repo.bundle ? '' : dim(' → baton init')}`);
+    if (d.repo.bundle) console.log(`  ${ok(d.repo.drift === 0)} agent files in sync${d.repo.drift ? yellow(` (${d.repo.drift} drifted → baton sync)`) : ''}`);
+    console.log(`\n${bold('Bus')}  ${d.bus.agents} agent(s) seen · ${d.bus.open} open / ${d.bus.claimed} claimed task(s)`);
+    const runnable = d.agents.filter((a) => a.cli && ['claude', 'codex', 'antigravity', 'gemini'].includes(a.id)).length;
+    console.log(`\n${runnable >= 2 ? green('Ready for cross-agent relays.') : runnable === 1 ? yellow('One agent CLI found — install a second to relay across vendors.') : yellow('No agent CLI found on PATH.')}`);
   },
 
   async mcp(args) {

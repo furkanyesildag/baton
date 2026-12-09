@@ -1,42 +1,25 @@
 <div align="center">
 
-# 🏃 baton
+<a href="https://furkanyesildag.github.io/baton/"><img src="docs/assets/banner.svg" alt="baton: the team layer for AI coding agents" width="100%"></a>
 
-### The team layer for AI coding agents.
-
-**Make Claude Code, Codex, Antigravity and Gemini CLI work as one team** —
-they share one context, message each other, split work on a shared task board, delegate to each other headlessly, review each other's code, and hand off unfinished sessions.
-Local-first. Zero dependencies. One `npx` away.
+**Make Claude Code, Codex, Antigravity and Gemini CLI work as one team.**<br>
+They share one context, message each other, split work on a shared task board, delegate to and review each other headlessly, and hand off unfinished sessions.<br>
+Local-first · zero dependencies · MCP server included · MIT
 
 [![CI](https://github.com/furkanyesildag/baton/actions/workflows/ci.yml/badge.svg)](https://github.com/furkanyesildag/baton/actions/workflows/ci.yml)
 ![dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen)
 ![node ≥ 18](https://img.shields.io/badge/node-%E2%89%A518-blue)
 ![MCP server](https://img.shields.io/badge/MCP-server-8A2BE2)
+![Linux · macOS · Windows](https://img.shields.io/badge/os-linux%20%C2%B7%20macos%20%C2%B7%20windows-informational)
 ![license: MIT](https://img.shields.io/badge/license-MIT-black)
 
-[Quick start](#-quick-start) · [Orchestration](#-orchestration-agents-working-together) · [Agent bus](#-the-agent-bus) · [Handoffs](#-handoffs) · [Shared context](#-one-context-every-agent) · [MCP](#-mcp-server) · [Safety](#-safety-model) · [Spec](spec/BATON-SPEC.md)
+[Quick start](#-quick-start) · [Orchestration](#-orchestration-agents-working-together) · [Agent bus](#-the-agent-bus) · [Handoffs](#-handoffs) · [Shared context](#-one-context-every-agent) · [MCP](#-mcp-server) · [Safety](#-safety-model) · [Examples](examples/) · [Spec](spec/BATON-SPEC.md) · [Website](https://furkanyesildag.github.io/baton/)
+
+<img src="docs/assets/demo.svg" alt="Terminal recording of baton relay: Claude Code plans, implements and reviews a change; the review approves" width="100%">
+
+<sub>A real <code>baton relay</code> run, sped up: Claude Code wrote the plan (20s), implemented it and ran the 11 tests (29s), and reviewed the result (17s, APPROVE).<br>Use <code>--chain claude:plan,codex:implement,antigravity:review</code> to put a different vendor in each role.</sub>
 
 </div>
-
-```console
-$ baton relay "Add rate limiting to the API"
-Relay · claude:plan → codex:implement → antigravity:review  (⟲ up to 1 fix round)
-
-▶  1. claude:plan (read)
-✓  1. claude:plan 41s
-▶  2. codex:implement (write)
-✓  2. codex:implement 3m12s
-▶  3. antigravity:review (read)
-✓  3. antigravity:review 58s  CHANGES
-     1. Limiter keys on IP only — authenticated users behind a NAT share a bucket.
-▶  4. codex:fix (write)
-✓  4. codex:fix 1m05s
-▶  5. antigravity:review (read)
-✓  5. antigravity:review 37s  APPROVE
-
-Result: approved  · full log: .baton/runs/2026-12-09T14-02-11Z-relay-add-rate-limiting-to-the-api.md
-```
-<sub>Example run. Each step is a real, headless run of that vendor's own CLI in your repo — no API keys of ours, no proxy, no cloud.</sub>
 
 ---
 
@@ -64,16 +47,32 @@ Vendors have promised interoperable agent context, but there's no spec yet. **ba
 ```bash
 npm install -g github:furkanyesildag/baton      # or: npx -y github:furkanyesildag/baton <command>
 
+baton setup                      # connect baton's MCP server to every agent on this machine (backs up configs)
+baton doctor                     # what's installed, what's connected, what to fix
+
 cd your-repo
 baton init                       # import CLAUDE.md, AGENTS.md, Cursor/Copilot/Windsurf/Antigravity rules → .baton/
-baton agents                     # which agent CLIs can baton drive on this machine?
 
 baton relay "Add a /health endpoint with tests"          # plan → implement → cross-review
 baton fanout "Is there a race in src/queue.ts?" --to claude,codex,antigravity
 baton switch codex               # hit your Claude limit? continue in Codex, with full context
 ```
 
-Then give every agent the bus (one line each, see [MCP setup](#-mcp-server)) and they can coordinate on their own.
+After `baton setup`, every agent is on the bus, so you can simply ask one to coordinate the others ([lead-agent prompt](examples/lead-agent-prompt.md)).
+
+### ✅ Verified with real agents
+
+This isn't a mock-up. Each of these was run end to end against **real Claude Code 2.1.340** before v0.3.0:
+
+| Scenario | Result |
+|---|---|
+| `baton delegate claude "...is there a bug?"` (read) | found the bug; no files changed |
+| `baton delegate claude "fix it + add tests"` (write) | fixed it, wrote tests, ran `node --test` |
+| `baton work --as claude` on a board task | claimed it, did it, reported back to the creator's inbox |
+| `baton relay` plan → implement → review | **approved** in 66 s (the demo at the top) |
+| Claude Code using baton **over MCP** | joined the bus as `claude` automatically, messaged Codex, created a task for it |
+
+The Codex and Gemini runners follow those CLIs' official headless docs. The Antigravity (`agy`) runner follows its CLI reference and community guides. All three are unit-tested but haven't yet been run against the real CLIs by us. If your version behaves differently, override them ([custom runners](#custom-runners)) and please [open an issue](https://github.com/furkanyesildag/baton/issues/new?template=agent_support.yml).
 
 ## Supported agents
 
@@ -197,7 +196,8 @@ Never lose a session to a limit or compaction — Claude Code hook (`.claude/set
 ## 🔌 MCP server
 
 ```bash
-baton mcp --setup     # prints all of these
+baton setup           # does all of this for you: detects installed agents and edits their configs (with backups)
+baton mcp --setup     # or print the snippets and add them by hand
 ```
 
 <details open><summary><b>Claude Code</b></summary>
@@ -244,8 +244,8 @@ Resources: `baton://context`, `baton://handoff/latest`, `baton://tasks`.
 
 | Mode | Meaning | Claude Code | Codex | Antigravity | Gemini CLI |
 |---|---|---|---|---|---|
-| `read` *(default)* | inspect & answer only | `--permission-mode plan` | `--sandbox read-only` | `--mode plan` | `--approval-mode default` |
-| `write` | edit files in the workspace | `acceptEdits` | `--sandbox workspace-write` | `--mode accept-edits` | `auto_edit` |
+| `read` *(default)* | inspect & answer only | edit tools removed (`--disallowedTools Edit,Write,…`) | `--sandbox read-only` | `--mode plan` | `--approval-mode default` |
+| `write` | edit files, run tests/linters | `acceptEdits` + test/lint/git-read commands | `--sandbox workspace-write` | `--mode accept-edits` | `auto_edit` |
 | `yolo` | anything, no approvals | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--mode auto` | `yolo` |
 
 - `yolo` **cannot be requested by an agent over MCP** unless you start the server with `BATON_ALLOW_YOLO=1`.
@@ -256,13 +256,14 @@ Resources: `baton://context`, `baton://handoff/latest`, `baton://tasks`.
 
 ### Custom runners
 
-CLI flags drift. Override or add any agent in `.baton/baton.json` — this is also how you plug in Cursor's CLI, OpenCode, Aider, or an internal tool:
+CLI flags drift. Override or add any agent in `.baton/baton.json`. This is also how you plug in Cursor's CLI, OpenCode, Aider or an internal tool, or give a built-in runner extra flags (see [examples/custom-runners.json](examples/custom-runners.json)):
 
 ```json
 {
   "agents": {
     "cursor": { "command": ["cursor-agent", "-p", "{prompt}", "--output-format", "json"], "output": "json:result" },
-    "aider":  { "command": ["aider", "--yes", "--message", "{prompt}"], "output": "text" }
+    "aider":  { "command": ["aider", "--yes-always", "--message", "{prompt}"], "output": "text" },
+    "claude": { "args": { "write": ["--allowedTools", "Bash(make e2e:*)"] } }
   }
 }
 ```
@@ -300,7 +301,9 @@ CLI flags drift. Override or add any agent in `.baton/baton.json` — this is al
 
 PRs welcome — new targets, transcript readers and runners especially. `npm test` (no install step; there are no dependencies). See [CONTRIBUTING.md](CONTRIBUTING.md). The repo dogfoods itself: its own `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` are generated from `.baton/`.
 
-If baton saved you a re-explaining session, a ⭐ helps others find it.
+If baton saved you from re-explaining a task to yet another agent, a ⭐ helps others find it.
+
+[![Star History Chart](https://api.star-history.com/svg?repos=furkanyesildag/baton&type=Date)](https://star-history.com/#furkanyesildag/baton&Date)
 
 ## License
 

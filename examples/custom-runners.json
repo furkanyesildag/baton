@@ -1,0 +1,11 @@
+{
+  "version": "0.1",
+  "targets": ["claude", "agents", "cursor", "gemini", "copilot", "antigravity"],
+  "agents": {
+    "claude": { "args": { "write": ["--allowedTools", "Bash(make e2e:*),Bash(docker compose ps:*)"] } },
+    "codex": { "args": ["-c", "model_reasoning_effort=high"] },
+    "cursor": { "command": ["cursor-agent", "-p", "{prompt}", "--output-format", "json"], "output": "json:result" },
+    "aider": { "command": ["aider", "--yes-always", "--no-stream", "--message", "{prompt}"], "output": "text" },
+    "opencode": { "command": ["opencode", "run", "{prompt}"], "output": "text" }
+  }
+}

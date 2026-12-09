@@ -1,7 +1,8 @@
 {
   "name": "baton-ctx",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "The team layer for AI coding agents: Claude Code, Codex, Antigravity and Gemini CLI share one context, message each other, split tasks, delegate and review each other headlessly, and hand off sessions. Zero dependencies, MCP server included.",
+  "mcpName": "io.github.furkanyesildag/baton",
   "type": "module",
   "bin": {
     "baton": "bin/baton.js"
@@ -11,14 +12,16 @@
     "src",
     "spec",
     "llms.txt",
+    "server.json",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": ">=18"
   },
   "scripts": {
-    "test": "node --test test/bundle.test.js test/mcp.test.js test/sessions.test.js test/orchestrate.test.js test/antigravity.test.js",
+    "test": "node --test test/bundle.test.js test/mcp.test.js test/sessions.test.js test/orchestrate.test.js test/antigravity.test.js test/setup.test.js",
     "check": "node bin/baton.js --version"
   },
   "keywords": [
@@ -43,6 +46,10 @@
     "code-review",
     "model-context-protocol"
   ],
+  "homepage": "https://furkanyesildag.github.io/baton/",
+  "bugs": {
+    "url": "https://github.com/furkanyesildag/baton/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/furkanyesildag/baton.git"

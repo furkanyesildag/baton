@@ -1,0 +1,20 @@
+name: Bug report
+description: Something in baton doesn't work as documented
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: The command you ran, what you expected, and what you got.
+    validations: { required: true }
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `baton doctor`
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: baton version (`baton --version`) and OS
+    validations: { required: true }
