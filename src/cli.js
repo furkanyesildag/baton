@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { appendMemory, hasBundle, loadBundle, renderUnified } from './bundle.js';
 import { buildHandoff, listHandoffs, readHandoff, renderHandoff, resumePrompt, saveHandoff } from './handoff.js';
@@ -11,6 +12,9 @@ import { orgChart, resolveTeam, runTeam } from './team.js';
 import { demoRun, liveDashboard, loadTimeline, renderDashboard, snapshot } from './tui.js';
 import { claimFiles, listLeases, releaseFiles } from './bus.js';
 import { doctor, setup } from './setup.js';
+import { runBrief } from './brief.js';
+import { askRound, startWizard } from './start.js';
+import { Cancelled, confirm as askYes, input as askLine } from './prompt.js';
 import { checkBundle, importFiles, initBundle, syncBundle } from './ops.js';
 import { agentLabel, listSessions, resolveSession } from './sessions/index.js';
 import { TARGETS, TARGET_IDS } from './targets.js';
@@ -25,7 +29,8 @@ const HELP = `${bold('headagent')} ${dim(VERSION)} — context, handoffs and orc
 ${bold('Orchestrate')} (agents working together — Claude Code · Codex · Antigravity · Gemini)
   headagent team "<goal>"             A lead agent plans, assigns tasks to its team, reviews ⟲ follow-ups — live org chart
                                   ${dim('[--lead claude@claude-fable-5-2] [--members codex@gpt-5.5:backend,gemini@gemini-3-pro:tests]')}
-                                  ${dim('[--audit codex@gpt-5.5|auto] [--audit-rounds 1] [--team <name>] [--rounds 1] [--worktrees] [--dry-run] [--no-ui] [--demo]')}
+                                  ${dim('[--audit codex@gpt-5.5|auto] [--audit-rounds 1] [--team <name>] [--rounds 1] [--worktrees] [--no-grill] [--brief <file>] [--dry-run] [--no-ui] [--demo]')}
+                                  ${dim('In a terminal the lead first asks you about the goal (--no-grill skips it). `headagent` alone opens the start screen.')}
   headagent top                       Live dashboard: org chart, who does what, tasks, messages, cost   ${dim('[--once] [--replay <run>] [--demo]')}
   headagent relay "<goal>"            Plan → implement → cross-review ⟲ fix, each step by a different agent
                                   ${dim('[--chain claude:plan,codex:implement,antigravity:review] [--rounds 2]')}
@@ -70,7 +75,7 @@ Options: --cwd <dir>   -h, --help   -v, --version
 
 function parseArgs(argv) {
   const args = { _: [] };
-  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees']);
+  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees', 'no-grill']);
   const alias = { h: 'help', v: 'version', n: 'dry-run', f: 'follow' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -332,8 +337,16 @@ const COMMANDS = {
 
   async team(args, cwd) {
     if (args.demo) return runDemo();
-    const goal = args._.join(' ');
-    const team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members, audit: args.audit });
+    let goal = args._.join(' ');
+    const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && !process.env.CI);
+    let team;
+    let worktrees = Boolean(args.worktrees);
+    let grill = interactive && !args['no-grill'];
+    if (!goal && interactive && !args['dry-run'] && !args.lead && !args.members && !args.team) {
+      const w = await startWizard(cwd);
+      if (!w) { console.log(dim('Not started.')); return; }
+      ({ goal, team, worktrees, grill } = w);
+    } else team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members, audit: args.audit });
     const manifest = manifestOf(cwd);
     if (args['dry-run'] || !goal) {
       console.log(`${bold('Team')}\n${orgChart(team, manifest)}`);
@@ -359,8 +372,11 @@ const COMMANDS = {
     let finished = false;
     let runId = null;
     const auditRounds = args['audit-rounds'] === undefined ? 1 : Number(args['audit-rounds']);
-    const worktrees = Boolean(args.worktrees);
-    const job = runTeam(cwd, { goal, team, rounds, auditRounds, worktrees, timeoutMs: timeout(args), from: args.as || 'human', onEvent: (e) => { if (e.type === 'start') runId = e.runId; lines(e); } })
+    let brief = args.brief ? readFileSync(resolve(cwd, args.brief), 'utf8') : null;
+    let briefQa = [];
+    let briefUsage = null;
+    if (grill && !brief) ({ brief, briefQa, briefUsage } = await interviewLead(cwd, { goal, team, manifest, timeoutMs: timeout(args) }));
+    const job = runTeam(cwd, { goal, team, rounds, auditRounds, worktrees, brief, briefQa, briefUsage, timeoutMs: timeout(args), from: args.as || 'human', onEvent: (e) => { if (e.type === 'start') runId = e.runId; lines(e); } })
       .finally(() => { finished = true; });
     if (ui) {
       while (!runId && !finished) await sleep(50);
@@ -528,10 +544,32 @@ async function runDemo() {
   console.log(`\n${dim('That was a simulated run (no agents were called).')} Try it for real: ${cyan('headagent team "<goal>"')}`);
 }
 
+/** The lead studies the repo, asks the human its questions in rounds, and writes the brief. */
+async function interviewLead(cwd, { goal, team, manifest, timeoutMs }) {
+  console.log(`\n${cyan('◆')} ${bold(team.name)} ${dim(`(${team.agent}${team.model ? ` · ${team.model}` : ''})`)} is reading the repo and your goal before it plans…`);
+  let history = [];
+  const usage = { costUsd: 0, inputTokens: 0, outputTokens: 0 };
+  for (let attempt = 0; ; attempt++) {
+    const b = await runBrief(cwd, {
+      goal, lead: team, manifest, timeoutMs, history,
+      ask: (qs, meta) => askRound(qs, meta),
+      onEvent: (e) => { if (e.type === 'thinking' && e.round > 1) console.log(dim(`\n${team.name} is thinking about your answers…`)); },
+    });
+    for (const k of Object.keys(usage)) usage[k] += b.usage[k] || 0;
+    history = b.history;
+    console.log(`\n${bold('Brief')} ${dim(`· agreed with ${team.name}${usage.costUsd ? ` · $${usage.costUsd.toFixed(2)}` : ''}`)}\n${b.brief.split('\n').map((l) => `  ${l}`).join('\n')}\n`);
+    if (attempt >= 2 || await askYes('Go with this brief?', { def: true })) return { brief: b.brief, briefQa: history, briefUsage: usage };
+    const change = await askLine(`${bold('What should change?')} `);
+    history = [...history, [{ id: 'change', title: 'Change to the brief', question: 'The human read your brief and wants this changed', recommended: '', answer: change }]];
+  }
+}
+
 export async function main(argv) {
   const args = parseArgs(argv);
   if (args.version) { console.log(VERSION); return; }
-  const cmd = args._.shift();
+  let cmd = args._.shift();
+  // `headagent` alone in a terminal opens the start screen; `headagent help` shows the commands.
+  if (!cmd && !args.help && process.stdin.isTTY && process.stdout.isTTY && !process.env.CI) cmd = 'team';
   if (!cmd || args.help || cmd === 'help') { console.log(HELP); return; }
   const fn = COMMANDS[cmd];
   if (!fn) { console.error(`Unknown command "${cmd}".\n`); console.log(HELP); process.exitCode = 2; return; }
@@ -540,6 +578,7 @@ export async function main(argv) {
   try {
     await fn(args, cwd);
   } catch (e) {
+    if (e instanceof Cancelled) { console.error(dim('\nCancelled.')); process.exitCode = 130; return; }
     console.error(`${red('error')} ${e.message}`);
     if (process.env.HEADAGENT_DEBUG) console.error(e.stack);
     process.exitCode = 1;

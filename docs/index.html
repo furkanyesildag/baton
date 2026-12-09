@@ -148,6 +148,7 @@
     --audit codex@gpt-5.5</span></pre></div>
 
   <ol class="steps">
+    <li><b>The lead asks you first.</b> It studies the repo, looks up what it can, and asks you only the decisions: what should happen with empty input, should the CLI exit 1 or 2, is per-line output in scope. Each question comes with its recommended answer; Enter accepts it. The result is a brief with acceptance criteria that everyone after works from.</li>
     <li><b>The lead plans.</b> It reads the repository (it can't edit anything) and returns a plan: which member does what, in which order, and whether the task may edit files.</li>
     <li><b>The members work.</b> Tasks with no dependency between them run in parallel. By default only one task edits files at a time; with <code>--worktrees</code> each writer gets its own git worktree and they all work at once, and their changes are merged back when each one finishes. Each member gets the results of the tasks it waits on. Members can message each other and lease files on a shared bus while they work.</li>
     <li><b>The lead reviews.</b> It reads the members' reports and the real <code>git diff</code>, then approves or sends follow-up tasks for another round.</li>
@@ -227,7 +228,7 @@ Result: <span class="ok">approved</span> <span class="dim">· audit by auditor: 
     <li><b>Run for real with OpenCode:</b> a mixed team with OpenCode members and auditor on a local model, and read mode refusing to create a file.</li>
     <li><b>Run for real with Codex and Antigravity:</b> a team where Antigravity (Gemini 4) wrote the library, Codex wrote the CLI and OpenCode the docs, each in its own worktree, with Codex as auditor; and both in read and write mode on their own. Those runs found two real bugs, now fixed: headless Antigravity stopped silently when a command was denied, and Codex's sandbox can't run tests that spawn processes.</li>
     <li><b>Not run for real:</b> Gemini CLI. It no longer signs in personal Google accounts; use Antigravity for Gemini models.</li>
-    <li>57 tests run on Linux, macOS and Windows, on Node 18, 20 and 22.</li>
+    <li>65 tests run on Linux, macOS and Windows, on Node 18, 20 and 22.</li>
   </ul>
 
   <h2>Limits on what agents can do</h2>

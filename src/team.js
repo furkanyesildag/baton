@@ -157,6 +157,7 @@ export function planPrompt({ goal, lead, manifest, iso }) {
     rosterText(lead, manifest),
     '',
     'Study the repository (read-only — do not modify files) and split the goal into tasks for your team.',
+    'If the goal comes with a <brief> agreed with the human, it is binding: every acceptance criterion in it must be met.',
     '- Assign each task to the best-suited member by name. Play to their strengths and models; spread the work.',
     '- Every task must be self-contained: a member sees only its own prompt, the results of the tasks it depends on, and the repo.',
     iso
@@ -268,6 +269,7 @@ function reviewPrompt({ goal, lead, tasks, round, rounds, manifest }) {
     `<results>\n${results}\n</results>`,
     '',
     'Check the actual state of the repository (`git status`, `git diff`, read the changed files) and run the project\'s tests yourself. Do NOT modify files.',
+    'If the goal comes with a <brief> agreed with the human, it is binding: every acceptance criterion in it must be met.',
     'If a command fails only because of your own sandbox (EPERM or "operation not permitted" when spawning processes or opening sockets, a denied command), say so: that is a limit of where you run, not a defect in the code. Judge it from the code, the tests\' source and the other evidence, and do not ask for changes because of it alone.',
     'The FIRST line of your reply must be exactly `VERDICT: APPROVE` or `VERDICT: CHANGES`.',
     'Then write a short summary for the human: what was done, by whom, and anything left open.',
@@ -294,6 +296,7 @@ export function auditPrompt({ goal, lead, tasks, review, manifest, auditor }) {
     `<lead-final-review>\n${truncate(review || '(none)', 4000)}\n</lead-final-review>`,
     '',
     'Inspect the actual repository yourself (`git status`, `git diff`, read the changed files) and run the tests yourself — do not take the reports\' word for it. Do NOT modify files.',
+    'If the goal comes with a <brief> agreed with the human, it is binding: every acceptance criterion in it must be met.',
     'If a command fails only because of your own sandbox (EPERM or "operation not permitted" when spawning processes or opening sockets, a denied command), say so: that is a limit of where you run, not a defect in the code. Judge it from the code, the tests\' source and the other evidence, and do not ask for changes because of it alone.',
     'Check that the change fully meets the goal: correctness, edge cases, tests, security, unrelated changes, and claims in the reports or the lead\'s review that the diff does not back up.',
     'The FIRST line of your reply must be exactly `VERDICT: APPROVE` or `VERDICT: CHANGES`.',
@@ -313,7 +316,7 @@ export function newRunId(goal) {
  * Run a team on a goal.
  * @returns {Promise<{status, runId, tasks, review, report, costUsd}>}
  */
-export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false } = {}) {
+export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null } = {}) {
   if (!goal?.trim()) throw new Error('A team needs a goal.');
   const manifest = manifestOf(root);
   const lead = team || resolveTeam(root);
@@ -330,25 +333,30 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
       order: [...(lead.auditor ? [lead.auditor.name] : []), ...flat.map((f) => f.node.name)],
       audit: lead.auditor ? { status: 'pending', round: 0 } : null,
       tasks: [],
+      brief: brief ? truncate(brief, 8000) : null,
     });
   });
   send(root, { from: lead.name, to: '*', kind: 'status', text: `Team run started: ${truncate(goal, 200)}\n${orgChart(lead, manifest)}`, data: { run: runId } });
   emit({ type: 'start', runId });
+  if (briefUsage) setNode(root, runId, lead.name, {}, briefUsage);
+  // The prompts see the agreed brief as part of the goal; the record and the header keep the short goal.
+  const fullGoal = brief ? `${goal.trim()}\n\n<brief>\n${brief.trim()}\n</brief>` : goal;
+  if (brief) send(root, { from: lead.name, to: '*', kind: 'plan', text: `Brief agreed with ${from}${briefQa.length ? ` after ${briefQa.flat().length} question(s)` : ''}:\n\n${truncate(brief, 3000)}`, data: { run: runId } });
   const iso = Boolean(worktrees) && isGitRepo(root);
   if (worktrees && !iso) send(root, { from: 'headagent', to: '*', kind: 'status', text: 'Worktrees were requested, but this folder is not a git repository: writers will run one at a time.', data: { run: runId } });
   if (iso) updateRun(root, runId, (r) => { r.worktrees = true; });
 
-  let result = await leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso });
+  let result = await leadLoop(root, { goal: fullGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso });
   let audit = null;
   if (lead.auditor && result.status !== 'failed') {
     const allTasks = [...result.tasks];
     for (let i = 0; ; i++) {
-      audit = await runAudit(root, { goal, lead, tasks: allTasks, review: result.review, manifest, runId, emit, timeoutMs, round: i + 1 });
+      audit = await runAudit(root, { goal: fullGoal, lead, tasks: allTasks, review: result.review, manifest, runId, emit, timeoutMs, round: i + 1 });
       if (!audit.ok) { result = { ...result, status: 'failed' }; break; }
       if (audit.verdict === 'APPROVE') { result = { ...result, status: 'approved' }; break; }
       if (audit.verdict !== 'CHANGES' || i >= auditRounds) { result = { ...result, status: 'audit-rejected' }; break; }
       // Back to the lead: plan and run follow-ups for the auditor's points, then audit again.
-      const followGoal = `${goal}\n\nThe team already worked on this goal (see the repository and its uncommitted changes). An independent auditor (${lead.auditor.name}) rejected the result:\n\n<auditor-findings>\n${truncate(audit.output, 4000)}\n</auditor-findings>\n\nPlan ONLY the follow-up tasks needed to address every finding.`;
+      const followGoal = `${fullGoal}\n\nThe team already worked on this goal (see the repository and its uncommitted changes). An independent auditor (${lead.auditor.name}) rejected the result:\n\n<auditor-findings>\n${truncate(audit.output, 4000)}\n</auditor-findings>\n\nPlan ONLY the follow-up tasks needed to address every finding.`;
       send(root, { from: lead.auditor.name, to: lead.name, kind: 'audit', text: `Sending the result back to ${lead.name} with ${audit.findings} finding(s).` });
       const again = await leadLoop(root, { goal: followGoal, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `a${i + 1}`, iso });
       allTasks.push(...again.tasks);
@@ -364,7 +372,7 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
     r.ended = nowIso();
     for (const n of Object.values(r.nodes)) if (!['done', 'failed'].includes(n.status)) { n.status = n.runs ? 'done' : 'idle'; n.task = null; }
   });
-  const report = writeReport(root, { runId, goal, lead, manifest, ...result, run: totals });
+  const report = writeReport(root, { runId, goal, lead, manifest, ...result, run: totals, brief, briefQa });
   send(root, { from: lead.name, to: from, kind: 'result', text: `Team run ${result.status}: ${truncate(goal, 160)}\n\n${truncate(result.review || '', 3000)}`, data: { run: runId, status: result.status } });
   emit({ type: 'end', runId, status: result.status, report });
   return { ...result, runId, report, costUsd: totals.costUsd };
@@ -591,7 +599,7 @@ function mergeWorktree(root, wt, { ok, runId, t }) {
 
 // ------------------------------------------------------------------ report
 
-function writeReport(root, { runId, goal, lead, manifest, status, tasks, review, run, audit }) {
+function writeReport(root, { runId, goal, lead, manifest, status, tasks, review, run, audit, brief, briefQa = [] }) {
   const secs = (ms) => `${Math.round((ms || 0) / 1000)}s`;
   const cost = run?.costUsd ? `$${run.costUsd.toFixed(2)}` : 'n/a';
   const md = [
@@ -599,6 +607,7 @@ function writeReport(root, { runId, goal, lead, manifest, status, tasks, review,
     `# Team run: ${goal}`, '',
     `**Status:** ${status} · ${tasks.length} task(s) · cost ${cost}`, '',
     '## Team', '', '```', orgChart(lead, manifest), '```', '',
+    ...(brief ? ['## Brief', '', brief, '', ...(briefQa.length ? ['<details><summary>Questions the lead asked</summary>', '', ...briefQa.flat().map((q) => `- **${q.title}** ${q.question}\n  → ${q.answer}`), '', '</details>', ''] : [])] : []),
     '## Tasks', '',
     '| Task | Member | Mode | Status | Time |', '|---|---|---|---|---|',
     ...tasks.map((t) => `| ${t.busId} ${t.title.replace(/\|/g, '/')} | ${t.assignee} | ${t.mode} | ${t.status} | ${secs(t.durationMs)} |`), '',

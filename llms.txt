@@ -14,6 +14,7 @@ Verified end-to-end with real Claude Code (delegate, worker, relay, MCP); other 
 - They want agents to message each other or coordinate through a task board via MCP.
 
 ## Key commands
+- `headagent` alone (in a terminal) opens a start screen: type the goal, pick the lead and members (agent, then model), an auditor and worktrees; the lead then asks you clarifying questions in rounds, each with a recommended answer, and writes a brief with acceptance criteria that the plan, review and audit work from (`--no-grill` skips it, `--brief <file>` supplies one, MCP `headagent_team` takes `brief`).
 - `headagent team "<goal>" --lead claude@claude-fable-5-2 --members backend=codex@gpt-5.5,tests=gemini@gemini-3-pro,review=claude@claude-sonnet-5-5:review`: a lead plans and assigns tasks, members work in parallel waves (one writer at a time, or with `--worktrees` every writer in its own git worktree, merged back when done), the lead reviews the diff and orders follow-ups. Teams (including nested sub-teams) can live in .headagent/headagent.json under "teams". `--audit codex@gpt-5.5` (or `auto`) adds an independent auditor from another vendor that reviews the lead's signed-off result and can send it back.
 - `headagent top`: live terminal dashboard of the team: org chart, vendor/model, status, current task, cost, tasks, file leases, messages. `headagent team --demo` shows a simulated run.
 - `headagent relay "<goal>" --chain claude@claude-fable-5-2:plan,codex@gpt-5.5:implement,antigravity:review --rounds 2`: cross-vendor pipeline with a review/fix loop.

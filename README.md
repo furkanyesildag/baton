@@ -55,9 +55,13 @@ headagent doctor                     # what's installed, what's connected, what 
 cd your-repo
 headagent init                       # import CLAUDE.md, AGENTS.md, Cursor/Copilot/Windsurf/Antigravity rules → .headagent/
 
+headagent                            # the start screen: your goal, who leads, who's on the team, the lead's questions, go
+
+# or all in one line:
 headagent team "Add rate limiting with tests and docs" \
   --lead claude@claude-fable-5-2 \
-  --members backend=codex@gpt-5.5,tests=gemini@gemini-3-pro,review=claude@claude-sonnet-5-5:review
+  --members backend=codex@gpt-5.5,frontend=antigravity@gemini-4-hydrogen-medium,docs=opencode@ollama/qwen2.5-coder:14b \
+  --audit auto --worktrees
 headagent top                        # live org chart, tasks, messages and cost (in any terminal)
 headagent team --demo                # see the dashboard with a simulated team, no agents needed
 
@@ -129,6 +133,7 @@ Members are written as `[name=]agent[@model][:role]`. Roles like `review`, `audi
 
 How a run goes:
 
+0. **Brief.** In a terminal, the lead first studies the repo and asks *you* what it can't find out itself: scope, edge cases, interfaces, what "done" means. It asks in rounds, each question with its own recommended answer (Enter accepts it), and only questions that don't hinge on another open one. Facts it looks up itself. Then it writes a brief with acceptance criteria, which you approve or correct. The plan, the members, the lead's review and the auditor all work from that brief. `--no-grill` skips this; `--brief <file>` brings your own. (The round-by-round interview is inspired by the `grilling` skill in [mattpocock/skills](https://github.com/mattpocock/skills).)
 1. **Plan.** The lead studies the repo (read-only) and returns a task plan: who does what, in which mode, and after which other tasks.
 2. **Execute.** Tasks run in waves on the shared bus. Independent tasks run in parallel and each member gets the results of the tasks it depends on. By default only one task edits files at a time. With `--worktrees`, every writing member gets its own git worktree (a private checkout of the repo as it is right now, uncommitted changes included), so writers run in parallel too; when a task finishes, its changes are merged back into your working tree. Nothing is committed or staged. If two tasks change the same lines, the second one is not merged: its patch is saved under `.headagent/runs/` and the lead sees the conflict in its review. Members can message each other and lease files while they work.
 3. **Review.** The lead reads the results and the real `git diff`, then answers `VERDICT: APPROVE` or `CHANGES` with follow-up tasks. Follow-ups run for up to `--rounds` extra rounds (default 1).

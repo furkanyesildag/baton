@@ -33,7 +33,13 @@ else if (prompt.includes('INDEPENDENT AUDITOR')) {
   const audits = Number(read('audits', '0'));
   if (state) writeFileSync(join(state, 'audits'), String(audits + 1));
   out(audits === 0 && read('audit-changes', '') ? 'VERDICT: CHANGES\n1. The empty string case is not handled.\n2. README example is wrong.' : 'VERDICT: APPROVE\nThe lead\'s review holds up.');
+} else if (prompt.includes('make sure you understand exactly what the human wants')) {
+  // Lead, interviewing the human: one round of questions, then the brief with the answers in it.
+  const answered = [...prompt.matchAll(/Answer: (.+)/g)].map((m) => m[1]);
+  if (!answered.length) out('Two things to settle.\n```json\n{"questions":[{"id":"q1","title":"Empty input","question":"What should slugify return for an empty string?","options":["empty string","throw"],"recommended":"empty string"},{"id":"q2","title":"Accents","question":"Strip accents?","recommended":"yes"}]}\n```');
+  else out(`\`\`\`json\n${JSON.stringify({ done: true, brief: `## Brief\nDecisions: ${answered.join(' | ')}\n- [ ] tests pass` })}\n\`\`\``);
 } else if (prompt.includes('split the goal into tasks for your team')) {
+  if (state && prompt.includes('<brief>')) appendFileSync(join(state, 'saw-brief.log'), 'plan\n');
   // Team lead, planning.
   out(`Here is my plan.\n\n\`\`\`json\n${read('plan.json', '{"tasks":[]}')}\n\`\`\``);
 } else if (/Round \d+ of your team's work is finished/.test(prompt)) {

@@ -1,0 +1,97 @@
+// Before a team spends anything, the lead makes sure it understands the goal. It studies the
+// repository (read-only), finds the facts itself, and asks the human only for decisions, in
+// rounds: each round holds the open decisions that don't depend on another open one, each with
+// the lead's recommended answer. When nothing that matters is left open, it writes a brief
+// (decisions + acceptance criteria) that the plan, the members, the review and the audit work from.
+// The round-by-round "design tree" interview is inspired by Matt Pocock's `grilling` skill
+// (github.com/mattpocock/skills, MIT).
+
+import { describeNode, extractJson } from './team.js';
+import { runAgent } from './runners.js';
+import { truncate } from './util/fs.js';
+
+export const MAX_QUESTIONS = 5;
+
+function qaText(history) {
+  return history.map((r, i) => `Round ${i + 1}:\n${r.map((q) => `- ${q.title}: ${q.question}\n  Answer: ${q.answer}${q.answer === q.recommended ? ' (your recommendation)' : ''}`).join('\n')}`).join('\n\n');
+}
+
+export function grillPrompt({ goal, lead, manifest, history = [], round = 1, maxRounds = 3 }) {
+  const last = round >= maxRounds;
+  const roster = lead.members.map((m) => `- ${m.name}: ${describeNode(m, manifest)}${m.role ? ` — ${m.role}` : ''}`).join('\n');
+  return [
+    `You are ${lead.name}, the LEAD of a team of AI coding agents coordinated by headagent. Before you plan or assign anything, make sure you understand exactly what the human wants.`,
+    '',
+    `<goal>\n${goal.trim()}\n</goal>`,
+    '',
+    `Your team:\n${roster}`,
+    '',
+    'Study the repository yourself first (read-only: do not modify files). Facts that the code, docs, config or git history can answer are your job: never ask the human for them.',
+    'Decisions are the human\'s: choices where reasonable people could differ and the answer changes what gets built — scope, behaviour in edge cases, interfaces and names, compatibility, dependencies, how it is tested, what "done" means.',
+    'Treat the open decisions as a tree: some only make sense once others are settled. In each round ask only decisions whose prerequisites are already settled, never two questions where the answer to one could change the other.',
+    `Ask at most ${MAX_QUESTIONS} questions in a round, the most consequential first. For each, give your recommended answer, and word the question so that accepting your recommendation is the natural "yes". Skip anything that does not change the outcome.`,
+    history.length ? `\n<answers-so-far>\n${qaText(history)}\n</answers-so-far>` : '',
+    '',
+    last
+      ? `This is round ${round}, the last one: do not ask anything more. Write the brief now, choosing your recommendation for anything still open and saying so.`
+      : `This is round ${round} of at most ${maxRounds}. If the goal is already clear enough to build without guessing, finish now with the brief instead of asking.`,
+    '',
+    'Reply with exactly one JSON block, either questions:',
+    '```json\n{"questions":[{"id":"q1","title":"short title","question":"the question, with the options when there are some","options":["option A","option B"],"recommended":"your recommended answer"}]}\n```',
+    'or the finished brief:',
+    '```json\n{"done":true,"brief":"Markdown: the goal restated precisely; the decisions (with the human\'s answers); acceptance criteria as a checklist the work can be verified against; what is out of scope."}\n```',
+  ].filter((l) => l !== '').join('\n');
+}
+
+/** { questions } or { brief }, or null when the reply has neither. */
+export function parseGrill(text) {
+  const j = extractJson(text);
+  if (j && (j.done || typeof j.brief === 'string') && String(j.brief || '').trim()) return { brief: String(j.brief).trim() };
+  const raw = Array.isArray(j?.questions) ? j.questions : null;
+  if (raw?.length) {
+    const questions = raw.slice(0, MAX_QUESTIONS).map((q, i) => ({
+      id: String(q.id || `q${i + 1}`),
+      title: truncate(String(q.title || q.question || `Question ${i + 1}`).trim(), 80),
+      question: String(q.question || q.title || '').trim(),
+      options: Array.isArray(q.options) ? q.options.map(String).filter(Boolean).slice(0, 6) : [],
+      recommended: String(q.recommended ?? q.recommendation ?? '').trim(),
+    })).filter((q) => q.question);
+    if (questions.length) return { questions };
+  }
+  return null;
+}
+
+/** How a typed reply maps to an answer: empty → recommendation, a number → that option, "?" → lead's call. */
+export function interpretAnswer(q, typed) {
+  const t = String(typed ?? '').trim();
+  if (!t || /^(y|yes|e|evet|ok|tamam)$/i.test(t)) return q.recommended || 'your call';
+  if (/^\d+$/.test(t) && q.options[Number(t) - 1]) return q.options[Number(t) - 1];
+  if (t === '?' || /^(skip|pass|geç)$/i.test(t)) return 'your call (use your recommendation)';
+  return t;
+}
+
+/**
+ * Interview the human through the lead, then return the brief.
+ * ask(questions, { round, maxRounds }) → Promise<answers[]> (strings, same order) or null to stop early.
+ */
+export async function runBrief(root, { goal, lead, manifest = {}, ask, maxRounds = 3, timeoutMs, onEvent = () => {}, history: prior = [] }) {
+  const history = [...prior];
+  const usage = { costUsd: 0, inputTokens: 0, outputTokens: 0 };
+  let stopped = false;
+  for (let round = 1; ; round++) {
+    const final = stopped || round >= maxRounds;
+    onEvent({ type: 'thinking', round });
+    const r = await runAgent(lead.agent, grillPrompt({ goal, lead, manifest, history, round: final ? maxRounds : round, maxRounds }), {
+      cwd: root, mode: 'read', timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name,
+    });
+    if (r.usage) { usage.costUsd += r.usage.costUsd || 0; usage.inputTokens += r.usage.inputTokens || 0; usage.outputTokens += r.usage.outputTokens || 0; }
+    if (!r.ok) throw new Error(`${lead.name} could not prepare the brief: ${r.error}`);
+    const parsed = parseGrill(r.output);
+    if (!parsed) return { brief: r.output.trim(), history, usage, rounds: round };
+    if (parsed.brief) return { brief: parsed.brief, history, usage, rounds: round };
+    if (final) return { brief: `${goal.trim()}\n\nOpen questions the lead still had (it decides them with its own recommendations):\n${parsed.questions.map((q) => `- ${q.title}: ${q.recommended}`).join('\n')}`, history, usage, rounds: round };
+    const answers = await ask(parsed.questions, { round, maxRounds });
+    if (!answers) { stopped = true; history.push(parsed.questions.map((q) => ({ ...q, answer: 'your call (use your recommendation)' }))); continue; }
+    history.push(parsed.questions.map((q, i) => ({ ...q, answer: answers[i] || q.recommended || 'your call' })));
+  }
+}
