@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- OpenCode as a built-in agent: `opencode@provider/model` works as a lead, member or auditor (`opencode run --format json`). Any model OpenCode can reach works, including its free models and local ones (Ollama, vLLM). Permissions per mode go through `OPENCODE_PERMISSION`: edits denied in `read` and `check`, the shell limited to git-read (read) or tests/linters/builds (check, write), `--auto` only in `yolo`. Cost and tokens are read from its step events.
+- `headagent setup` wires the MCP server into OpenCode (`~/.config/opencode/opencode.json`). A commented `opencode.jsonc` is left alone and the snippet is printed instead.
+
+### Fixed
+- Agents now get `PWD` set to their working directory. OpenCode took the project folder from `$PWD`, so a delegated run could work in the caller's folder instead of the target repo.
+- Agent specs keep Ollama-style model tags in the model (`opencode@ollama/qwen2.5-coder:14b`), instead of reading `14b` as a role.
+
 ## [0.5.0] - 2026-12-09
 
 The project was renamed from `baton` to **headagent** before its first public release. The npm package, the command, the bundle folder (`.headagent/`), the environment variables (`HEADAGENT_*`), the MCP server and its tools (`headagent_*`) all use the new name. There is no compatibility layer, since no published version used the old one.

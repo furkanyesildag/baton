@@ -136,7 +136,7 @@ A local, file-based channel that lets agents from different vendors coordinate o
 - `kind` is one of `message`, `task`, `status`, `result`, `plan`, `review`, `lease`. Readers MUST accept unknown kinds.
 - A reader's unread messages are those with `seq` greater than its cursor, addressed to it or to `"*"`, and not sent by it.
 
-**Agent names** are lower-case identifiers. Implementations SHOULD use `claude`, `codex`, `antigravity`, `gemini`, `cursor`, `copilot` and `windsurf` for those products, so that messages are routed consistently across tools. A human acting from the CLI is `human` unless they say otherwise.
+**Agent names** are lower-case identifiers. Implementations SHOULD use `claude`, `codex`, `antigravity`, `gemini`, `opencode`, `cursor`, `copilot` and `windsurf` for those products, so that messages are routed consistently across tools. A human acting from the CLI is `human` unless they say otherwise.
 
 **Tasks** live in `state.json`:
 
@@ -164,7 +164,7 @@ A tool that runs another agent on behalf of an agent ("delegation") SHOULD:
 - pass the run's permission level as one of `read`, `check` (read-only, but may run tests, linters and builds), `write` or `yolo`, and never escalate past what the requesting user allowed;
 - set `HEADAGENT_DEPTH` in the child's environment to the parent's depth plus one, and refuse to run once a maximum depth is reached (default 2);
 - set `HEADAGENT_AGENT` to the child's name on the bus (its agent id, or its team member name), so the child's own headagent server identifies it correctly;
-- pass a requested model to the agent's CLI unchanged (`claude --model`, `codex exec --model`, `gemini --model`, `agy --model`, or `{model}` in a custom runner template);
+- pass a requested model to the agent's CLI unchanged (`claude --model`, `codex exec --model`, `gemini --model`, `agy --model`, `opencode run --model provider/model`, or `{model}` in a custom runner template);
 - record the request and the result as bus messages.
 
 ## 10. Teams

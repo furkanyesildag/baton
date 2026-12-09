@@ -81,7 +81,7 @@ export function resolveTeam(root, opts = {}) {
 /** An auditor from a different vendor than the lead when one is installed, else the lead's own CLI. */
 export function autoAuditor(manifest, lead) {
   const have = installedAgents(manifest).filter((a) => a.installed).map((a) => a.id);
-  const other = ['codex', 'gemini', 'antigravity', 'claude'].find((a) => a !== lead.agent && have.includes(a));
+  const other = ['codex', 'gemini', 'antigravity', 'opencode', 'claude'].find((a) => a !== lead.agent && have.includes(a));
   return other ? { agent: other, name: 'auditor' } : { agent: lead.agent, model: lead.model, name: 'auditor' };
 }
 
@@ -98,7 +98,7 @@ function pickTeam(root, { team, lead, members } = {}) {
     return normalizeTeam(teams[name]);
   }
   const have = installedAgents(manifest).filter((a) => a.installed).map((a) => a.id);
-  if (!have.length) throw new Error('No agent CLIs found on PATH (claude, codex, agy, gemini). Install one, or pass --lead/--members.');
+  if (!have.length) throw new Error('No agent CLIs found on PATH (claude, codex, agy, gemini, opencode). Install one, or pass --lead/--members.');
   const leadId = autoLead(manifest, have);
   const others = have.filter((a) => a !== leadId);
   const auto = others.length
@@ -108,7 +108,7 @@ function pickTeam(root, { team, lead, members } = {}) {
 }
 
 function autoLead(manifest, have = installedAgents(manifest).filter((a) => a.installed).map((a) => a.id)) {
-  return ['claude', 'codex', 'antigravity', 'gemini'].find((a) => have.includes(a)) || have[0] || 'claude';
+  return ['claude', 'codex', 'antigravity', 'gemini', 'opencode'].find((a) => have.includes(a)) || have[0] || 'claude';
 }
 
 /** Flatten a team tree in display order: [{ node, depth, parent, last, prefix }]. */

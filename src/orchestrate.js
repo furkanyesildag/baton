@@ -82,9 +82,9 @@ export function defaultChain(root) {
   const have = installedAgents(manifestOf(root)).filter((a) => a.installed).map((a) => a.id);
   if (!have.length) throw new Error('No agent CLIs found on PATH (claude, codex, agy, gemini). Install one, or pass --chain.');
   const pref = (order) => order.find((a) => have.includes(a)) || have[0];
-  const planner = pref(['claude', 'antigravity', 'codex', 'gemini']);
-  const builder = pref(['codex', 'claude', 'antigravity', 'gemini']);
-  const reviewer = pref(['antigravity', 'claude', 'gemini', 'codex'].filter((a) => a !== builder)) || builder;
+  const planner = pref(['claude', 'antigravity', 'codex', 'gemini', 'opencode']);
+  const builder = pref(['codex', 'claude', 'antigravity', 'gemini', 'opencode']);
+  const reviewer = pref(['antigravity', 'claude', 'gemini', 'codex', 'opencode'].filter((a) => a !== builder)) || builder;
   return [{ agent: planner, role: 'plan' }, { agent: builder, role: 'implement' }, { agent: reviewer, role: 'review' }];
 }
 

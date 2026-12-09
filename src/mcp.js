@@ -201,6 +201,7 @@ export function canonicalAgent(clientName = '') {
   if (/codex/.test(n)) return 'codex';
   if (/antigravity|\bagy\b|jetski/.test(n)) return 'antigravity';
   if (/gemini/.test(n)) return 'gemini';
+  if (/opencode/.test(n)) return 'opencode';
   if (/cursor/.test(n)) return 'cursor';
   if (/windsurf|cascade/.test(n)) return 'windsurf';
   if (/copilot|vscode|visual studio code/.test(n)) return 'copilot';

@@ -46,6 +46,14 @@ function jsonClient(id, label, file, { detect, extra = {} }) {
   };
 }
 
+const opencodeDir = () => join(process.env.XDG_CONFIG_HOME || join(home(), '.config'), 'opencode');
+function opencodeConfig() {
+  const json = join(opencodeDir(), 'opencode.json');
+  const jsonc = join(opencodeDir(), 'opencode.jsonc');
+  if (!existsSync(json) && existsSync(jsonc)) return { file: jsonc, jsonc: true };
+  return { file: json, jsonc: false };
+}
+
 const codexToml = () => join(process.env.CODEX_HOME || join(home(), '.codex'), 'config.toml');
 
 function run(bin, args, opts = {}) {
@@ -95,6 +103,28 @@ export const CLIENTS = [
     detect: () => onPath('gemini'),
     extra: { timeout: 1_800_000 },
   }),
+  {
+    // OpenCode reads ~/.config/opencode/opencode.json or opencode.jsonc. We only rewrite plain JSON;
+    // a .jsonc file (comments) gets the exact snippet to paste instead, so no comment is lost.
+    id: 'opencode',
+    label: 'OpenCode',
+    file: () => opencodeConfig().file,
+    detect: () => onPath('opencode') || existsSync(opencodeDir()),
+    wired: () => /"mcp"\s*:\s*\{[\s\S]*?"headagent"\s*:/.test(readText(opencodeConfig().file) || ''),
+    install(cmd, { dryRun }) {
+      if (this.wired()) return 'already configured';
+      const { file, jsonc } = opencodeConfig();
+      const entry = { type: 'local', command: [cmd.command, ...cmd.args], enabled: true, timeout: 1_800_000 };
+      if (jsonc) throw new Error(`${file} has comments, so it was left alone. Add this under "mcp": "headagent": ${JSON.stringify(entry)}`);
+      if (dryRun) return `would add mcp.headagent to ${file}`;
+      const cfg = readJson(file);
+      backup(file);
+      cfg.$schema ||= 'https://opencode.ai/config.json';
+      cfg.mcp = { ...(cfg.mcp || {}), headagent: entry };
+      writeText(file, JSON.stringify(cfg, null, 2) + '\n');
+      return `added to ${file}`;
+    },
+  },
   jsonClient('cursor', 'Cursor', () => join(home(), '.cursor', 'mcp.json'), {
     detect: () => onPath('cursor-agent') || existsSync(join(home(), '.cursor')),
   }),
@@ -122,7 +152,7 @@ function version(bin) {
   return (r.stdout || r.stderr || '').trim().split('\n')[0].slice(0, 60) || 'installed';
 }
 
-const BINS = { claude: 'claude', codex: 'codex', antigravity: 'agy', gemini: 'gemini', cursor: 'cursor-agent' };
+const BINS = { claude: 'claude', codex: 'codex', antigravity: 'agy', gemini: 'gemini', opencode: 'opencode', cursor: 'cursor-agent' };
 
 export function doctor(root) {
   const agents = CLIENTS.map((c) => {

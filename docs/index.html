@@ -183,6 +183,21 @@ Result: <span class="ok">approved</span> <span class="dim">· $1.50 · report: .
   <p class="note">The planned reviewer got no task: the lead did the review itself. The lead couldn't run the tests during its review, because it runs read-only; it went by the diff and the tester's report. That run predates the auditor, which is the part meant to catch that kind of gap.</p>
   <p>In a later run, the auditor (<code>claude-fable-5-2</code>, checking a <code>claude-sonnet-5-5</code> lead) caught exactly that: nobody except the builder had run the tests. It also spotted that <code>wordCount(null)</code> returned 1. Since then, reviewers may run the test suite but still can't edit files. On the next run, the auditor ran <code>npm test</code> itself (28 of 28 passing), confirmed the new tests would have failed before the fix, and approved, for $0.34.</p>
 
+  <h3>A mixed team: Claude leads, OpenCode works on a free local model</h3>
+  <p>Same kind of task, a <code>slugify(text)</code> helper. The lead was <code>claude-fable-5-2</code>. The builder and the auditor ran in <b>OpenCode</b> on <code>inkling-2-mini</code>, a small model served locally with vLLM, so they cost nothing. The tester was <code>claude-haiku-5-5</code>.</p>
+<div class="term"><pre><span class="run">▶</span> T1 builder <span class="dim">(write)</span> Implement and export slugify in src/index.js
+<span class="ok">✓</span> T1 builder <span class="dim">47s</span>
+<span class="dim">     Maximum steps reached. I spun in a loop without performing the edit…</span>
+<span class="run">▶</span> T2 tester <span class="dim">(write)</span> Add slugify tests in test/
+<span class="run">▶</span> T3 builder <span class="dim">(write)</span> Document slugify in README.md
+<span class="lead">◆ lead reviewing</span>
+<span class="run">▶</span> T4 tester <span class="dim">(write)</span> Add and export slugify in src/index.js
+<span class="ok">✓</span> T4 tester <span class="dim">18s</span>  <span class="dim">npm test passes 9/9</span>
+<span class="lead">◎ auditor</span> <span class="ok">APPROVE</span>
+
+Result: <span class="ok">approved</span> <span class="dim">· audit by auditor: APPROVE · $1.29</span></pre></div>
+  <p>The local model couldn't finish the code, and said so. The lead read that in its review and gave the job to the Haiku tester, which wrote it. The local model still wrote the README, and as auditor it ran the tests itself before approving. Of the $1.29, the lead was $1.27, Haiku $0.01 and the local model $0.</p>
+
   <h2>The rest of the toolbox</h2>
   <p>A team run is built from smaller pieces, and each piece works on its own.</p>
   <dl class="cmds">
@@ -201,15 +216,17 @@ Result: <span class="ok">approved</span> <span class="dim">· $1.50 · report: .
     <tr><td>Codex CLI</td><td><code>codex exec</code></td><td>rollouts</td><td>AGENTS.md</td></tr>
     <tr><td>Google Antigravity</td><td><code>agy -p</code></td><td>brain artifacts</td><td>AGENTS.md, .agents/rules</td></tr>
     <tr><td>Gemini CLI</td><td><code>gemini -p</code></td><td>—</td><td>GEMINI.md</td></tr>
-    <tr><td>Cursor, Aider, OpenCode…</td><td>custom runner</td><td>—</td><td>native files</td></tr>
+    <tr><td>OpenCode</td><td><code>opencode run</code></td><td>—</td><td>AGENTS.md</td></tr>
+    <tr><td>Cursor, Aider…</td><td>custom runner</td><td>—</td><td>native files</td></tr>
   </table></div>
   <p class="note">Every runner can be overridden in <code>headagent.json</code>, because CLI flags change between releases.</p>
 
   <h2 id="tested">What's tested, and what isn't</h2>
   <ul class="plain">
     <li><b>Run for real with Claude Code:</b> team runs (the run above), the auditor, relay, delegate in read and write mode, the task-board worker, and Claude using headagent over MCP.</li>
+    <li><b>Run for real with OpenCode:</b> a mixed team with OpenCode members and auditor on a local model, and read mode refusing to create a file.</li>
     <li><b>Covered by unit tests only:</b> the Codex, Gemini and Antigravity runners. They follow each CLI's documented headless flags, but we haven't run them against the real CLIs yet. Reports are very welcome.</li>
-    <li>46 tests run on Linux, macOS and Windows, on Node 18, 20 and 22.</li>
+    <li>51 tests run on Linux, macOS and Windows, on Node 18, 20 and 22.</li>
   </ul>
 
   <h2>Limits on what agents can do</h2>

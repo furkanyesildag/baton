@@ -497,7 +497,7 @@ const COMMANDS = {
     console.log(`  ${ok(d.repo.bundle)} .headagent/ bundle${d.repo.bundle ? '' : dim(' → headagent init')}`);
     if (d.repo.bundle) console.log(`  ${ok(d.repo.drift === 0)} agent files in sync${d.repo.drift ? yellow(` (${d.repo.drift} drifted → headagent sync)`) : ''}`);
     console.log(`\n${bold('Bus')}  ${d.bus.agents} agent(s) seen · ${d.bus.open} open / ${d.bus.claimed} claimed task(s)`);
-    const runnable = d.agents.filter((a) => a.cli && ['claude', 'codex', 'antigravity', 'gemini'].includes(a.id)).length;
+    const runnable = d.agents.filter((a) => a.cli && ['claude', 'codex', 'antigravity', 'gemini', 'opencode'].includes(a.id)).length;
     console.log(`\n${runnable >= 2 ? green('Ready for cross-agent relays.') : runnable === 1 ? yellow('One agent CLI found — install a second to relay across vendors.') : yellow('No agent CLI found on PATH.')}`);
   },
 

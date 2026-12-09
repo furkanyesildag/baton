@@ -43,6 +43,19 @@ const CLAUDE_VERIFY_TOOLS = [
   'git status', 'git diff', 'git log', 'git show',
 ].map((c) => `Bash(${c}:*)`).join(',');
 
+/** OpenCode permission config per mode: explicit denies, plus the shell commands each mode may run. */
+export function opencodePermission(mode) {
+  const shell = (cmds) => Object.fromEntries([['*', 'deny'], ...cmds.map((c) => [`${c}*`, 'allow'])]);
+  const GIT_READ = ['git status', 'git diff', 'git log', 'git show'];
+  const VERIFY = ['npm test', 'npm run test', 'npm run lint', 'npm run build', 'npx tsc', 'pnpm test', 'pnpm run', 'yarn test', 'yarn run', 'bun test',
+    'node --test', 'pytest', 'python -m pytest', 'go test', 'go vet', 'cargo test', 'cargo check', 'cargo clippy', 'make test', ...GIT_READ];
+  return {
+    read: { edit: 'deny', bash: shell(GIT_READ), webfetch: 'deny', external_directory: 'deny' },
+    check: { edit: 'deny', bash: shell(VERIFY), webfetch: 'deny', external_directory: 'deny' },
+    write: { edit: 'allow', bash: shell(VERIFY), webfetch: 'deny', external_directory: 'deny' },
+  }[mode];
+}
+
 const modelFlag = (flag, model) => (model ? [flag, model] : []);
 
 /** Cost and token counts from a CLI's JSON result, when it reports them (Claude Code, Gemini CLI). */
@@ -104,6 +117,38 @@ export const RUNNERS = {
       const j = lastJson(stdout);
       if (!j) return { output: stdout.trim() };
       return { output: pick(j, 'result', 'response', 'output', 'text', 'message', 'content') ?? stdout.trim(), isError: Boolean(j.is_error || j.error), usage: usageOf(j) };
+    },
+  },
+  opencode: {
+    label: 'OpenCode',
+    bin: 'opencode',
+    // Permissions come from OPENCODE_PERMISSION (see env below). Without --auto, `opencode run`
+    // rejects anything that would ask for approval, so only yolo passes it.
+    args: (prompt, mode, ctx = {}) => ['run', '--format', 'json', ...modelFlag('--model', ctx.model), ...(mode === 'yolo' ? ['--auto'] : []), prompt],
+    env: (mode) => (mode === 'yolo' ? {} : { OPENCODE_PERMISSION: JSON.stringify(opencodePermission(mode)) }),
+    parse(stdout) {
+      // JSONL events: { type: 'text' | 'tool_use' | 'step_start' | 'step_finish' | 'error', part?, error? }
+      const texts = [];
+      const errors = [];
+      const usage = { costUsd: 0, inputTokens: 0, outputTokens: 0 };
+      let session;
+      let steps = 0;
+      for (const line of stdout.split('\n')) {
+        let e;
+        try { e = JSON.parse(line); } catch { continue; }
+        session ||= e.sessionID;
+        if (e.type === 'text' && e.part?.text) texts.push(e.part.text.trim());
+        else if (e.type === 'error') errors.push(e.error?.data?.message || e.error?.name || 'error');
+        else if (e.type === 'step_finish' && e.part) {
+          steps++;
+          const t = e.part.tokens || {};
+          usage.inputTokens += (t.input || 0) + (t.cache?.read || 0) + (t.cache?.write || 0);
+          usage.outputTokens += (t.output || 0) + (t.reasoning || 0);
+          if (typeof e.part.cost === 'number') usage.costUsd += e.part.cost;
+        }
+      }
+      const output = texts.filter(Boolean).at(-1) || errors.join('\n') || stdout.trim();
+      return { output, isError: errors.length > 0 && !texts.length, session, usage: steps ? usage : undefined };
     },
   },
   gemini: {
@@ -244,10 +289,13 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
   const args = runner.args(prompt, mode, ctx);
   const env = {
     ...process.env,
+    // Some CLIs (OpenCode) take the project directory from $PWD, not the process cwd.
+    PWD: resolvePath(cwd),
     HEADAGENT_DEPTH: String(depth + 1),
     HEADAGENT_AGENT: name || agent,
     HEADAGENT_ROOT: cwd,
     ...(from ? { HEADAGENT_PARENT: from } : {}),
+    ...(runner.env?.(mode, ctx) || {}),
   };
 
   return new Promise((resolve) => {

@@ -70,13 +70,15 @@ After `headagent setup`, every agent is on the bus, so you can simply ask one to
 
 ### ✅ Verified with real agents
 
-This isn't a mock-up. Each of these was run end to end against **real Claude Code 2.1.340**:
+This isn't a mock-up. Each of these was run end to end against **real Claude Code 2.1.340** and **real OpenCode 1.18**:
 
 | Scenario | Result |
 |---|---|
 | `headagent team` with lead **claude-fable-5-2**, members **claude-sonnet-5-5** (builder) and **claude-haiku-5-5** (tester, reviewer) | lead planned 3 tasks, members built + tested + documented, lead asked for 1 fix, then **approved** · 2 rounds · 2 min 37 s · $1.50 · 16/16 tests pass |
 | `headagent team --audit claude@claude-fable-5-2` (lead sonnet, builder haiku) | auditor approved, but flagged that nobody except the builder had run the tests, and that `wordCount(null)` returned 1 · $0.46. That led to the `check` mode. |
 | the next run, on that `null` finding, with `check` mode | the auditor ran `npm test` itself (28/28), confirmed the new tests would have failed before the fix, and approved · $0.34 |
+| **Mixed team:** lead **claude-fable-5-2**, builder and auditor on **OpenCode** with a free local model (`inkling/inkling-2-mini` on vLLM), tester **claude-haiku-5-5** | the local builder got stuck in a loop and said so in its report; the lead caught it in review, gave the implementation to the Haiku tester, which wrote it (9/9 tests pass); the OpenCode builder wrote the README; the OpenCode auditor ran the tests itself and approved · $1.29, of which $1.27 the lead, $0.01 Haiku, $0 the local model |
+| OpenCode alone, `read` mode, asked to create a file | answered the question; the file was not created (edits denied, shell limited to git-read) |
 | `headagent delegate claude "...is there a bug?"` (read) | found the bug; no files changed |
 | `headagent delegate claude "fix it + add tests"` (write) | fixed it, wrote tests, ran `node --test` |
 | `headagent work --as claude` on a board task | claimed it, did it, reported back to the creator's inbox |
@@ -85,9 +87,13 @@ This isn't a mock-up. Each of these was run end to end against **real Claude Cod
 
 <img src="docs/assets/team-real.svg" alt="headagent top replaying the real team run: Claude Fable 5.2 lead, Sonnet builder, Haiku tester; tasks complete, round 1 review asks for changes, round 2 approves" width="100%">
 
-<sub>That team run, replayed with <code>headagent top --replay</code> from its recorded timeline. Every agent here is Claude, because that's the CLI we had in the test machine. Swap any member to <code>codex@…</code>, <code>gemini@…</code> or <code>antigravity</code>.</sub>
+<sub>That team run, replayed with <code>headagent top --replay</code> from its recorded timeline. Every agent here is Claude. Swap any member to <code>codex@…</code>, <code>gemini@…</code>, <code>opencode@…</code> or <code>antigravity</code>.</sub>
 
-The Codex and Gemini runners follow those CLIs' official headless docs. The Antigravity (`agy`) runner follows its CLI reference and community guides. All three are unit-tested but haven't yet been run against the real CLIs by us. If your version behaves differently, override them ([custom runners](#custom-runners)) and please [open an issue](https://github.com/furkanyesildag/headagent/issues/new?template=agent_support.yml).
+<img src="docs/assets/team-opencode.svg" alt="headagent top replaying the mixed run: Claude Fable 5.2 lead, OpenCode builder and auditor on a local model, Claude Haiku tester" width="100%">
+
+<sub>The mixed run: Claude leads, OpenCode works on a free local model. Replayed from its timeline.</sub>
+
+The Codex and Gemini runners follow those CLIs' official headless docs. The Antigravity (`agy`) runner follows its CLI reference and community guides. All three are unit-tested but haven't yet been run against the real CLIs by us (Claude Code and OpenCode have). If your version behaves differently, override them ([custom runners](#custom-runners)) and please [open an issue](https://github.com/furkanyesildag/headagent/issues/new?template=agent_support.yml).
 
 ## Supported agents
 
@@ -97,10 +103,11 @@ The Codex and Gemini runners follow those CLIs' official headless docs. The Anti
 | **Codex CLI** | `AGENTS.md` | inlined | ✅ rollouts | ✅ `codex exec` | ✅ |
 | **Google Antigravity** (IDE + `agy`) | `AGENTS.md` / `GEMINI.md` + `.agents/rules/` | ✅ `trigger: glob / model_decision` | ✅ brain artifacts (`task.md`, plan, walkthrough) | ✅ `agy -p` | ✅ |
 | **Gemini CLI** | `GEMINI.md` | inlined | — | ✅ `gemini -p` | ✅ |
+| **OpenCode** (any provider, incl. free and local models) | `AGENTS.md` | inlined | — | ✅ `opencode run` | ✅ |
 | **Cursor** | `.cursor/rules/*.mdc` | ✅ `globs` | — | via [custom runner](#custom-runners) | ✅ |
 | **GitHub Copilot** | `.github/copilot-instructions.md` | ✅ `applyTo` | — | — | ✅ (VS Code) |
 | **Windsurf** | `.windsurf/rules/*.md` | ✅ `trigger` | — | — | ✅ |
-| **Cline**, Amp, Jules, OpenCode, Zed… | `.clinerules/`, `AGENTS.md` | inlined | — | via [custom runner](#custom-runners) | ✅ |
+| **Cline**, Amp, Jules, Zed… | `.clinerules/`, `AGENTS.md` | inlined | — | via [custom runner](#custom-runners) | ✅ |
 
 ## 👥 Teams: one lead, any models
 
@@ -302,6 +309,13 @@ tool_timeout_sec = 1800   # delegation can take minutes
 { "mcpServers": { "headagent": { "command": "npx", "args": ["-y", "github:furkanyesildag/headagent", "mcp"] } } }
 ```
 </details>
+<details><summary><b>OpenCode</b> — <code>~/.config/opencode/opencode.json</code></summary>
+
+```json
+{ "mcp": { "headagent": { "type": "local", "command": ["npx", "-y", "github:furkanyesildag/headagent", "mcp"], "enabled": true } } }
+```
+`headagent setup` writes this for you. If your config is `opencode.jsonc` (with comments), it prints the snippet instead of rewriting the file.
+</details>
 
 | Tool | Use it to |
 |---|---|
@@ -319,12 +333,12 @@ Resources: `headagent://context`, `headagent://handoff/latest`, `headagent://tas
 
 ## 🛡 Safety model
 
-| Mode | Meaning | Claude Code | Codex | Antigravity | Gemini CLI |
-|---|---|---|---|---|---|
-| `read` *(default)* | inspect & answer only | edit tools removed (`--disallowedTools Edit,Write,…`) | `--sandbox read-only` | `--mode plan` | `--approval-mode default` |
-| `check` | inspect + run tests/linters/builds, never edit (team reviews and audits) | edit tools removed + test/lint/build commands allowed | `--sandbox read-only` | `--mode plan` | `--approval-mode default` |
-| `write` | edit files, run tests/linters | `acceptEdits` + test/lint/git-read commands | `--sandbox workspace-write` | `--mode accept-edits` | `auto_edit` |
-| `yolo` | anything, no approvals | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--mode auto` | `yolo` |
+| Mode | Meaning | Claude Code | Codex | Antigravity | Gemini CLI | OpenCode |
+|---|---|---|---|---|---|---|
+| `read` *(default)* | inspect & answer only | edit tools removed (`--disallowedTools Edit,Write,…`) | `--sandbox read-only` | `--mode plan` | `--approval-mode default` | edits denied, shell limited to `git status/diff/log/show` |
+| `check` | inspect + run tests/linters/builds, never edit (team reviews and audits) | edit tools removed + test/lint/build commands allowed | `--sandbox read-only` | `--mode plan` | `--approval-mode default` | edits denied, shell limited to tests/linters/builds + git read |
+| `write` | edit files, run tests/linters | `acceptEdits` + test/lint/git-read commands | `--sandbox workspace-write` | `--mode accept-edits` | `auto_edit` | edits allowed, shell limited to tests/linters/builds + git read |
+| `yolo` | anything, no approvals | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--mode auto` | `yolo` | `--auto` |
 
 - `yolo` **cannot be requested by an agent over MCP** unless you start the server with `HEADAGENT_ALLOW_YOLO=1`.
 - **No infinite agent loops:** delegation depth is tracked across processes (`HEADAGENT_DEPTH`, max 2 by default, `HEADAGENT_MAX_DEPTH` to change).
@@ -385,6 +399,7 @@ headagent isn't the only way to get agents working together. Here is how it rela
 ## Roadmap
 
 - [ ] Session readers for Gemini CLI, Cursor, OpenCode
+- [x] OpenCode runner (free and local models as team members)
 - [ ] Git-worktree isolation for parallel `write` workers
 - [ ] `headagent watch` — continuous handoff snapshots
 - [x] Live terminal dashboard (`headagent top`)

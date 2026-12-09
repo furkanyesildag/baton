@@ -12,7 +12,7 @@ import { readText } from './util/fs.js';
 
 const ESC = '\x1b[';
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
-const VENDOR = { claude: '38;5;209', codex: '38;5;114', gemini: '38;5;75', antigravity: '38;5;141' };
+const VENDOR = { claude: '38;5;209', codex: '38;5;114', gemini: '38;5;75', antigravity: '38;5;141', opencode: '38;5;180' };
 
 export const stripAnsi = (s) => String(s).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 const vlen = (s) => [...stripAnsi(s)].length;
