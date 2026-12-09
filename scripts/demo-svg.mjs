@@ -1,5 +1,7 @@
 #!/usr/bin/env node
 // Render a terminal session as an animated SVG (for the README).
+// Lines are visible by default so static renderers (social cards, image converters, LLM vision)
+// show the full session; SMIL-capable viewers animate the reveal.
 // Input: a JSON file [{ "t": seconds, "text": "...", "style": "cmd|dim|ok|run|warn|title|plain" }]
 // Usage: node scripts/demo-svg.mjs docs/assets/demo.json > docs/assets/demo.svg
 import { readFileSync } from 'node:fs';
@@ -9,7 +11,7 @@ const W = 960;
 const LH = 22;
 const TOP = 56;
 const H = TOP + lines.length * LH + 28;
-const total = Math.max(...lines.map((l) => l.t)) + 4; // hold the final frame
+const total = Math.max(...lines.map((l) => l.t)) + 7; // hold the final frame
 
 const COLORS = { cmd: '#F9FAFB', dim: '#7C8799', ok: '#4ADE80', run: '#38BDF8', warn: '#FBBF24', title: '#F9FAFB', plain: '#D1D5DB', accent: '#FB7185' };
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -35,7 +37,7 @@ const rows = lines.map((l, i) => {
   const indent = l.text.match(/^ */)[0].length;
   const x = 24 + indent * 8.43;
   const shown = { ...l, text: l.text.slice(indent) };
-  return `  <text x="${x.toFixed(1)}" y="${TOP + i * LH}" fill="${fill}"${weight} opacity="0">${spans(shown)}<animate attributeName="opacity" values="0;0;1;1" keyTimes="0;${start};${on};1" dur="${total}s" repeatCount="indefinite"/></text>`;
+  return `  <text x="${x.toFixed(1)}" y="${TOP + i * LH}" fill="${fill}"${weight}>${spans(shown)}<animate attributeName="opacity" values="0;0;1;1" keyTimes="0;${start};${on};1" dur="${total}s" repeatCount="indefinite"/></text>`;
 }).join('\n');
 
 process.stdout.write(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Terminal recording of a baton relay">
