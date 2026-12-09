@@ -162,7 +162,7 @@ export function planPrompt({ goal, lead, manifest, iso }) {
     iso
       ? '- Use dependsOn for ordering. Independent tasks run in parallel, writers too: each writer works in its own git worktree and its changes are merged back when it finishes. Give parallel write tasks different files; if one task needs another\'s changes, make it depend on it.'
       : '- Use dependsOn for ordering. Independent tasks run in parallel; tasks that edit files run one at a time.',
-    '- mode is "read" for research/review/analysis and "write" for changes. Read-only members only get read tasks.',
+    '- mode is "read" for research/review/verification (the member may run tests but not edit files) and "write" for changes. Read-only members only get read tasks.',
     '- Prefer 2–6 tasks. Do not add a final review task — you review everything at the end yourself.',
     '',
     'Reply with a short rationale, then exactly one JSON block in this format:',
@@ -268,6 +268,7 @@ function reviewPrompt({ goal, lead, tasks, round, rounds, manifest }) {
     `<results>\n${results}\n</results>`,
     '',
     'Check the actual state of the repository (`git status`, `git diff`, read the changed files) and run the project\'s tests yourself. Do NOT modify files.',
+    'If a command fails only because of your own sandbox (EPERM or "operation not permitted" when spawning processes or opening sockets, a denied command), say so: that is a limit of where you run, not a defect in the code. Judge it from the code, the tests\' source and the other evidence, and do not ask for changes because of it alone.',
     'The FIRST line of your reply must be exactly `VERDICT: APPROVE` or `VERDICT: CHANGES`.',
     'Then write a short summary for the human: what was done, by whom, and anything left open.',
     round <= rounds
@@ -293,6 +294,7 @@ export function auditPrompt({ goal, lead, tasks, review, manifest, auditor }) {
     `<lead-final-review>\n${truncate(review || '(none)', 4000)}\n</lead-final-review>`,
     '',
     'Inspect the actual repository yourself (`git status`, `git diff`, read the changed files) and run the tests yourself — do not take the reports\' word for it. Do NOT modify files.',
+    'If a command fails only because of your own sandbox (EPERM or "operation not permitted" when spawning processes or opening sockets, a denied command), say so: that is a limit of where you run, not a defect in the code. Judge it from the code, the tests\' source and the other evidence, and do not ask for changes because of it alone.',
     'Check that the change fully meets the goal: correctness, edge cases, tests, security, unrelated changes, and claims in the reports or the lead\'s review that the diff does not back up.',
     'The FIRST line of your reply must be exactly `VERDICT: APPROVE` or `VERDICT: CHANGES`.',
     'Then give a numbered list of concrete problems, most important first (if any), and one short paragraph on how sound the lead\'s review was.',
@@ -544,7 +546,8 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
       }
     }
     const r = await runAgent(node.agent, memberPrompt({ task: t, node, lead, depResults, messages: msgs, isolated: Boolean(wt) }), {
-      cwd: wt ? wt.path : root, busRoot: root, mode: t.mode, timeoutMs, manifest, from: lead.name, model: node.model, name: node.name,
+      // A read task may still run the tests to verify (check mode), but never edits.
+      cwd: wt ? wt.path : root, busRoot: root, mode: t.mode === 'read' ? 'check' : t.mode, timeoutMs, manifest, from: lead.name, model: node.model, name: node.name,
     });
     ({ ok, output, error, usage } = r);
     if (wt) {

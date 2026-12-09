@@ -70,7 +70,7 @@ After `headagent setup`, every agent is on the bus, so you can simply ask one to
 
 ### ✅ Verified with real agents
 
-This isn't a mock-up. Each of these was run end to end against **real Claude Code 2.1.340** and **real OpenCode 1.18**:
+This isn't a mock-up. Each of these was run end to end against the real CLIs: **Claude Code 2.1**, **Codex CLI 0.175**, **Antigravity CLI 1.5** (Gemini 4 Hydrogen) and **OpenCode 1.18**:
 
 | Scenario | Result |
 |---|---|
@@ -79,6 +79,9 @@ This isn't a mock-up. Each of these was run end to end against **real Claude Cod
 | the next run, on that `null` finding, with `check` mode | the auditor ran `npm test` itself (28/28), confirmed the new tests would have failed before the fix, and approved · $0.34 |
 | **Mixed team:** lead **claude-fable-5-2**, builder and auditor on **OpenCode** with a free local model (`inkling/inkling-2-mini` on vLLM), tester **claude-haiku-5-5** | the local builder got stuck in a loop and said so in its report; the lead caught it in review, gave the implementation to the Haiku tester, which wrote it (9/9 tests pass); the OpenCode builder wrote the README; the OpenCode auditor ran the tests itself and approved · $1.29, of which $1.27 the lead, $0.01 Haiku, $0 the local model |
 | `headagent team --worktrees`, lead **claude-sonnet-5-5**, two **claude-haiku-5-5** writers | both writers started at once, each in its own git worktree (new helper + tests each); their changes merged back cleanly, then a third task wired them together · lead approved · 26/26 tests · $0.21 · no worktree left behind, nothing committed |
+| **Four vendors, one team:** lead **claude-fable-5-2**; library on **Antigravity** (`gemini-4-hydrogen-medium`), CLI on **Codex** (`gpt-6-luna`), docs on **OpenCode** (local model); `--worktrees`; auditor **Codex** | all three writers delivered in round 1 and their worktrees merged cleanly (56/56 tests). The Codex auditor then rejected the result: inside its sandbox the CLI's spawn tests fail with `EPERM`, because Codex's sandbox blocks the sockets Node uses for child-process pipes. The lead had called that environmental; the auditor didn't buy it. Since then, reviewers and auditors are told to report their own sandbox limits instead of counting them as defects · $1.78 |
+| An earlier four-vendor run | Antigravity returned empty answers: headless `agy` denies any command without an allow-rule, and its first step is usually `ls -la`. The lead noticed and gave the work to Codex; headagent now passes allow-rules and treats an empty answer as a failure · approved after one audit round · $2.26 |
+| Codex and Antigravity alone, `read` mode, asked to create a file | both answered the question and refused the write |
 | OpenCode alone, `read` mode, asked to create a file | answered the question; the file was not created (edits denied, shell limited to git-read) |
 | `headagent delegate claude "...is there a bug?"` (read) | found the bug; no files changed |
 | `headagent delegate claude "fix it + add tests"` (write) | fixed it, wrote tests, ran `node --test` |
@@ -94,7 +97,9 @@ This isn't a mock-up. Each of these was run end to end against **real Claude Cod
 
 <sub>The mixed run: Claude leads, OpenCode works on a free local model. Replayed from its timeline.</sub>
 
-The Codex and Gemini runners follow those CLIs' official headless docs. The Antigravity (`agy`) runner follows its CLI reference and community guides. All three are unit-tested but haven't yet been run against the real CLIs by us (Claude Code and OpenCode have). If your version behaves differently, override them ([custom runners](#custom-runners)) and please [open an issue](https://github.com/furkanyesildag/headagent/issues/new?template=agent_support.yml).
+The Gemini CLI runner follows its official headless docs but hasn't been run for real: Gemini CLI no longer signs in personal Google accounts, so use Antigravity (`agy`) for Gemini models, or Gemini CLI with an API key. If your CLI version behaves differently, override its runner ([custom runners](#custom-runners)) and please [open an issue](https://github.com/furkanyesildag/headagent/issues/new?template=agent_support.yml).
+
+**Codex on Linux:** its sandbox needs unprivileged user namespaces. Ubuntu 23.10+ blocks them, and then Codex can't run any command, not even to read a file. `headagent doctor` detects this and shows the AppArmor fix. Inside its sandbox, Codex also can't open sockets, so tests that spawn child processes with pipes fail there with `EPERM`.
 
 ## Supported agents
 

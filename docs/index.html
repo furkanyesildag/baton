@@ -225,8 +225,9 @@ Result: <span class="ok">approved</span> <span class="dim">· audit by auditor: 
   <ul class="plain">
     <li><b>Run for real with Claude Code:</b> team runs (the run above), the auditor, relay, delegate in read and write mode, the task-board worker, and Claude using headagent over MCP.</li>
     <li><b>Run for real with OpenCode:</b> a mixed team with OpenCode members and auditor on a local model, and read mode refusing to create a file.</li>
-    <li><b>Covered by unit tests only:</b> the Codex, Gemini and Antigravity runners. They follow each CLI's documented headless flags, but we haven't run them against the real CLIs yet. Reports are very welcome.</li>
-    <li>51 tests run on Linux, macOS and Windows, on Node 18, 20 and 22.</li>
+    <li><b>Run for real with Codex and Antigravity:</b> a team where Antigravity (Gemini 4) wrote the library, Codex wrote the CLI and OpenCode the docs, each in its own worktree, with Codex as auditor; and both in read and write mode on their own. Those runs found two real bugs, now fixed: headless Antigravity stopped silently when a command was denied, and Codex's sandbox can't run tests that spawn processes.</li>
+    <li><b>Not run for real:</b> Gemini CLI. It no longer signs in personal Google accounts; use Antigravity for Gemini models.</li>
+    <li>57 tests run on Linux, macOS and Windows, on Node 18, 20 and 22.</li>
   </ul>
 
   <h2>Limits on what agents can do</h2>
