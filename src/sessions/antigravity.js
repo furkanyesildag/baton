@@ -5,7 +5,7 @@
 // handoff needs: the checklist, the plan, and the post-run summary.
 
 import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDir, listDir, mtime, readText } from '../util/fs.js';
 import { relFile } from './common.js';
@@ -13,7 +13,7 @@ import { relFile } from './common.js';
 export const AGENT = 'antigravity';
 
 export function brainDirs() {
-  if (process.env.BATON_ANTIGRAVITY_BRAIN) return process.env.BATON_ANTIGRAVITY_BRAIN.split(':');
+  if (process.env.BATON_ANTIGRAVITY_BRAIN) return process.env.BATON_ANTIGRAVITY_BRAIN.split(delimiter);
   const g = join(homedir(), '.gemini');
   return [join(g, 'antigravity', 'brain'), join(g, 'antigravity-cli', 'brain')];
 }

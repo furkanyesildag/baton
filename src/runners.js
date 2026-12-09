@@ -7,9 +7,9 @@
 //   "agents": { "codex": { "command": ["codex", "exec", "--sandbox", "workspace-write", "{prompt}"], "output": "text" } }
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, resolve as resolvePath } from 'node:path';
 
 export const MODES = {
   read: 'read-only: inspect and answer, do not modify files',
@@ -92,6 +92,35 @@ export function onPath(bin) {
   return (process.env.PATH || '').split(delimiter).some((d) => d && exts.some((e) => existsSync(join(d, bin + e))));
 }
 
+const isFile = (p) => { try { return statSync(p).isFile(); } catch { return false; } };
+
+/**
+ * Windows: find the real executable for `bin`. Node refuses to spawn .cmd/.bat without a
+ * shell (CVE-2024-27980), and cmd.exe would mangle multi-line prompts — so for npm shims
+ * (claude, codex, gemini…) we run the JavaScript entry point with node directly.
+ */
+export function resolveWindowsCommand(bin, args, { path = process.env.PATH || '', exists = isFile, read = (f) => readFileSync(f, 'utf8') } = {}) {
+  const exts = ['.exe', '.com', '.cmd', '.bat', ''];
+  const dirs = isAbsolute(bin) || bin.includes('\\') || bin.includes('/') ? [''] : path.split(';').filter(Boolean);
+  for (const d of dirs) {
+    for (const e of exts) {
+      if (e === '' && !/\.\w+$/.test(bin)) continue;
+      const full = d ? join(d, bin + e) : bin + e;
+      if (!exists(full)) continue;
+      const ext = (full.match(/\.\w+$/)?.[0] || '').toLowerCase();
+      if (ext === '.cmd' || ext === '.bat') {
+        const m = read(full).match(/"%~?dp0%?\\?([^"%]+?\.[cm]?js)"/i);
+        if (m) return { command: process.execPath, args: [resolvePath(dirname(full), m[1]), ...args] };
+        // Unknown batch file: last resort via the shell (newlines cannot survive cmd.exe).
+        const q = (a) => `"${String(a).replace(/\r?\n/g, ' ').replace(/"/g, '""')}"`;
+        return { command: `"${full}"`, args: args.map(q), shell: true };
+      }
+      return { command: full, args };
+    }
+  }
+  return null;
+}
+
 /** Resolve a runner, applying any per-repo override from the manifest. */
 export function getRunner(agent, manifest = {}) {
   const base = RUNNERS[agent];
@@ -169,43 +198,50 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
   };
 
   return new Promise((resolve) => {
-    const tryBins = process.platform === 'win32' ? [runner.bin, `${runner.bin}.cmd`] : [runner.bin];
-    const attempt = (i) => {
-      let stdout = '';
-      let stderr = '';
-      let timedOut = false;
-      const child = spawn(tryBins[i], args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-      onStart?.(child);
-      const timer = setTimeout(() => {
-        timedOut = true;
-        child.kill('SIGTERM');
-        setTimeout(() => child.kill('SIGKILL'), 5000).unref();
-      }, timeoutMs);
-      child.stdout.on('data', (d) => { stdout += d; });
-      child.stderr.on('data', (d) => { stderr += d; if (stderr.length > 200_000) stderr = stderr.slice(-100_000); });
-      child.on('error', (e) => {
-        clearTimeout(timer);
-        if (e.code === 'ENOENT' && i + 1 < tryBins.length) return attempt(i + 1);
+    let command = runner.bin;
+    let argv = args;
+    let shell = false;
+    if (process.platform === 'win32') {
+      const r = resolveWindowsCommand(runner.bin, args);
+      if (!r) {
         rmSync(ctx.tmp, { recursive: true, force: true });
-        resolve({
-          agent, ok: false, output: '', exitCode: null, durationMs: Date.now() - started, stderr,
-          error: e.code === 'ENOENT' ? `\`${runner.bin}\` is not installed or not on PATH.` : e.message,
-        });
+        return resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error: `\`${runner.bin}\` is not installed or not on PATH.` });
+      }
+      ({ command, args: argv } = r);
+      shell = Boolean(r.shell);
+    }
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const child = spawn(command, argv, { cwd, env, shell, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    onStart?.(child);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+      setTimeout(() => child.kill('SIGKILL'), 5000).unref();
+    }, timeoutMs);
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; if (stderr.length > 200_000) stderr = stderr.slice(-100_000); });
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      rmSync(ctx.tmp, { recursive: true, force: true });
+      resolve({
+        agent, ok: false, output: '', exitCode: null, durationMs: Date.now() - started, stderr,
+        error: e.code === 'ENOENT' ? `\`${runner.bin}\` is not installed or not on PATH.` : e.message,
       });
-      child.on('close', (code) => {
-        clearTimeout(timer);
-        let parsed;
-        try { parsed = runner.parse(stdout, ctx); } catch (e) { parsed = { output: stdout.trim(), isError: true, parseError: e.message }; }
-        rmSync(ctx.tmp, { recursive: true, force: true });
-        const ok = code === 0 && !timedOut && !parsed.isError;
-        resolve({
-          agent, ok, output: parsed.output || '', exitCode: code, durationMs: Date.now() - started,
-          stderr: stderr.trim().slice(-4000), session: parsed.session,
-          error: timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : ok ? undefined : (stderr.trim().split('\n').slice(-5).join('\n') || `exit code ${code}`),
-        });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      let parsed;
+      try { parsed = runner.parse(stdout, ctx); } catch (e) { parsed = { output: stdout.trim(), isError: true, parseError: e.message }; }
+      rmSync(ctx.tmp, { recursive: true, force: true });
+      const ok = code === 0 && !timedOut && !parsed.isError;
+      resolve({
+        agent, ok, output: parsed.output || '', exitCode: code, durationMs: Date.now() - started,
+        stderr: stderr.trim().slice(-4000), session: parsed.session,
+        error: timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : ok ? undefined : (stderr.trim().split('\n').slice(-5).join('\n') || `exit code ${code}`),
       });
-    };
-    attempt(0);
+    });
   });
 }
 

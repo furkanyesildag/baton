@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { newManifest, saveBundle } from '../src/bundle.js';
 import { claimTask, completeTask, createTask, inbox, listTasks, readLog, send } from '../src/bus.js';
 import { defaultChain, delegate, fanout, parseChain, relay, verdictOf, work } from '../src/orchestrate.js';
-import { getRunner, runAgent } from '../src/runners.js';
+import { getRunner, resolveWindowsCommand, runAgent } from '../src/runners.js';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-agent.js', import.meta.url));
 const BIN = fileURLToPath(new URL('../bin/baton.js', import.meta.url));
@@ -26,10 +26,10 @@ function team(names = ['alpha', 'beta', 'gamma']) {
 }
 
 test('built-in runners use each CLI\'s headless flags', () => {
-  const ctx = { tmp: '/tmp/x' };
+  const ctx = { tmp: join('/tmp', 'x') };
   assert.deepEqual(getRunner('claude').args('P', 'write', ctx), ['-p', 'P', '--output-format', 'json', '--permission-mode', 'acceptEdits']);
   assert.deepEqual(getRunner('claude').args('P', 'read', ctx).slice(-1), ['plan']);
-  assert.deepEqual(getRunner('codex').args('P', 'read', ctx), ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--output-last-message', '/tmp/x/last-message.txt', 'P']);
+  assert.deepEqual(getRunner('codex').args('P', 'read', ctx), ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--output-last-message', join('/tmp', 'x', 'last-message.txt'), 'P']);
   assert.ok(getRunner('codex').args('P', 'write', ctx).includes('workspace-write'));
   assert.ok(getRunner('codex').args('P', 'yolo', ctx).includes('--dangerously-bypass-approvals-and-sandbox'));
   assert.deepEqual(getRunner('antigravity').args('P', 'write', ctx), ['-p', 'P', '--output-format', 'json', '--mode', 'accept-edits']);
@@ -233,4 +233,25 @@ test('CLI: task add / work / tasks / relay end-to-end', async () => {
   assert.equal(relayOut.code, 0, relayOut.out);
   assert.match(relayOut.out, /Result: approved/);
   assert.match((await run('log', '--limit', '3')).out, /gamma → human result/);
+});
+
+test('Windows: npm .cmd shims run via node (no shell), .exe directly, unknown batch via shell', () => {
+  const files = {
+    'C:\\npm\\claude.cmd': '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*\r\n',
+    'C:\\bin\\agy.exe': '',
+    'C:\\bin\\legacy.bat': '@echo off\r\nsomething %*',
+  };
+  const opts = { path: 'C:\\bin;C:\\npm', exists: (f) => f.replace(/\//g, '\\') in files, read: (f) => files[f.replace(/\//g, '\\')] };
+  const c = resolveWindowsCommand('claude', ['-p', 'line1\nline2'], opts);
+  assert.equal(c.command, process.execPath);
+  assert.match(c.args[0].replace(/\\/g, '/'), /npm\/node_modules\/@anthropic-ai\/claude-code\/cli\.js$/);
+  assert.deepEqual(c.args.slice(1), ['-p', 'line1\nline2'], 'multi-line prompt passed intact');
+  assert.ok(!c.shell);
+  const a = resolveWindowsCommand('agy', ['-p', 'x'], opts);
+  assert.match(a.command, /agy\.exe$/);
+  assert.ok(!a.shell);
+  const l = resolveWindowsCommand('legacy', ['say "hi"\nnow'], opts);
+  assert.equal(l.shell, true);
+  assert.deepEqual(l.args, ['"say ""hi"" now"']);
+  assert.equal(resolveWindowsCommand('missing', [], opts), null);
 });
