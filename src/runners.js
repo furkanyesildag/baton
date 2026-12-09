@@ -2,7 +2,7 @@
 //
 // Each runner knows one CLI's non-interactive flags and how to pull the final answer
 // out of its output. Flags drift between releases, so every runner can be overridden
-// per-repo in .baton/baton.json:
+// per-repo in .headagent/headagent.json:
 //
 //   "agents": { "codex": { "command": ["codex", "exec", "--sandbox", "workspace-write", "{prompt}"], "output": "text" } }
 
@@ -161,7 +161,7 @@ export function resolveWindowsCommand(bin, args, { path = process.env.PATH || ''
 export function getRunner(agent, manifest = {}) {
   const base = RUNNERS[agent];
   const ov = manifest.agents?.[agent];
-  if (!base && !ov?.command) throw new Error(`Unknown agent "${agent}". Known: ${RUNNER_IDS.join(', ')} (or add one under "agents" in .baton/baton.json)`);
+  if (!base && !ov?.command) throw new Error(`Unknown agent "${agent}". Known: ${RUNNER_IDS.join(', ')} (or add one under "agents" in .headagent/headagent.json)`);
   if (!ov?.command) {
     // Built-in runner, optionally with extra per-repo flags, e.g.
     // "claude": { "args": ["--allowedTools", "Bash(npm test:*)"] }, or per mode: { "args": { "write": [...] } }
@@ -206,13 +206,13 @@ export function installedAgents(manifest = {}) {
   });
 }
 
-export const MAX_DEPTH = () => Number(process.env.BATON_MAX_DEPTH || 2);
-export const currentDepth = () => Number(process.env.BATON_DEPTH || 0);
+export const MAX_DEPTH = () => Number(process.env.HEADAGENT_MAX_DEPTH || 2);
+export const currentDepth = () => Number(process.env.HEADAGENT_DEPTH || 0);
 
 /** The brief every delegated agent gets. */
 export function delegatePrompt({ task, agent, from, mode = 'read', role, context }) {
   return [
-    `You are ${agent}, working as a sub-agent in a multi-agent team coordinated by baton.`,
+    `You are ${agent}, working as a sub-agent in a multi-agent team coordinated by headagent.`,
     `${from ? `${from} delegated this to you.` : 'You were handed this task.'}${role ? ` Your role: ${role}.` : ''}`,
     `Permissions: ${MODES[mode]}.`,
     'Work in the current repository and follow its agent instructions (AGENTS.md / CLAUDE.md / GEMINI.md).',
@@ -236,18 +236,18 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
   const depth = currentDepth();
   const fail = (error) => Promise.resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error });
   if (!MODES[mode]) return fail(`Unknown mode "${mode}" (read | check | write | yolo)`);
-  if (depth >= MAX_DEPTH()) return fail(`Refusing to delegate: nesting depth ${depth} reached BATON_MAX_DEPTH=${MAX_DEPTH()} (prevents agents delegating to each other forever).`);
+  if (depth >= MAX_DEPTH()) return fail(`Refusing to delegate: nesting depth ${depth} reached HEADAGENT_MAX_DEPTH=${MAX_DEPTH()} (prevents agents delegating to each other forever).`);
   let runner;
   try { runner = getRunner(agent, manifest); } catch (e) { return fail(e.message); }
 
-  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'baton-run-')), model };
+  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model };
   const args = runner.args(prompt, mode, ctx);
   const env = {
     ...process.env,
-    BATON_DEPTH: String(depth + 1),
-    BATON_AGENT: name || agent,
-    BATON_ROOT: cwd,
-    ...(from ? { BATON_PARENT: from } : {}),
+    HEADAGENT_DEPTH: String(depth + 1),
+    HEADAGENT_AGENT: name || agent,
+    HEADAGENT_ROOT: cwd,
+    ...(from ? { HEADAGENT_PARENT: from } : {}),
   };
 
   return new Promise((resolve) => {

@@ -19,6 +19,6 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: node --test test/bundle.test.js test/mcp.test.js test/sessions.test.js test/orchestrate.test.js test/antigravity.test.js test/setup.test.js test/team.test.js
-      - name: Dogfood — agent files match .baton/
+      - name: Dogfood — agent files match .headagent/
         if: matrix.os == 'ubuntu-latest'
-        run: node bin/baton.js check
+        run: node bin/headagent.js check

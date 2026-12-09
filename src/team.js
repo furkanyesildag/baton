@@ -7,8 +7,8 @@
 //   ├─ tests    gemini@gemini-3-pro      (write)
 //   └─ review   claude@claude-sonnet-5-5 (read)
 //
-// Every assignment, status change and result goes through .baton/bus/ (so `baton top`,
-// `baton log -f` and every agent's MCP tools see it), and the live org chart is kept in
+// Every assignment, status change and result goes through .headagent/bus/ (so `headagent top`,
+// `headagent log -f` and every agent's MCP tools see it), and the live org chart is kept in
 // the bus state as a "run" record.
 
 import { join } from 'node:path';
@@ -65,7 +65,7 @@ export function normalizeTeam(def) {
   return lead;
 }
 
-/** Pick a team: --lead/--members flags, a named team from baton.json, or one built from installed CLIs. */
+/** Pick a team: --lead/--members flags, a named team from headagent.json, or one built from installed CLIs. */
 export function resolveTeam(root, opts = {}) {
   const t = pickTeam(root, opts);
   const audit = opts.audit === true ? 'auto' : opts.audit;
@@ -94,7 +94,7 @@ function pickTeam(root, { team, lead, members } = {}) {
   const teams = manifest.teams || {};
   const name = team || (teams.default ? 'default' : null);
   if (name) {
-    if (!teams[name]) throw new Error(`No team "${name}" in .baton/baton.json. Teams: ${Object.keys(teams).join(', ') || 'none'}`);
+    if (!teams[name]) throw new Error(`No team "${name}" in .headagent/headagent.json. Teams: ${Object.keys(teams).join(', ') || 'none'}`);
     return normalizeTeam(teams[name]);
   }
   const have = installedAgents(manifest).filter((a) => a.installed).map((a) => a.id);
@@ -128,7 +128,7 @@ export function describeNode(n, manifest = {}) {
   return `${label}${n.model ? ` · ${n.model}` : ''}`;
 }
 
-/** Text org chart, for `baton team --dry-run` and reports. */
+/** Text org chart, for `headagent team --dry-run` and reports. */
 export function orgChart(lead, manifest = {}) {
   const audit = lead.auditor ? [`◎ ${lead.auditor.name}  ${describeNode(lead.auditor, manifest)}  — audits the lead's final result`] : [];
   return [...audit, ...flattenTeam(lead).map(({ node, depth, last, prefix }) => {
@@ -148,7 +148,7 @@ const PLAN_FORMAT = '```json\n{"tasks":[{"id":"t1","title":"Short imperative tit
 
 export function planPrompt({ goal, lead, manifest }) {
   return [
-    `You are ${lead.name}, the LEAD of a team of AI coding agents coordinated by baton.`,
+    `You are ${lead.name}, the LEAD of a team of AI coding agents coordinated by headagent.`,
     '',
     `<goal>\n${goal.trim()}\n</goal>`,
     '',
@@ -239,7 +239,7 @@ function memberPrompt({ task, node, lead, depResults, messages }) {
     depResults && `Results from the tasks yours depends on:\n\n${depResults}`,
     messages && `Messages for you on the team bus:\n\n${messages}`,
     `Team: lead ${lead.name} (${lead.agent}${lead.model ? ` · ${lead.model}` : ''}); teammates: ${team || 'none'}.`,
-    'If the baton MCP tools are available to you: use baton_claim_files before editing files (another member may be working in parallel), baton_send to tell a teammate something they need, and baton_inbox to read replies.',
+    'If the headagent MCP tools are available to you: use headagent_claim_files before editing files (another member may be working in parallel), headagent_send to tell a teammate something they need, and headagent_inbox to read replies.',
   ].filter(Boolean).join('\n\n');
   return delegatePrompt({
     task: `${task.title}\n\n${task.prompt}`,
@@ -375,7 +375,7 @@ async function runAudit(root, { goal, lead, tasks, review, manifest, runId, emit
   updateRun(root, runId, (r) => { r.status = 'auditing'; if (r.audit) { r.audit.status = 'reviewing'; r.audit.round = round; } });
   emit({ type: 'audit', phase: 'start', auditor: a.name, round });
   const r = await runAgent(a.agent, auditPrompt({ goal, lead, tasks, review, manifest, auditor: a }), {
-    cwd: root, mode: 'check', timeoutMs, manifest, from: 'baton', model: a.model, name: a.name,
+    cwd: root, mode: 'check', timeoutMs, manifest, from: 'headagent', model: a.model, name: a.name,
   });
   const verdict = r.ok ? verdictOf(r.output) : null;
   const findings = (String(r.output || '').match(/^\s*\d+[.)]\s/gm) || []).length;
@@ -407,7 +407,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
     setNode(root, runId, lead.name, { status, task });
     if (top) updateRun(root, runId, (r) => { r.status = status; });
     emit({ type: 'lead', lead: lead.name, status });
-    const r = await runAgent(lead.agent, prompt, { cwd: root, mode, timeoutMs, manifest, from: 'baton', model: lead.model, name: lead.name });
+    const r = await runAgent(lead.agent, prompt, { cwd: root, mode, timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name });
     setNode(root, runId, lead.name, { status: r.ok ? 'idle' : 'failed', task: r.ok ? null : `failed: ${truncate(r.error, 80)}` }, r.usage || { costUsd: 0 });
     return r;
   };
@@ -560,7 +560,7 @@ function writeReport(root, { runId, goal, lead, manifest, status, tasks, review,
   ].join('\n');
   try {
     ensureIgnored(root);
-    const path = join(root, '.baton', 'runs', `${runId}-team.md`);
+    const path = join(root, '.headagent', 'runs', `${runId}-team.md`);
     writeText(path, md);
     return path;
   } catch { return null; }

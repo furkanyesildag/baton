@@ -1,4 +1,4 @@
-// Best-effort secret redaction for anything baton writes from a transcript.
+// Best-effort secret redaction for anything headagent writes from a transcript.
 // Handoffs are meant to be pasted into other tools and sometimes committed, so we err on
 // the side of over-redacting.
 

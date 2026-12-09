@@ -1,17 +1,17 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
-  "name": "io.github.furkanyesildag/baton",
-  "title": "baton",
+  "name": "io.github.furkanyesildag/headagent",
+  "title": "headagent",
   "description": "Agent teams for Claude Code, Codex, Gemini & Antigravity: lead, tasks, messaging, review, handoffs",
   "repository": {
-    "url": "https://github.com/furkanyesildag/baton",
+    "url": "https://github.com/furkanyesildag/headagent",
     "source": "github"
   },
   "version": "0.5.0",
   "packages": [
     {
       "registryType": "npm",
-      "identifier": "baton-ctx",
+      "identifier": "headagent",
       "version": "0.5.0",
       "transport": {
         "type": "stdio"
@@ -24,12 +24,12 @@
       ],
       "environmentVariables": [
         {
-          "name": "BATON_AGENT",
+          "name": "HEADAGENT_AGENT",
           "description": "Override this agent's name on the bus (auto-detected from the MCP client).",
           "isRequired": false
         },
         {
-          "name": "BATON_ALLOW_YOLO",
+          "name": "HEADAGENT_ALLOW_YOLO",
           "description": "Set to 1 to let agents request unrestricted delegated runs.",
           "isRequired": false
         }

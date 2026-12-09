@@ -13,12 +13,12 @@ const read = (f, d) => (state && existsSync(join(state, f)) ? readFileSync(join(
 const reviews = Number(read('reviews', '0'));
 const role = (prompt.match(/Your role: ([^.]+)\./) || [])[1] || '-';
 const started = Date.now();
-if (state) appendFileSync(join(state, 'calls.log'), `${name}|${process.env.BATON_AGENT}|${process.env.BATON_DEPTH}|${role}|${model}\n`);
+if (state) appendFileSync(join(state, 'calls.log'), `${name}|${process.env.HEADAGENT_AGENT}|${process.env.HEADAGENT_DEPTH}|${role}|${model}\n`);
 
 function out(result, extra = {}) {
   const sleep = Number(process.env.FAKE_SLEEP || 0);
   setTimeout(() => {
-    if (state) appendFileSync(join(state, 'spans.log'), `${process.env.BATON_AGENT}|${started}|${Date.now()}\n`);
+    if (state) appendFileSync(join(state, 'spans.log'), `${process.env.HEADAGENT_AGENT}|${started}|${Date.now()}\n`);
     process.stdout.write(JSON.stringify({ type: 'result', result, is_error: false, total_cost_usd: 0.01, usage: { input_tokens: 100, output_tokens: 20 }, ...extra }) + '\n');
   }, sleep);
 }
@@ -39,7 +39,7 @@ else if (prompt.includes('INDEPENDENT AUDITOR')) {
   const follow = read('followup.json', '');
   out(reviews === 0 && follow ? `VERDICT: CHANGES\nOne thing left.\n\n\`\`\`json\n${follow}\n\`\`\`` : 'VERDICT: APPROVE\nAll good.');
 } else {
-  let result = `${name} did it (depth ${process.env.BATON_DEPTH})`;
+  let result = `${name} did it (depth ${process.env.HEADAGENT_DEPTH})`;
   if (/Your role: reviewer/.test(prompt)) {
     // First review asks for changes, the second approves.
     if (state) writeFileSync(join(state, 'reviews'), String(reviews + 1));

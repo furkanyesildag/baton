@@ -1,7 +1,7 @@
-// The portable context bundle: a `.baton/` directory that is the single source of truth.
+// The portable context bundle: a `.headagent/` directory that is the single source of truth.
 //
-//   .baton/
-//     baton.json        manifest: spec version + which agent files to generate
+//   .headagent/
+//     headagent.json        manifest: spec version + which agent files to generate
 //     context.md        project instructions every agent should read
 //     rules/*.md        scoped rules (frontmatter: description, globs, always)
 //     memory.md         shared, append-only project memory written by any agent
@@ -13,19 +13,19 @@ import { exists, listDir, readText, slugify, writeText } from './util/fs.js';
 import { matchAny } from './util/glob.js';
 
 export const SPEC_VERSION = '0.1';
-export const BATON_DIR = '.baton';
+export const HEADAGENT_DIR = '.headagent';
 export const DEFAULT_TARGETS = ['claude', 'agents', 'cursor', 'gemini', 'copilot', 'antigravity'];
 
-export const bundlePath = (root, ...p) => join(root, BATON_DIR, ...p);
+export const bundlePath = (root, ...p) => join(root, HEADAGENT_DIR, ...p);
 
 export function hasBundle(root) {
-  return exists(bundlePath(root, 'baton.json'));
+  return exists(bundlePath(root, 'headagent.json'));
 }
 
 export function loadBundle(root) {
-  const manifestRaw = readText(bundlePath(root, 'baton.json'));
+  const manifestRaw = readText(bundlePath(root, 'headagent.json'));
   if (!manifestRaw) {
-    const err = new Error(`No ${BATON_DIR}/ found in ${root}. Run \`baton init\` first.`);
+    const err = new Error(`No ${HEADAGENT_DIR}/ found in ${root}. Run \`headagent init\` first.`);
     err.code = 'ENOBUNDLE';
     throw err;
   }
@@ -56,7 +56,7 @@ export function normalizeRule(r) {
 }
 
 export function saveBundle(root, { manifest, context, rules = [], memory }) {
-  writeText(bundlePath(root, 'baton.json'), JSON.stringify(manifest, null, 2) + '\n');
+  writeText(bundlePath(root, 'headagent.json'), JSON.stringify(manifest, null, 2) + '\n');
   writeText(bundlePath(root, 'context.md'), (context || '').trim() + '\n');
   for (const r of rules) writeRule(root, r);
   if (memory !== undefined && !exists(bundlePath(root, 'memory.md'))) {
@@ -89,7 +89,7 @@ export function ensureIgnored(root) {
 
 export function newManifest(targets = DEFAULT_TARGETS) {
   return {
-    $schema: 'https://raw.githubusercontent.com/furkanyesildag/baton/main/spec/baton.schema.json',
+    $schema: 'https://raw.githubusercontent.com/furkanyesildag/headagent/main/spec/headagent.schema.json',
     version: SPEC_VERSION,
     targets,
   };
@@ -108,7 +108,7 @@ export function parseMemory(text) {
   return out;
 }
 
-const MEMORY_HEADER = '# Project memory\n\nFacts any agent learned about this project. Append with `baton remember "..."` or the `baton_remember` MCP tool.\n\n';
+const MEMORY_HEADER = '# Project memory\n\nFacts any agent learned about this project. Append with `headagent remember "..."` or the `headagent_remember` MCP tool.\n\n';
 
 export function renderMemoryFile(items) {
   return MEMORY_HEADER + items.map(formatMemoryItem).join('\n') + (items.length ? '\n' : '');

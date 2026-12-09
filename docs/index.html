@@ -3,28 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>baton: put one coding agent in charge of the others</title>
-<meta name="description" content="baton is a small command-line tool that lets one coding agent lead others: a Claude, GPT or Gemini model plans the work, Claude Code, Codex, Antigravity and Gemini CLI do the tasks, an optional second model audits the lead, and you watch the org chart live in your terminal. Local, zero dependencies, MCP server included.">
+<title>headagent: put one coding agent in charge of the others</title>
+<meta name="description" content="headagent is a small command-line tool that lets one coding agent lead others: a Claude, GPT or Gemini model plans the work, Claude Code, Codex, Antigravity and Gemini CLI do the tasks, an optional second model audits the lead, and you watch the org chart live in your terminal. Local, zero dependencies, MCP server included.">
 <meta name="keywords" content="multi-agent orchestration, AI agent team, lead agent, terminal dashboard, Claude Code, Codex CLI, Google Antigravity, agy, Gemini CLI, MCP server, AGENTS.md, CLAUDE.md, coding agents, agent handoff, AI code review">
-<link rel="canonical" href="https://furkanyesildag.github.io/baton/">
+<link rel="canonical" href="https://furkanyesildag.github.io/headagent/">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
-<meta property="og:title" content="baton: put one coding agent in charge of the others">
+<meta property="og:title" content="headagent: put one coding agent in charge of the others">
 <meta property="og:description" content="A lead agent on any model plans the work; Claude Code, Codex, Antigravity and Gemini CLI do it; an optional auditor checks the lead. Watch it live in your terminal.">
-<meta property="og:url" content="https://furkanyesildag.github.io/baton/">
-<meta property="og:image" content="https://furkanyesildag.github.io/baton/assets/social-preview.png">
+<meta property="og:url" content="https://furkanyesildag.github.io/headagent/">
+<meta property="og:image" content="https://furkanyesildag.github.io/headagent/assets/social-preview.png">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:image" content="https://furkanyesildag.github.io/baton/assets/social-preview.png">
+<meta name="twitter:image" content="https://furkanyesildag.github.io/headagent/assets/social-preview.png">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
-  "name": "baton",
+  "name": "headagent",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS, Linux, Windows",
   "description": "A command-line tool that lets one coding agent lead a team of others across vendors and models (Claude Code, Codex, Google Antigravity, Gemini CLI), with an optional independent auditor, a live terminal dashboard, an agent message bus, session handoffs and shared rules.",
   "license": "https://opensource.org/licenses/MIT",
-  "codeRepository": "https://github.com/furkanyesildag/baton",
+  "codeRepository": "https://github.com/furkanyesildag/headagent",
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
 }
 </script>
@@ -110,36 +110,36 @@
 
 <div class="col">
   <header class="top">
-    <a class="name" href="./">baton<small>v0.5</small></a>
+    <a class="name" href="./">headagent<small>v0.5</small></a>
     <nav>
       <a class="opt" href="#run">A real run</a>
       <a class="opt" href="#tested">What's tested</a>
-      <a href="https://github.com/furkanyesildag/baton#readme">Docs</a>
-      <a href="https://github.com/furkanyesildag/baton">GitHub</a>
+      <a href="https://github.com/furkanyesildag/headagent#readme">Docs</a>
+      <a href="https://github.com/furkanyesildag/headagent">GitHub</a>
     </nav>
   </header>
 
   <h1>Put one coding agent in charge of the others.</h1>
 
-  <p class="lede">baton is a small command-line tool. You pick a lead, say <b>Claude Fable 5.2</b>, and give it a team: <b>Codex on GPT-5.5</b>, <b>Gemini CLI</b>, a cheaper Claude for tests. The lead splits the goal into tasks, the members do them, and the lead checks the actual diff before it signs off. If you want, a second model audits the lead.</p>
+  <p class="lede">headagent is a small command-line tool. You pick a lead, say <b>Claude Fable 5.2</b>, and give it a team: <b>Codex on GPT-5.5</b>, <b>Gemini CLI</b>, a cheaper Claude for tests. The lead splits the goal into tasks, the members do them, and the lead checks the actual diff before it signs off. If you want, a second model audits the lead.</p>
 
   <p>It runs on your machine and drives the agent CLIs you already have, with your own logins. There are no API keys, no server, and no dependencies.</p>
 
-  <div class="install"><pre id="cmd">npm install -g github:furkanyesildag/baton</pre><button data-copy="cmd">copy</button></div>
-  <p class="note">Node 18 or newer, on macOS, Linux or Windows. Then run <code>baton setup</code> to connect your agents over MCP, and <code>baton team --demo</code> to see the dashboard without calling any model.</p>
+  <div class="install"><pre id="cmd">npm install -g github:furkanyesildag/headagent</pre><button data-copy="cmd">copy</button></div>
+  <p class="note">Node 18 or newer, on macOS, Linux or Windows. Then run <code>headagent setup</code> to connect your agents over MCP, and <code>headagent team --demo</code> to see the dashboard without calling any model.</p>
 </div>
 
 <div class="wide">
   <figure>
-    <img src="assets/team-demo.svg" width="977" height="706" alt="baton top showing a team: an auditor on Codex gpt-5.5, a lead on Claude Fable 5.2, members on Codex, Gemini, Antigravity and Claude Haiku and Sonnet, with tasks, file leases and messages">
-    <figcaption>The <code>baton top</code> dashboard during a team run. This one is simulated (<code>baton team --demo</code>) so it can show four vendors at once; the <a href="#run">real run</a> below used Claude models only.</figcaption>
+    <img src="assets/team-demo.svg" width="977" height="706" alt="headagent top showing a team: an auditor on Codex gpt-5.5, a lead on Claude Fable 5.2, members on Codex, Gemini, Antigravity and Claude Haiku and Sonnet, with tasks, file leases and messages">
+    <figcaption>The <code>headagent top</code> dashboard during a team run. This one is simulated (<code>headagent team --demo</code>) so it can show four vendors at once; the <a href="#run">real run</a> below used Claude models only.</figcaption>
   </figure>
 </div>
 
 <div class="col">
   <h2>How a team run goes</h2>
 
-<div class="term"><pre><span class="dim">$</span> <span class="hl">baton team "Add rate limiting to the public API" \
+<div class="term"><pre><span class="dim">$</span> <span class="hl">headagent team "Add rate limiting to the public API" \
     --lead claude@claude-fable-5-2 \
     --members backend=codex@gpt-5.5,tests=gemini@gemini-3-pro \
     --audit codex@gpt-5.5</span></pre></div>
@@ -151,7 +151,7 @@
     <li><b>The auditor checks the lead</b> (optional). A different model, ideally from a different vendor, looks at the goal, the reports, the diff and the lead's sign-off. If it finds problems, they go back to the lead for another round.</li>
   </ol>
 
-  <p>Members are written as <code>name=agent@model:role</code>, and the model goes straight to that CLI's own <code>--model</code> flag. A member can lead a sub-team of its own. You can keep the whole org in <code>.baton/baton.json</code> and just run <code>baton team "&lt;goal&gt;"</code>.</p>
+  <p>Members are written as <code>name=agent@model:role</code>, and the model goes straight to that CLI's own <code>--model</code> flag. A member can lead a sub-team of its own. You can keep the whole org in <code>.headagent/headagent.json</code> and just run <code>headagent team "&lt;goal&gt;"</code>.</p>
 
   <h2 id="run">A real run</h2>
 
@@ -171,7 +171,7 @@
 <span class="ok">✓</span> T4 tester <span class="dim">12s</span>
 <span class="lead">◆ lead reviewing</span>
 
-Result: <span class="ok">approved</span> <span class="dim">· $1.50 · report: .baton/runs/…-team.md</span></pre></div>
+Result: <span class="ok">approved</span> <span class="dim">· $1.50 · report: .headagent/runs/…-team.md</span></pre></div>
 
   <div class="scroll"><table class="num">
     <tr><th>Rounds</th><th>Tasks</th><th>Wall time</th><th>Cost</th><th>Tests after</th></tr>
@@ -183,12 +183,12 @@ Result: <span class="ok">approved</span> <span class="dim">· $1.50 · report: .
   <h2>The rest of the toolbox</h2>
   <p>A team run is built from smaller pieces, and each piece works on its own.</p>
   <dl class="cmds">
-    <dt>baton top</dt><dd>The live dashboard, in any terminal. It shows the org chart with each agent's vendor, model, status, current task and cost, plus task progress, file leases and the message stream. <code>--replay</code> plays back a finished run.</dd>
-    <dt>baton relay "&lt;goal&gt;"</dt><dd>A fixed pipeline: plan, implement, review, with fix rounds until the reviewer approves. By default the reviewer is from a different vendor than the implementer.</dd>
-    <dt>baton delegate / fanout</dt><dd>Hand one task to one agent and get its answer, or ask several agents the same question at once.</dd>
-    <dt>the bus</dt><dd>A message board, task board and file-lease table in <code>.baton/bus/</code>. Every agent reaches it over MCP from inside its normal session, so Claude can post a task for Codex and wait for the result.</dd>
-    <dt>baton switch codex</dt><dd>Hit a rate limit? It reads your Claude Code, Codex or Antigravity session and starts the next agent with the goal, the plan, the files touched, the failing commands and the git state.</dd>
-    <dt>baton sync</dt><dd>One <code>.baton/</code> folder, written out as <code>CLAUDE.md</code>, <code>AGENTS.md</code>, <code>GEMINI.md</code>, Cursor, Copilot, Windsurf and Antigravity rules, each in its native format. It won't overwrite a file you edited by hand.</dd>
+    <dt>headagent top</dt><dd>The live dashboard, in any terminal. It shows the org chart with each agent's vendor, model, status, current task and cost, plus task progress, file leases and the message stream. <code>--replay</code> plays back a finished run.</dd>
+    <dt>headagent relay "&lt;goal&gt;"</dt><dd>A fixed pipeline: plan, implement, review, with fix rounds until the reviewer approves. By default the reviewer is from a different vendor than the implementer.</dd>
+    <dt>headagent delegate / fanout</dt><dd>Hand one task to one agent and get its answer, or ask several agents the same question at once.</dd>
+    <dt>the bus</dt><dd>A message board, task board and file-lease table in <code>.headagent/bus/</code>. Every agent reaches it over MCP from inside its normal session, so Claude can post a task for Codex and wait for the result.</dd>
+    <dt>headagent switch codex</dt><dd>Hit a rate limit? It reads your Claude Code, Codex or Antigravity session and starts the next agent with the goal, the plan, the files touched, the failing commands and the git state.</dd>
+    <dt>headagent sync</dt><dd>One <code>.headagent/</code> folder, written out as <code>CLAUDE.md</code>, <code>AGENTS.md</code>, <code>GEMINI.md</code>, Cursor, Copilot, Windsurf and Antigravity rules, each in its native format. It won't overwrite a file you edited by hand.</dd>
   </dl>
 
   <h2>Agents</h2>
@@ -200,11 +200,11 @@ Result: <span class="ok">approved</span> <span class="dim">· $1.50 · report: .
     <tr><td>Gemini CLI</td><td><code>gemini -p</code></td><td>—</td><td>GEMINI.md</td></tr>
     <tr><td>Cursor, Aider, OpenCode…</td><td>custom runner</td><td>—</td><td>native files</td></tr>
   </table></div>
-  <p class="note">Every runner can be overridden in <code>baton.json</code>, because CLI flags change between releases.</p>
+  <p class="note">Every runner can be overridden in <code>headagent.json</code>, because CLI flags change between releases.</p>
 
   <h2 id="tested">What's tested, and what isn't</h2>
   <ul class="plain">
-    <li><b>Run for real with Claude Code:</b> team runs (the run above), the auditor, relay, delegate in read and write mode, the task-board worker, and Claude using baton over MCP.</li>
+    <li><b>Run for real with Claude Code:</b> team runs (the run above), the auditor, relay, delegate in read and write mode, the task-board worker, and Claude using headagent over MCP.</li>
     <li><b>Covered by unit tests only:</b> the Codex, Gemini and Antigravity runners. They follow each CLI's documented headless flags, but we haven't run them against the real CLIs yet. Reports are very welcome.</li>
     <li>46 tests run on Linux, macOS and Windows, on Node 18, 20 and 22.</li>
   </ul>
@@ -213,7 +213,7 @@ Result: <span class="ok">approved</span> <span class="dim">· $1.50 · report: .
   <ul class="plain">
     <li>Delegated runs are read-only unless you ask for more. The lead and the auditor never edit files. When they review, they may run your tests and linters, so they don't have to take a member's word that the tests pass.</li>
     <li>Agents can't give themselves unrestricted mode over MCP, and they can't delegate in an endless loop: nesting depth is tracked across processes.</li>
-    <li>baton makes no network calls and has no model of its own. Handoffs redact keys and tokens.</li>
+    <li>headagent makes no network calls and has no model of its own. Handoffs redact keys and tokens.</li>
   </ul>
 
   <section class="qa">
@@ -223,14 +223,14 @@ Result: <span class="ok">approved</span> <span class="dim">· $1.50 · report: .
     <h3>Which models can I use?</h3>
     <p>Anything the agent's CLI accepts for <code>--model</code>. Run <code>codex debug models</code>, or Gemini's <code>/model</code>, to see the current names.</p>
     <h3>Will two agents edit the same file?</h3>
-    <p>Not in a team run: only one writing task runs at a time. Agents working side by side in their own terminals lease files first, and <code>baton locks</code> shows who holds what.</p>
+    <p>Not in a team run: only one writing task runs at a time. Agents working side by side in their own terminals lease files first, and <code>headagent locks</code> shows who holds what.</p>
     <h3>Is the format documented?</h3>
-    <p>Yes. There's an open <a href="https://github.com/furkanyesildag/baton/blob/main/spec/BATON-SPEC.md">draft spec</a> covering context, rules, memory, handoffs, the bus, leases and teams.</p>
+    <p>Yes. There's an open <a href="https://github.com/furkanyesildag/headagent/blob/main/spec/HEADAGENT-SPEC.md">draft spec</a> covering context, rules, memory, handoffs, the bus, leases and teams.</p>
   </section>
 
   <footer>
-    <span>MIT licensed. Source, issues and the full docs are <a href="https://github.com/furkanyesildag/baton">on GitHub</a>.</span>
-    <span><a href="https://github.com/furkanyesildag/baton/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/furkanyesildag/baton/blob/main/llms.txt">llms.txt</a></span>
+    <span>MIT licensed. Source, issues and the full docs are <a href="https://github.com/furkanyesildag/headagent">on GitHub</a>.</span>
+    <span><a href="https://github.com/furkanyesildag/headagent/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/furkanyesildag/headagent/blob/main/llms.txt">llms.txt</a></span>
   </footer>
 </div>
 

@@ -1,29 +1,29 @@
 <div align="center">
 
-<a href="https://furkanyesildag.github.io/baton/"><img src="docs/assets/banner.png" alt="baton: put one coding agent in charge of the others. An org chart with an auditor, a lead on Claude Fable 5.2, and members on Codex, Gemini CLI, Antigravity and Claude" width="100%"></a>
+<a href="https://furkanyesildag.github.io/headagent/"><img src="docs/assets/banner.png" alt="headagent: put one coding agent in charge of the others. An org chart with an auditor, a lead on Claude Fable 5.2, and members on Codex, Gemini CLI, Antigravity and Claude" width="100%"></a>
 
 **Make Claude Code, Codex, Antigravity and Gemini CLI work as one team.**<br>
 Put any model in charge: a lead (say Claude Fable 5.2) plans the work and assigns it to GPT, Gemini or other Claude models, and an optional auditor from another vendor checks the lead. They message each other, share a task board, review each other's work and hand off unfinished sessions. You watch the whole team live in your terminal.<br>
 Local-first · zero dependencies · MCP server included · MIT
 
-[![CI](https://github.com/furkanyesildag/baton/actions/workflows/ci.yml/badge.svg)](https://github.com/furkanyesildag/baton/actions/workflows/ci.yml)
+[![CI](https://github.com/furkanyesildag/headagent/actions/workflows/ci.yml/badge.svg)](https://github.com/furkanyesildag/headagent/actions/workflows/ci.yml)
 ![dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen)
 ![node ≥ 18](https://img.shields.io/badge/node-%E2%89%A518-blue)
 ![MCP server](https://img.shields.io/badge/MCP-server-8A2BE2)
 ![Linux · macOS · Windows](https://img.shields.io/badge/os-linux%20%C2%B7%20macos%20%C2%B7%20windows-informational)
 ![license: MIT](https://img.shields.io/badge/license-MIT-black)
 
-[Quick start](#-quick-start) · [Teams](#-teams-one-lead-any-models) · [Orchestration](#-orchestration-agents-working-together) · [Agent bus](#-the-agent-bus) · [Handoffs](#-handoffs) · [Shared context](#-one-context-every-agent) · [MCP](#-mcp-server) · [Safety](#-safety-model) · [Examples](examples/) · [Spec](spec/BATON-SPEC.md) · [Website](https://furkanyesildag.github.io/baton/)
+[Quick start](#-quick-start) · [Teams](#-teams-one-lead-any-models) · [Orchestration](#-orchestration-agents-working-together) · [Agent bus](#-the-agent-bus) · [Handoffs](#-handoffs) · [Shared context](#-one-context-every-agent) · [MCP](#-mcp-server) · [Safety](#-safety-model) · [Examples](examples/) · [Spec](spec/HEADAGENT-SPEC.md) · [Website](https://furkanyesildag.github.io/headagent/)
 
-<img src="docs/assets/team-demo.svg" alt="baton top: live org chart of an AI team. Lead Claude Fable 5.2 assigns tasks to Codex (gpt-5.5), a Gemini sub-team with Antigravity and Claude Haiku, and a Claude Sonnet reviewer; tasks, file leases and messages update live" width="100%">
+<img src="docs/assets/team-demo.svg" alt="headagent top: live org chart of an AI team. Lead Claude Fable 5.2 assigns tasks to Codex (gpt-5.5), a Gemini sub-team with Antigravity and Claude Haiku, and a Claude Sonnet reviewer; tasks, file leases and messages update live" width="100%">
 
-<sub><code>baton team --demo</code>: the live dashboard with a mixed-vendor team. This one is <b>simulated</b> (no API calls), so you can try it without installing anything.<br>The same view during a real run is in <a href="#-verified-with-real-agents">Verified with real agents</a>.</sub>
+<sub><code>headagent team --demo</code>: the live dashboard with a mixed-vendor team. This one is <b>simulated</b> (no API calls), so you can try it without installing anything.<br>The same view during a real run is in <a href="#-verified-with-real-agents">Verified with real agents</a>.</sub>
 
 </div>
 
 ---
 
-## Why baton?
+## Why headagent?
 
 You already pay for more than one coding agent. Each is better at something — and each lives on its own island:
 
@@ -32,7 +32,7 @@ You already pay for more than one coding agent. Each is better at something — 
 - 👑 **Nobody is in charge.** Each vendor's sub-agents are that vendor's models only. You can't put Claude in charge of GPT and Gemini, and you can't see who is doing what.
 - 🕳 **Work dies with the session.** Rate limit at 80%? Context compacted? The plan, the half-done todo list and the failing test live in a transcript only one tool can read.
 
-Vendors have promised interoperable agent context, but there's no spec yet. **baton is the small, boring, working layer you can use today** — and its format is an [open draft spec](spec/BATON-SPEC.md).
+Vendors have promised interoperable agent context, but there's no spec yet. **headagent is the small, boring, working layer you can use today** — and its format is an [open draft spec](spec/HEADAGENT-SPEC.md).
 
 ## What you get
 
@@ -42,31 +42,31 @@ Vendors have promised interoperable agent context, but there's no spec yet. **ba
 | 🎼 **Orchestrate** | `relay` · `delegate` · `fanout` · `work` | Plan with one agent, build with another, review with a third. Fan a question out to all of them. Turn any CLI into a worker. |
 | 📨 **Talk** | the agent bus | Agents message each other, share a task board with assignments and dependencies, and lease files so parallel edits never collide. All over MCP, from inside their normal sessions. |
 | 🔁 **Hand off** | `switch` · `handoff` · `resume` | Move an unfinished session to another agent with goal, plan, files, failing commands and git state. |
-| 🗂 **Share context** | `init` · `sync` · `remember` | One `.baton/` folder → every agent's *native* rule format, with shared memory. |
+| 🗂 **Share context** | `init` · `sync` · `remember` | One `.headagent/` folder → every agent's *native* rule format, with shared memory. |
 
 ## ⚡ Quick start
 
 ```bash
-npm install -g github:furkanyesildag/baton      # or: npx -y github:furkanyesildag/baton <command>
+npm install -g github:furkanyesildag/headagent      # or: npx -y github:furkanyesildag/headagent <command>
 
-baton setup                      # connect baton's MCP server to every agent on this machine (backs up configs)
-baton doctor                     # what's installed, what's connected, what to fix
+headagent setup                      # connect headagent's MCP server to every agent on this machine (backs up configs)
+headagent doctor                     # what's installed, what's connected, what to fix
 
 cd your-repo
-baton init                       # import CLAUDE.md, AGENTS.md, Cursor/Copilot/Windsurf/Antigravity rules → .baton/
+headagent init                       # import CLAUDE.md, AGENTS.md, Cursor/Copilot/Windsurf/Antigravity rules → .headagent/
 
-baton team "Add rate limiting with tests and docs" \
+headagent team "Add rate limiting with tests and docs" \
   --lead claude@claude-fable-5-2 \
   --members backend=codex@gpt-5.5,tests=gemini@gemini-3-pro,review=claude@claude-sonnet-5-5:review
-baton top                        # live org chart, tasks, messages and cost (in any terminal)
-baton team --demo                # see the dashboard with a simulated team, no agents needed
+headagent top                        # live org chart, tasks, messages and cost (in any terminal)
+headagent team --demo                # see the dashboard with a simulated team, no agents needed
 
-baton relay "Add a /health endpoint with tests"          # plan → implement → cross-review
-baton fanout "Is there a race in src/queue.ts?" --to claude,codex,antigravity
-baton switch codex               # hit your Claude limit? continue in Codex, with full context
+headagent relay "Add a /health endpoint with tests"          # plan → implement → cross-review
+headagent fanout "Is there a race in src/queue.ts?" --to claude,codex,antigravity
+headagent switch codex               # hit your Claude limit? continue in Codex, with full context
 ```
 
-After `baton setup`, every agent is on the bus, so you can simply ask one to coordinate the others ([lead-agent prompt](examples/lead-agent-prompt.md)).
+After `headagent setup`, every agent is on the bus, so you can simply ask one to coordinate the others ([lead-agent prompt](examples/lead-agent-prompt.md)).
 
 ### ✅ Verified with real agents
 
@@ -74,24 +74,24 @@ This isn't a mock-up. Each of these was run end to end against **real Claude Cod
 
 | Scenario | Result |
 |---|---|
-| `baton team` with lead **claude-fable-5-2**, members **claude-sonnet-5-5** (builder) and **claude-haiku-5-5** (tester, reviewer) | lead planned 3 tasks, members built + tested + documented, lead asked for 1 fix, then **approved** · 2 rounds · 2 min 37 s · $1.50 · 16/16 tests pass |
-| `baton team --audit claude@claude-fable-5-2` (lead sonnet, builder haiku) | auditor approved, but flagged that nobody except the builder had run the tests, and that `wordCount(null)` returned 1 · $0.46. That led to the `check` mode. |
+| `headagent team` with lead **claude-fable-5-2**, members **claude-sonnet-5-5** (builder) and **claude-haiku-5-5** (tester, reviewer) | lead planned 3 tasks, members built + tested + documented, lead asked for 1 fix, then **approved** · 2 rounds · 2 min 37 s · $1.50 · 16/16 tests pass |
+| `headagent team --audit claude@claude-fable-5-2` (lead sonnet, builder haiku) | auditor approved, but flagged that nobody except the builder had run the tests, and that `wordCount(null)` returned 1 · $0.46. That led to the `check` mode. |
 | the next run, on that `null` finding, with `check` mode | the auditor ran `npm test` itself (28/28), confirmed the new tests would have failed before the fix, and approved · $0.34 |
-| `baton delegate claude "...is there a bug?"` (read) | found the bug; no files changed |
-| `baton delegate claude "fix it + add tests"` (write) | fixed it, wrote tests, ran `node --test` |
-| `baton work --as claude` on a board task | claimed it, did it, reported back to the creator's inbox |
-| `baton relay` plan → implement → review | **approved** in 66 s (the demo at the top) |
-| Claude Code using baton **over MCP** | joined the bus as `claude` automatically, messaged Codex, created a task for it |
+| `headagent delegate claude "...is there a bug?"` (read) | found the bug; no files changed |
+| `headagent delegate claude "fix it + add tests"` (write) | fixed it, wrote tests, ran `node --test` |
+| `headagent work --as claude` on a board task | claimed it, did it, reported back to the creator's inbox |
+| `headagent relay` plan → implement → review | **approved** in 66 s (the demo at the top) |
+| Claude Code using headagent **over MCP** | joined the bus as `claude` automatically, messaged Codex, created a task for it |
 
-<img src="docs/assets/team-real.svg" alt="baton top replaying the real team run: Claude Fable 5.2 lead, Sonnet builder, Haiku tester; tasks complete, round 1 review asks for changes, round 2 approves" width="100%">
+<img src="docs/assets/team-real.svg" alt="headagent top replaying the real team run: Claude Fable 5.2 lead, Sonnet builder, Haiku tester; tasks complete, round 1 review asks for changes, round 2 approves" width="100%">
 
-<sub>That team run, replayed with <code>baton top --replay</code> from its recorded timeline. Every agent here is Claude, because that's the CLI we had in the test machine. Swap any member to <code>codex@…</code>, <code>gemini@…</code> or <code>antigravity</code>.</sub>
+<sub>That team run, replayed with <code>headagent top --replay</code> from its recorded timeline. Every agent here is Claude, because that's the CLI we had in the test machine. Swap any member to <code>codex@…</code>, <code>gemini@…</code> or <code>antigravity</code>.</sub>
 
-The Codex and Gemini runners follow those CLIs' official headless docs. The Antigravity (`agy`) runner follows its CLI reference and community guides. All three are unit-tested but haven't yet been run against the real CLIs by us. If your version behaves differently, override them ([custom runners](#custom-runners)) and please [open an issue](https://github.com/furkanyesildag/baton/issues/new?template=agent_support.yml).
+The Codex and Gemini runners follow those CLIs' official headless docs. The Antigravity (`agy`) runner follows its CLI reference and community guides. All three are unit-tested but haven't yet been run against the real CLIs by us. If your version behaves differently, override them ([custom runners](#custom-runners)) and please [open an issue](https://github.com/furkanyesildag/headagent/issues/new?template=agent_support.yml).
 
 ## Supported agents
 
-| Agent | Context file baton writes | Scoped rules | Handoff *from* (reads its sessions) | Headless runner (relay/delegate/work) | MCP bus |
+| Agent | Context file headagent writes | Scoped rules | Handoff *from* (reads its sessions) | Headless runner (relay/delegate/work) | MCP bus |
 |---|---|---|---|---|---|
 | **Claude Code** | `CLAUDE.md` | inlined | ✅ transcripts | ✅ `claude -p` | ✅ |
 | **Codex CLI** | `AGENTS.md` | inlined | ✅ rollouts | ✅ `codex exec` | ✅ |
@@ -104,10 +104,10 @@ The Codex and Gemini runners follow those CLIs' official headless docs. The Anti
 
 ## 👥 Teams: one lead, any models
 
-`baton team` builds an org. **One lead agent on any model plans the goal.** It splits the goal into tasks and assigns each one to the member best suited for it. Members can be other vendors, other models, or a sub-team with its own lead.
+`headagent team` builds an org. **One lead agent on any model plans the goal.** It splits the goal into tasks and assigns each one to the member best suited for it. Members can be other vendors, other models, or a sub-team with its own lead.
 
 ```bash
-baton team "Add rate limiting to the public API and a retry banner in the web app" \
+headagent team "Add rate limiting to the public API and a retry banner in the web app" \
   --lead claude@claude-fable-5-2 \
   --members backend=codex@gpt-5.5,frontend=gemini@gemini-3-pro,review=claude@claude-sonnet-5-5:review
 ```
@@ -120,9 +120,9 @@ How a run goes:
 2. **Execute.** Tasks run in waves on the shared bus. Independent tasks run in parallel, only one task edits files at a time, and each member gets the results of the tasks it depends on. Members can message each other and lease files while they work.
 3. **Review.** The lead reads the results and the real `git diff`, then answers `VERDICT: APPROVE` or `CHANGES` with follow-up tasks. Follow-ups run for up to `--rounds` extra rounds (default 1).
 4. **Audit (optional).** With `--audit codex@gpt-5.5` (or `--audit auto`, which picks a different vendor than the lead), an independent auditor reviews the goal, the members' reports, the real diff and the lead's sign-off. If it answers `CHANGES`, its findings go back to the lead, which plans and runs follow-ups. Then the auditor checks again, up to `--audit-rounds` times (default 1). If it still disagrees, the run ends as `audit-rejected` and the findings are in the report.
-5. **Report.** You get a full report in `.baton/runs/`, with cost per agent wherever the CLI reports it (Claude Code, Gemini CLI).
+5. **Report.** You get a full report in `.headagent/runs/`, with cost per agent wherever the CLI reports it (Claude Code, Gemini CLI).
 
-Keep your org in `.baton/baton.json` and run it with `baton team "<goal>"` (or `--team <name>`):
+Keep your org in `.headagent/headagent.json` and run it with `headagent team "<goal>"` (or `--team <name>`):
 
 ```json
 {
@@ -143,45 +143,45 @@ Keep your org in `.baton/baton.json` and run it with `baton team "<goal>"` (or `
 
 A member with its own `members` is a **sub-team**. It plans and reviews its part exactly the way the top lead does.
 
-### `baton top`: watch the org work
+### `headagent top`: watch the org work
 
 ```bash
-baton top                 # live: org chart, status, current task, progress, file leases, messages, cost
-baton top --replay <run>  # replay a finished run from .baton/runs/<run>.timeline.jsonl
-baton top --once          # one frame, for scripts and CI logs
+headagent top                 # live: org chart, status, current task, progress, file leases, messages, cost
+headagent top --replay <run>  # replay a finished run from .headagent/runs/<run>.timeline.jsonl
+headagent top --once          # one frame, for scripts and CI logs
 ```
 
-`baton team` shows the dashboard by itself when run in a terminal. Press `q` to hide it; the team keeps working. `baton top` in a second terminal shows any activity on the bus, including agents coordinating each other over MCP. The lead can also be an agent you're chatting with: ask Claude Code to *"use baton_team to have Codex build it and Gemini test it"*.
+`headagent team` shows the dashboard by itself when run in a terminal. Press `q` to hide it; the team keeps working. `headagent top` in a second terminal shows any activity on the bus, including agents coordinating each other over MCP. The lead can also be an agent you're chatting with: ask Claude Code to *"use headagent_team to have Codex build it and Gemini test it"*.
 
 ## 🎼 Orchestration: agents working together
 
-### `baton relay` — a pipeline across vendors
+### `headagent relay` — a pipeline across vendors
 
 ```bash
-baton relay "Migrate the date utils to Temporal" \
+headagent relay "Migrate the date utils to Temporal" \
   --chain claude:plan,codex:implement,codex:test,antigravity:review --rounds 2
 ```
 
-Roles: `plan` (read-only), `implement`, `test`, `fix`, `docs` (write), `review` (read-only, must answer `VERDICT: APPROVE | CHANGES`). Every step sees the full relay log so far. If the last reviewer requests changes, the last implementer fixes and the reviewer re-reviews, up to `--rounds` times. Without `--chain`, baton builds one from what's installed and **always tries to have a different vendor review than the one that wrote the code**.
+Roles: `plan` (read-only), `implement`, `test`, `fix`, `docs` (write), `review` (read-only, must answer `VERDICT: APPROVE | CHANGES`). Every step sees the full relay log so far. If the last reviewer requests changes, the last implementer fixes and the reviewer re-reviews, up to `--rounds` times. Without `--chain`, headagent builds one from what's installed and **always tries to have a different vendor review than the one that wrote the code**.
 
 <details><summary>A real relay run (recording)</summary>
 
-<img src="docs/assets/demo.svg" alt="Terminal recording of baton relay: Claude Code plans, implements and reviews a change; the review approves" width="100%">
+<img src="docs/assets/demo.svg" alt="Terminal recording of headagent relay: Claude Code plans, implements and reviews a change; the review approves" width="100%">
 
 Claude Code wrote the plan (20 s), implemented it and ran the 11 tests (29 s), and reviewed the result (17 s, APPROVE).
 </details>
 
-### `baton delegate` — one agent, one task, one answer
+### `headagent delegate` — one agent, one task, one answer
 
 ```bash
-baton delegate codex "Implement pagination for GET /orders per docs/api.md" --mode write
-baton delegate antigravity "Review the uncommitted diff for security issues"
+headagent delegate codex "Implement pagination for GET /orders per docs/api.md" --mode write
+headagent delegate antigravity "Review the uncommitted diff for security issues"
 ```
 
-### `baton fanout` — second opinions in parallel
+### `headagent fanout` — second opinions in parallel
 
 ```bash
-baton fanout "Propose a caching strategy for the product catalog" --to claude,codex,antigravity,gemini
+headagent fanout "Propose a caching strategy for the product catalog" --to claude,codex,antigravity,gemini
 ```
 
 ### Agents orchestrating agents (MCP)
@@ -194,49 +194,49 @@ The same powers are MCP tools, so an agent can run the team itself. Ask Claude C
 sequenceDiagram
     participant U as You
     participant C as Claude Code (lead)
-    participant B as baton bus (.baton/bus)
+    participant B as headagent bus (.headagent/bus)
     participant X as Codex (worker)
     participant A as Antigravity
     U->>C: Build checkout, split the work
-    C->>B: baton_task_create "API" → codex
-    C->>B: baton_task_create "UI" → antigravity (after T1)
-    X->>B: baton_task_claim → T1
-    X-->>B: baton_task_complete T1 (+ result)
+    C->>B: headagent_task_create "API" → codex
+    C->>B: headagent_task_create "UI" → antigravity (after T1)
+    X->>B: headagent_task_claim → T1
+    X-->>B: headagent_task_complete T1 (+ result)
     B-->>C: inbox: "T1 done by codex"
-    A->>B: baton_task_claim → T2 (sees T1's result)
-    C->>A: baton_delegate antigravity "review codex's API diff"
+    A->>B: headagent_task_claim → T2 (sees T1's result)
+    C->>A: headagent_delegate antigravity "review codex's API diff"
     A-->>C: VERDICT: APPROVE
 ```
 
-### `baton work` — turn any CLI into a teammate
+### `headagent work` — turn any CLI into a teammate
 
 ```bash
-baton work --as codex --loop          # executes every task assigned to codex, forever
-baton work --as antigravity --loop    # in another terminal
-baton task add "Write e2e tests for checkout" --to antigravity --after T2
-baton tasks
+headagent work --as codex --loop          # executes every task assigned to codex, forever
+headagent work --as antigravity --loop    # in another terminal
+headagent task add "Write e2e tests for checkout" --to antigravity --after T2
+headagent tasks
 ```
 
 ## 📨 The agent bus
 
-A tiny file-based message board and task board in `.baton/bus/` (git-ignored). No daemon, no port, no account — every agent's MCP server and the CLI read and write the same files with a cross-process lock.
+A tiny file-based message board and task board in `.headagent/bus/` (git-ignored). No daemon, no port, no account — every agent's MCP server and the CLI read and write the same files with a cross-process lock.
 
 ```bash
-baton send codex "I'm refactoring src/auth — don't touch it for 20 min"
-baton inbox --as codex
-baton log -f                       # watch the team talk, live
-baton lock src/auth.ts --as claude # lease files; agents use baton_claim_files / baton_release_files
-baton locks                        # who is editing what right now
+headagent send codex "I'm refactoring src/auth — don't touch it for 20 min"
+headagent inbox --as codex
+headagent log -f                       # watch the team talk, live
+headagent lock src/auth.ts --as claude # lease files; agents use headagent_claim_files / headagent_release_files
+headagent locks                        # who is editing what right now
 ```
 
-Each agent appears on the bus under its own name automatically (detected from its MCP client; override with `BATON_AGENT=name`). Agents can long-poll (`baton_inbox` with `wait_seconds`) to wait for each other's replies.
+Each agent appears on the bus under its own name automatically (detected from its MCP client; override with `HEADAGENT_AGENT=name`). Agents can long-poll (`headagent_inbox` with `wait_seconds`) to wait for each other's replies.
 
 ## 🔁 Handoffs
 
 ```bash
-baton switch codex          # summarize your latest session (any agent) and launch Codex with it
-baton handoff               # just write .baton/handoffs/<time>-<agent>-<title>.md
-codex "$(baton resume)"     # paste-able continuation prompt for any tool
+headagent switch codex          # summarize your latest session (any agent) and launch Codex with it
+headagent handoff               # just write .headagent/handoffs/<time>-<agent>-<title>.md
+codex "$(headagent resume)"     # paste-able continuation prompt for any tool
 ```
 
 A handoff contains the **goal**, follow-up requests, the agent's **final todo list**, **files touched** (and whether they're still uncommitted), **recent commands with failures flagged**, `git status`, and the agent's last words. Sources:
@@ -249,73 +249,73 @@ Never lose a session to a limit or compaction — Claude Code hook (`.claude/set
 
 ```json
 { "hooks": {
-    "PreCompact": [{ "hooks": [{ "type": "command", "command": "baton handoff --from claude --short" }] }],
-    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "baton handoff --from claude" }] }] } }
+    "PreCompact": [{ "hooks": [{ "type": "command", "command": "headagent handoff --from claude --short" }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "headagent handoff --from claude" }] }] } }
 ```
 
 ## 🗂 One context, every agent
 
 ```
-.baton/
-├── baton.json      # spec version, targets, teams, optional custom runners
+.headagent/
+├── headagent.json      # spec version, targets, teams, optional custom runners
 ├── context.md      # instructions every agent gets
 ├── rules/*.md      # scoped rules: globs / always / "apply when relevant"
-├── memory.md       # shared facts — `baton remember "…"` or the baton_remember tool
+├── memory.md       # shared facts — `headagent remember "…"` or the headagent_remember tool
 ├── handoffs/       # ┐
 ├── bus/            # ├ runtime state, git-ignored
 └── runs/           # ┘ relay/team reports + run timelines
 ```
 
-`baton sync` renders native formats — Cursor gets real `globs`, Copilot real `applyTo`, Antigravity and Windsurf real `trigger:` rules — and **never overwrites a file you wrote or hand-edited** (it tells you; `baton import` pulls your edits back; originals go to `.baton/backup/`). Antigravity already reads `AGENTS.md`, so baton doesn't duplicate your context into `.agents/rules/`. Put `baton check` in CI to fail on drift.
+`headagent sync` renders native formats — Cursor gets real `globs`, Copilot real `applyTo`, Antigravity and Windsurf real `trigger:` rules — and **never overwrites a file you wrote or hand-edited** (it tells you; `headagent import` pulls your edits back; originals go to `.headagent/backup/`). Antigravity already reads `AGENTS.md`, so headagent doesn't duplicate your context into `.agents/rules/`. Put `headagent check` in CI to fail on drift.
 
 ## 🔌 MCP server
 
 ```bash
-baton setup           # does all of this for you: detects installed agents and edits their configs (with backups)
-baton mcp --setup     # or print the snippets and add them by hand
+headagent setup           # does all of this for you: detects installed agents and edits their configs (with backups)
+headagent mcp --setup     # or print the snippets and add them by hand
 ```
 
 <details open><summary><b>Claude Code</b></summary>
 
 ```bash
-claude mcp add baton -- npx -y github:furkanyesildag/baton mcp
+claude mcp add headagent -- npx -y github:furkanyesildag/headagent mcp
 ```
 </details>
 <details><summary><b>Codex</b> — <code>~/.codex/config.toml</code></summary>
 
 ```toml
-[mcp_servers.baton]
+[mcp_servers.headagent]
 command = "npx"
-args = ["-y", "github:furkanyesildag/baton", "mcp"]
+args = ["-y", "github:furkanyesildag/headagent", "mcp"]
 tool_timeout_sec = 1800   # delegation can take minutes
 ```
 </details>
 <details><summary><b>Antigravity</b> — <code>~/.gemini/config/mcp_config.json</code> or <code>.agents/mcp_config.json</code></summary>
 
 ```json
-{ "mcpServers": { "baton": { "command": "npx", "args": ["-y", "github:furkanyesildag/baton", "mcp"] } } }
+{ "mcpServers": { "headagent": { "command": "npx", "args": ["-y", "github:furkanyesildag/headagent", "mcp"] } } }
 ```
 </details>
 <details><summary><b>Gemini CLI</b> — <code>~/.gemini/settings.json</code> · <b>Cursor</b> — <code>.cursor/mcp.json</code></summary>
 
 ```json
-{ "mcpServers": { "baton": { "command": "npx", "args": ["-y", "github:furkanyesildag/baton", "mcp"] } } }
+{ "mcpServers": { "headagent": { "command": "npx", "args": ["-y", "github:furkanyesildag/headagent", "mcp"] } } }
 ```
 </details>
 
 | Tool | Use it to |
 |---|---|
-| `baton_team` | run a whole team: lead + members on any vendors and models, plan → execute → review, optional `audit` |
-| `baton_delegate` | run another agent (optionally on a specific `model`) on a subtask and get its answer |
-| `baton_fanout` | ask several agents the same thing in parallel (`"codex@gpt-5.5"` works too) |
-| `baton_claim_files` · `baton_release_files` | lease files before editing so parallel agents never collide |
-| `baton_task_create` · `_list` · `_claim` · `_complete` | split work on the shared board, with assignees and dependencies |
-| `baton_send` · `baton_inbox` | message teammates; long-poll for replies |
-| `baton_agents` | see who's online and which CLIs can be delegated to |
-| `baton_latest_handoff` · `baton_read_session` · `baton_write_handoff` | pick up / leave unfinished work |
-| `baton_get_context` · `baton_remember` | shared instructions and memory |
+| `headagent_team` | run a whole team: lead + members on any vendors and models, plan → execute → review, optional `audit` |
+| `headagent_delegate` | run another agent (optionally on a specific `model`) on a subtask and get its answer |
+| `headagent_fanout` | ask several agents the same thing in parallel (`"codex@gpt-5.5"` works too) |
+| `headagent_claim_files` · `headagent_release_files` | lease files before editing so parallel agents never collide |
+| `headagent_task_create` · `_list` · `_claim` · `_complete` | split work on the shared board, with assignees and dependencies |
+| `headagent_send` · `headagent_inbox` | message teammates; long-poll for replies |
+| `headagent_agents` | see who's online and which CLIs can be delegated to |
+| `headagent_latest_handoff` · `headagent_read_session` · `headagent_write_handoff` | pick up / leave unfinished work |
+| `headagent_get_context` · `headagent_remember` | shared instructions and memory |
 
-Resources: `baton://context`, `baton://handoff/latest`, `baton://tasks`.
+Resources: `headagent://context`, `headagent://handoff/latest`, `headagent://tasks`.
 
 ## 🛡 Safety model
 
@@ -326,16 +326,16 @@ Resources: `baton://context`, `baton://handoff/latest`, `baton://tasks`.
 | `write` | edit files, run tests/linters | `acceptEdits` + test/lint/git-read commands | `--sandbox workspace-write` | `--mode accept-edits` | `auto_edit` |
 | `yolo` | anything, no approvals | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--mode auto` | `yolo` |
 
-- `yolo` **cannot be requested by an agent over MCP** unless you start the server with `BATON_ALLOW_YOLO=1`.
-- **No infinite agent loops:** delegation depth is tracked across processes (`BATON_DEPTH`, max 2 by default, `BATON_MAX_DEPTH` to change).
-- Timeouts on every run (`--timeout`, default 15 min); runs are logged on the bus and in `.baton/runs/`.
+- `yolo` **cannot be requested by an agent over MCP** unless you start the server with `HEADAGENT_ALLOW_YOLO=1`.
+- **No infinite agent loops:** delegation depth is tracked across processes (`HEADAGENT_DEPTH`, max 2 by default, `HEADAGENT_MAX_DEPTH` to change).
+- Timeouts on every run (`--timeout`, default 15 min); runs are logged on the bus and in `.headagent/runs/`.
 - In a team, the lead and the auditor never edit files. The lead plans in `read` mode and reviews in `check` mode, and so does the auditor: they can run your tests and linters, so they don't have to take a member's "all tests pass" on trust. Read-only members only get read tasks, and only one task edits files at a time.
 - Handoffs redact API keys, tokens, DB passwords, JWTs and private keys, and stay git-ignored.
-- 100 % local: baton makes **no network calls** and uses **no LLM** of its own. Agents run with your own logins.
+- 100 % local: headagent makes **no network calls** and uses **no LLM** of its own. Agents run with your own logins.
 
 ### Custom runners
 
-CLI flags drift. Override or add any agent in `.baton/baton.json`. This is also how you plug in Cursor's CLI, OpenCode, Aider or an internal tool, or give a built-in runner extra flags (see [examples/custom-runners.json](examples/custom-runners.json)):
+CLI flags drift. Override or add any agent in `.headagent/headagent.json`. This is also how you plug in Cursor's CLI, OpenCode, Aider or an internal tool, or give a built-in runner extra flags (see [examples/custom-runners.json](examples/custom-runners.json)):
 
 ```json
 {
@@ -349,17 +349,17 @@ CLI flags drift. Override or add any agent in `.baton/baton.json`. This is also 
 
 ## Similar projects
 
-baton isn't the only way to get agents working together. Here is how it relates to the projects it gets compared with most:
+headagent isn't the only way to get agents working together. Here is how it relates to the projects it gets compared with most:
 
-- **[Claude Code agent teams](https://code.claude.com/docs/en/agent-teams).** A lead with teammates, a shared task list and a mailbox, but Claude models only. In baton the lead and every member can be any vendor's CLI, teams nest, and an auditor from another vendor can check the lead.
-- **[awslabs/cli-agent-orchestrator](https://github.com/awslabs/cli-agent-orchestrator).** A supervisor/worker setup across many CLIs, built on Python and tmux. baton is a single zero-dependency npm binary, with file leases, an org-chart view, handoffs and rules sync.
-- **[OrchestratorInc/agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator)** and **[vibe-kanban](https://github.com/BloopAI/vibe-kanban).** GUI and Kanban workflows where a person or a main agent dispatches tasks into PRs. baton is terminal-native and local, and its agents talk to each other directly.
-- **[PAL `clink`](https://github.com/BeehiveInnovations/pal-mcp-server)** and **[codex-plugin-cc](https://github.com/openai/codex-plugin-cc).** One agent consults another. baton runs a persistent team with a task board, waves and review rounds.
-- **[ruler](https://github.com/intellectronica/ruler)** and **[rulesync](https://github.com/dyoshikawa/rulesync).** Dedicated, mature rules-sync tools. baton's `sync` covers the same ground for the agents it orchestrates.
+- **[Claude Code agent teams](https://code.claude.com/docs/en/agent-teams).** A lead with teammates, a shared task list and a mailbox, but Claude models only. In headagent the lead and every member can be any vendor's CLI, teams nest, and an auditor from another vendor can check the lead.
+- **[awslabs/cli-agent-orchestrator](https://github.com/awslabs/cli-agent-orchestrator).** A supervisor/worker setup across many CLIs, built on Python and tmux. headagent is a single zero-dependency npm binary, with file leases, an org-chart view, handoffs and rules sync.
+- **[OrchestratorInc/agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator)** and **[vibe-kanban](https://github.com/BloopAI/vibe-kanban).** GUI and Kanban workflows where a person or a main agent dispatches tasks into PRs. headagent is terminal-native and local, and its agents talk to each other directly.
+- **[PAL `clink`](https://github.com/BeehiveInnovations/pal-mcp-server)** and **[codex-plugin-cc](https://github.com/openai/codex-plugin-cc).** One agent consults another. headagent runs a persistent team with a task board, waves and review rounds.
+- **[ruler](https://github.com/intellectronica/ruler)** and **[rulesync](https://github.com/dyoshikawa/rulesync).** Dedicated, mature rules-sync tools. headagent's `sync` covers the same ground for the agents it orchestrates.
 
 ## How is this different from…
 
-| | baton | Symlinking `AGENTS.md` | Rules-sync tools | One vendor's sub-agents |
+| | headagent | Symlinking `AGENTS.md` | Rules-sync tools | One vendor's sub-agents |
 |---|:-:|:-:|:-:|:-:|
 | Native formats per agent (globs/applyTo/trigger) | ✅ | ❌ | ✅ | — |
 | Hand-edit protection + import back | ✅ | — | varies | — |
@@ -372,11 +372,11 @@ baton isn't the only way to get agents working together. Here is how it relates 
 
 ## FAQ
 
-**Does baton need API keys?** No. It drives the CLIs you already have, with your existing logins and subscriptions.
+**Does headagent need API keys?** No. It drives the CLIs you already have, with your existing logins and subscriptions.
 
-**Will two agents edit the same files at once?** Not by default. `team` runs one writing task at a time (readers run in parallel), `relay` is sequential, and `fanout` defaults to read-only. Agents working side by side in their own terminals lease files with `baton_claim_files`, and `baton locks` shows who holds what.
+**Will two agents edit the same files at once?** Not by default. `team` runs one writing task at a time (readers run in parallel), `relay` is sequential, and `fanout` defaults to read-only. Agents working side by side in their own terminals lease files with `headagent_claim_files`, and `headagent locks` shows who holds what.
 
-**Which models can I use?** Any model the agent's CLI accepts. baton passes it through to `--model`. Examples: `claude@claude-fable-5-2`, `claude@claude-sonnet-5-5`, `codex@gpt-5.5`, `gemini@gemini-3-pro`. Check `codex debug models` or Gemini's `/model` for the current names.
+**Which models can I use?** Any model the agent's CLI accepts. headagent passes it through to `--model`. Examples: `claude@claude-fable-5-2`, `claude@claude-sonnet-5-5`, `codex@gpt-5.5`, `gemini@gemini-3-pro`. Check `codex debug models` or Gemini's `/model` for the current names.
 
 **How stable are the transcript formats and CLI flags?** Claude Code and Codex flags follow their official headless docs; Antigravity CLI details come from its CLI reference and community guides and are newer. The formats are undocumented and change — parsers are tolerant, runners are overridable, and a broken format is a one-fixture PR. Please open an issue.
 
@@ -386,19 +386,19 @@ baton isn't the only way to get agents working together. Here is how it relates 
 
 - [ ] Session readers for Gemini CLI, Cursor, OpenCode
 - [ ] Git-worktree isolation for parallel `write` workers
-- [ ] `baton watch` — continuous handoff snapshots
-- [x] Live terminal dashboard (`baton top`)
-- [x] Hierarchical cross-vendor teams with per-agent models (`baton team`)
+- [ ] `headagent watch` — continuous handoff snapshots
+- [x] Live terminal dashboard (`headagent top`)
+- [x] Hierarchical cross-vendor teams with per-agent models (`headagent team`)
 - [x] Independent auditor that reviews the lead (`--audit`)
 - [ ] Align `spec/` with the interoperable-context standard once it exists
 
 ## Contributing
 
-PRs welcome — new targets, transcript readers and runners especially. `npm test` (no install step; there are no dependencies). See [CONTRIBUTING.md](CONTRIBUTING.md). The repo dogfoods itself: its own `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` are generated from `.baton/`.
+PRs welcome — new targets, transcript readers and runners especially. `npm test` (no install step; there are no dependencies). See [CONTRIBUTING.md](CONTRIBUTING.md). The repo dogfoods itself: its own `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` are generated from `.headagent/`.
 
-If baton saved you from re-explaining a task to yet another agent, a ⭐ helps others find it.
+If headagent saved you from re-explaining a task to yet another agent, a ⭐ helps others find it.
 
-[![Star History Chart](https://api.star-history.com/svg?repos=furkanyesildag/baton&type=Date)](https://star-history.com/#furkanyesildag/baton&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=furkanyesildag/headagent&type=Date)](https://star-history.com/#furkanyesildag/headagent&Date)
 
 ## License
 

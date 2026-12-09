@@ -11,7 +11,7 @@ import { matchGlob } from '../src/util/glob.js';
 import { redact } from '../src/redact.js';
 
 function repo(files) {
-  const dir = mkdtempSync(join(tmpdir(), 'baton-'));
+  const dir = mkdtempSync(join(tmpdir(), 'headagent-'));
   for (const [p, t] of Object.entries(files)) {
     mkdirSync(join(dir, p, '..'), { recursive: true });
     writeFileSync(join(dir, p), t);
@@ -58,15 +58,15 @@ test('init imports existing files, sync writes every target, check passes', () =
   const results = syncBundle(d, { adopt: sources.map((s) => s.path) });
   assert.ok(results.some((r) => r.path === '.cursorrules' && r.action === 'absorbed'));
   assert.ok(!existsSync(join(d, '.cursorrules')));
-  assert.ok(existsSync(join(d, '.baton/backup/.cursorrules')), 'originals are backed up');
+  assert.ok(existsSync(join(d, '.headagent/backup/.cursorrules')), 'originals are backed up');
 
-  for (const f of ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md', '.github/copilot-instructions.md', '.cursor/rules/baton.mdc']) {
-    assert.match(read(d, f), /baton:generated/, f);
+  for (const f of ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md', '.github/copilot-instructions.md', '.cursor/rules/headagent.mdc']) {
+    assert.match(read(d, f), /headagent:generated/, f);
     assert.match(read(d, f), /No default exports/, f);
     assert.match(read(d, f), /Prefer small PRs/, f);
   }
   // Scoped rule becomes native scoped files, and is labelled in single-file targets.
-  assert.match(read(d, '.cursor/rules/react.mdc'), /^---\ndescription: React components\nglobs: src\/components\/\*\*\/\*\.tsx\nalwaysApply: false\n---\n<!-- baton:generated/);
+  assert.match(read(d, '.cursor/rules/react.mdc'), /^---\ndescription: React components\nglobs: src\/components\/\*\*\/\*\.tsx\nalwaysApply: false\n---\n<!-- headagent:generated/);
   assert.match(read(d, '.github/instructions/react.instructions.md'), /^---\napplyTo: "src\/components\/\*\*\/\*\.tsx"/);
   assert.match(read(d, 'CLAUDE.md'), /_Applies to: `src\/components\/\*\*\/\*\.tsx`_/);
   assert.ok(!read(d, '.github/copilot-instructions.md').includes('function components'));
@@ -85,7 +85,7 @@ test('sync never clobbers hand edits; import pulls them back', () => {
 
   const rep = importFiles(d, ['CLAUDE.md']);
   assert.equal(rep[0].sections, 1);
-  assert.match(read(d, '.baton/context.md'), /## Added by hand/);
+  assert.match(read(d, '.headagent/context.md'), /## Added by hand/);
   assert.equal(syncBundle(d, { force: true }).find((r) => r.path === 'CLAUDE.md').action, 'overwrite');
   assert.match(read(d, 'AGENTS.md'), /Run lint first/);
   assert.deepEqual(checkBundle(d), []);
@@ -115,7 +115,7 @@ test('removed rules delete their generated files', () => {
   const { sources } = initBundle(d);
   syncBundle(d, { adopt: sources.map((s) => s.path) });
   assert.ok(existsSync(join(d, '.cursor/rules/a.mdc')));
-  rmSync(join(d, '.baton/rules/a.md'));
+  rmSync(join(d, '.headagent/rules/a.md'));
   const res = syncBundle(d);
   assert.ok(res.some((r) => r.path === '.cursor/rules/a.mdc' && r.action === 'remove'));
   assert.ok(!existsSync(join(d, '.cursor/rules/a.mdc')));

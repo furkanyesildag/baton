@@ -1,20 +1,20 @@
-// The agent bus: a tiny, file-based message board + task board under .baton/bus/.
+// The agent bus: a tiny, file-based message board + task board under .headagent/bus/.
 //
-// Every agent's baton MCP server (and the CLI) reads and writes the same files, so
+// Every agent's headagent MCP server (and the CLI) reads and writes the same files, so
 // Claude Code, Codex, Antigravity, Gemini, Cursor… can talk to each other without a
 // daemon, a port, or an account. Writes are serialized with a lock directory.
 //
-//   .baton/bus/messages.jsonl   append-only log of messages, task events and results
-//   .baton/bus/state.json       { seq, cursors, agents: {name: presence}, tasks: [...], runs: {id: live team run}, leases: {path: lease} }
-//   .baton/runs/<id>.timeline.jsonl   every state change of a team run (for `baton top --replay`)
+//   .headagent/bus/messages.jsonl   append-only log of messages, task events and results
+//   .headagent/bus/state.json       { seq, cursors, agents: {name: presence}, tasks: [...], runs: {id: live team run}, leases: {path: lease} }
+//   .headagent/runs/<id>.timeline.jsonl   every state change of a team run (for `headagent top --replay`)
 
 import { mkdirSync, rmSync, statSync, appendFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { join } from 'node:path';
-import { BATON_DIR, ensureIgnored } from './bundle.js';
+import { HEADAGENT_DIR, ensureIgnored } from './bundle.js';
 import { readText, writeText } from './util/fs.js';
 
-const busDir = (root) => join(root, BATON_DIR, 'bus');
+const busDir = (root) => join(root, HEADAGENT_DIR, 'bus');
 const statePath = (root) => join(busDir(root), 'state.json');
 const logPath = (root) => join(busDir(root), 'messages.jsonl');
 
@@ -23,7 +23,7 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Cross-process mutex via atomic mkdir. Stale locks (crashed holders) expire after 10s. */
 export function withLock(root, fn) {
-  if (!readText(join(root, BATON_DIR, '.gitignore'))?.includes('bus/')) ensureIgnored(root);
+  if (!readText(join(root, HEADAGENT_DIR, '.gitignore'))?.includes('bus/')) ensureIgnored(root);
   mkdirSync(busDir(root), { recursive: true });
   const lock = join(busDir(root), '.lock');
   const deadline = Date.now() + 10_000;
@@ -31,7 +31,7 @@ export function withLock(root, fn) {
     try { mkdirSync(lock); break; } catch (e) {
       if (e.code !== 'EEXIST') throw e;
       try { if (Date.now() - statSync(lock).mtimeMs > 10_000) { rmSync(lock, { recursive: true, force: true }); continue; } } catch { continue; }
-      if (Date.now() > deadline) throw new Error('Timed out waiting for the baton bus lock.');
+      if (Date.now() > deadline) throw new Error('Timed out waiting for the headagent bus lock.');
       sleepSync(15);
     }
   }
@@ -200,7 +200,7 @@ export function releaseTask(root, agent, id, reason = '') {
 // ------------------------------------------------------------------ live runs (team orchestration)
 
 const KEEP_RUNS = 8;
-export const timelinePath = (root, id) => join(root, BATON_DIR, 'runs', `${id}.timeline.jsonl`);
+export const timelinePath = (root, id) => join(root, HEADAGENT_DIR, 'runs', `${id}.timeline.jsonl`);
 
 /** Create or update a live run record; `fn(run)` mutates it. Also appends a frame to the run's timeline. */
 export function updateRun(root, id, fn) {

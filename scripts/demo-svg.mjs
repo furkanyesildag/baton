@@ -40,12 +40,12 @@ const rows = lines.map((l, i) => {
   return `  <text x="${x.toFixed(1)}" y="${TOP + i * LH}" fill="${fill}"${weight}>${spans(shown)}<animate attributeName="opacity" values="0;0;1;1" keyTimes="0;${start};${on};1" dur="${total}s" repeatCount="indefinite"/></text>`;
 }).join('\n');
 
-process.stdout.write(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Terminal recording of a baton relay">
+process.stdout.write(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Terminal recording of a headagent relay">
   <rect width="${W}" height="${H}" rx="12" fill="#0B0F17"/>
   <rect width="${W}" height="34" rx="12" fill="#151B26"/>
   <rect y="22" width="${W}" height="12" fill="#151B26"/>
   <circle cx="22" cy="17" r="6" fill="#FF5F57"/><circle cx="42" cy="17" r="6" fill="#FEBC2E"/><circle cx="62" cy="17" r="6" fill="#28C840"/>
-  <text x="${W / 2}" y="22" fill="#7C8799" font-size="13" text-anchor="middle" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">baton relay — real run, sped up</text>
+  <text x="${W / 2}" y="22" fill="#7C8799" font-size="13" text-anchor="middle" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">headagent relay — real run, sped up</text>
   <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace" font-size="14">
 ${rows}
   </g>

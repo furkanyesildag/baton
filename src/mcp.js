@@ -1,7 +1,7 @@
 // A dependency-free MCP server (JSON-RPC 2.0 over stdio).
 //
 // Run one per agent (Claude Code, Codex, Antigravity, Gemini, Cursor…). They all share
-// the repo's .baton/ — context, memory, handoffs and the agent bus — so agents can read
+// the repo's .headagent/ — context, memory, handoffs and the agent bus — so agents can read
 // the same instructions, message each other, hand out tasks and delegate work to each
 // other's CLIs, regardless of vendor.
 
@@ -19,34 +19,34 @@ const SUPPORTED = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
 const strs = (description) => ({ type: 'array', items: { type: 'string' }, description });
-const AGENT_ENUM = { type: 'string', description: `Agent to run: ${RUNNER_IDS.join(' | ')} (or a custom agent from .baton/baton.json).` };
-const MODE = str('read (default): may only inspect · check: read-only but may run tests/linters · write: may edit files in the workspace · yolo: unrestricted (needs BATON_ALLOW_YOLO=1).', { enum: ['read', 'check', 'write', 'yolo'] });
+const AGENT_ENUM = { type: 'string', description: `Agent to run: ${RUNNER_IDS.join(' | ')} (or a custom agent from .headagent/headagent.json).` };
+const MODE = str('read (default): may only inspect · check: read-only but may run tests/linters · write: may edit files in the workspace · yolo: unrestricted (needs HEADAGENT_ALLOW_YOLO=1).', { enum: ['read', 'check', 'write', 'yolo'] });
 
 export const TOOLS = [
   // ---- context & memory
   {
-    name: 'baton_get_context',
+    name: 'headagent_get_context',
     description: 'Get the shared project instructions, rules and memory that every coding agent in this repo follows. Pass `path` to get only the rules that apply to that file.',
     inputSchema: { type: 'object', properties: { path: str('Optional repo-relative file path to filter scoped rules.') } },
   },
   {
-    name: 'baton_remember',
+    name: 'headagent_remember',
     description: 'Save a durable fact about this project (a convention, gotcha, command or decision) to shared memory so every agent and future session knows it. One short sentence.',
     inputSchema: { type: 'object', properties: { fact: str('The fact.') }, required: ['fact'] },
   },
   // ---- handoffs
   {
-    name: 'baton_latest_handoff',
+    name: 'headagent_latest_handoff',
     description: 'Read the most recent handoff left by a previous agent session in this repo: goal, progress, next steps, files touched. Call at the start of a session to pick up unfinished work.',
     inputSchema: { type: 'object', properties: { ref: str('Optional handoff file name (or part of it).') } },
   },
   {
-    name: 'baton_list_handoffs',
+    name: 'headagent_list_handoffs',
     description: 'List saved handoffs in this repo, newest first.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
-    name: 'baton_read_session',
+    name: 'headagent_read_session',
     description: "Summarize another agent's most recent session in this repo (Claude Code, Codex or Antigravity) as a handoff, straight from its transcript/artifacts. Use when the user says 'continue what <agent> was doing'.",
     inputSchema: {
       type: 'object',
@@ -57,7 +57,7 @@ export const TOOLS = [
     },
   },
   {
-    name: 'baton_write_handoff',
+    name: 'headagent_write_handoff',
     description: 'Before you stop (finished, blocked, or out of context/budget), write a handoff so the next agent — possibly a different tool — can continue. Be concrete: what is done, what is half-done, exact next steps, gotchas.',
     inputSchema: {
       type: 'object',
@@ -75,12 +75,12 @@ export const TOOLS = [
   },
   // ---- team: presence & messaging
   {
-    name: 'baton_agents',
+    name: 'headagent_agents',
     description: 'See your team: which agents are active on this repo\'s bus (and when last seen), and which agent CLIs are installed and can be delegated to. Also tells you your own name on the bus.',
     inputSchema: { type: 'object', properties: {} },
   },
   {
-    name: 'baton_send',
+    name: 'headagent_send',
     description: 'Send a message to another agent working on this repo (e.g. "codex", "antigravity", "claude") or to everyone ("*"). Use for coordination: announce what you are changing, ask a question, share a finding.',
     inputSchema: {
       type: 'object',
@@ -89,7 +89,7 @@ export const TOOLS = [
     },
   },
   {
-    name: 'baton_inbox',
+    name: 'headagent_inbox',
     description: 'Read messages sent to you (or to everyone) since you last checked. Set wait_seconds to block until a message arrives — use it to wait for another agent\'s reply.',
     inputSchema: {
       type: 'object',
@@ -101,8 +101,8 @@ export const TOOLS = [
   },
   // ---- team: task board
   {
-    name: 'baton_task_create',
-    description: 'Post a task on the shared task board, optionally assigned to a specific agent and depending on other tasks. Workers (`baton work --as <agent>`) or interactive agents pick tasks up with baton_task_claim. Use this to split a big job across agents.',
+    name: 'headagent_task_create',
+    description: 'Post a task on the shared task board, optionally assigned to a specific agent and depending on other tasks. Workers (`headagent work --as <agent>`) or interactive agents pick tasks up with headagent_task_claim. Use this to split a big job across agents.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -116,17 +116,17 @@ export const TOOLS = [
     },
   },
   {
-    name: 'baton_task_list',
+    name: 'headagent_task_list',
     description: 'List tasks on the shared board with status (open, claimed, done, failed), assignee and results.',
     inputSchema: { type: 'object', properties: { status: str('Filter by status.', { enum: ['open', 'claimed', 'done', 'failed'] }) } },
   },
   {
-    name: 'baton_task_claim',
+    name: 'headagent_task_claim',
     description: 'Claim a task to work on: a specific id, or the next open task assigned to you (or unassigned) whose dependencies are done.',
     inputSchema: { type: 'object', properties: { id: str('Optional task id.') } },
   },
   {
-    name: 'baton_task_complete',
+    name: 'headagent_task_complete',
     description: 'Mark a task you worked on as done (or failed) with a result summary. The task creator is notified.',
     inputSchema: {
       type: 'object',
@@ -136,7 +136,7 @@ export const TOOLS = [
   },
   // ---- team: synchronous delegation
   {
-    name: 'baton_delegate',
+    name: 'headagent_delegate',
     description: 'Run another coding agent headlessly on a subtask and get its final answer back — e.g. ask Codex to implement something, Antigravity to review your diff, or Claude to write tests. Runs in this repo. Blocks until the agent finishes (can take minutes).',
     inputSchema: {
       type: 'object',
@@ -151,7 +151,7 @@ export const TOOLS = [
     },
   },
   {
-    name: 'baton_fanout',
+    name: 'headagent_fanout',
     description: 'Run the same task on several agents in parallel and get all answers — for second opinions, independent reviews, or best-of-N proposals across vendors.',
     inputSchema: {
       type: 'object',
@@ -160,15 +160,15 @@ export const TOOLS = [
     },
   },
   {
-    name: 'baton_team',
-    description: 'Run a whole team on a goal: a lead agent plans and assigns tasks to member agents (any vendor, any model — e.g. lead claude@claude-fable-5-2, members codex@gpt-5.5, gemini@gemini-3-pro), members work in parallel waves over the bus, the lead reviews and sends follow-ups. Blocks until done (can take many minutes); the user can watch live with `baton top`. Returns the lead\'s review and every task result.',
+    name: 'headagent_team',
+    description: 'Run a whole team on a goal: a lead agent plans and assigns tasks to member agents (any vendor, any model — e.g. lead claude@claude-fable-5-2, members codex@gpt-5.5, gemini@gemini-3-pro), members work in parallel waves over the bus, the lead reviews and sends follow-ups. Blocks until done (can take many minutes); the user can watch live with `headagent top`. Returns the lead\'s review and every task result.',
     inputSchema: {
       type: 'object',
       properties: {
         goal: str('What the team should achieve, with acceptance criteria.'),
-        lead: str('Lead as agent[@model], e.g. "claude@claude-fable-5-2". Omit to use the team in .baton/baton.json or the installed CLIs.'),
+        lead: str('Lead as agent[@model], e.g. "claude@claude-fable-5-2". Omit to use the team in .headagent/headagent.json or the installed CLIs.'),
         members: strs('Members as [name=]agent[@model][:role], e.g. ["backend=codex@gpt-5.5", "gemini@gemini-3-pro:tests", "claude@claude-sonnet-5-5:review"].'),
-        team: str('Name of a team defined under "teams" in .baton/baton.json.'),
+        team: str('Name of a team defined under "teams" in .headagent/headagent.json.'),
         audit: str('Optional independent auditor as agent[@model] (or "auto": a different vendor than the lead). It reviews the lead\'s signed-off result; if it finds problems, the lead gets them back for another round.'),
         rounds: { type: 'number', description: 'Extra follow-up rounds the lead may order after its review (default 1).' },
         timeout_seconds: { type: 'number', description: 'Per agent run (default 900).' },
@@ -178,7 +178,7 @@ export const TOOLS = [
   },
   // ---- team: file leases
   {
-    name: 'baton_claim_files',
+    name: 'headagent_claim_files',
     description: 'Lease files before editing them so other agents working in parallel do not change the same files. Returns which files you got and which are held by someone else (wait, message them, or work elsewhere). Leases expire automatically.',
     inputSchema: {
       type: 'object',
@@ -187,7 +187,7 @@ export const TOOLS = [
     },
   },
   {
-    name: 'baton_release_files',
+    name: 'headagent_release_files',
     description: 'Release file leases you hold (all of yours if paths is omitted). Do this as soon as you finish editing.',
     inputSchema: { type: 'object', properties: { paths: strs('Paths to release; omit for all.') } },
   },
@@ -207,8 +207,8 @@ export function canonicalAgent(clientName = '') {
   return n.replace(/[^a-z0-9_-]+/g, '-').replace(/^-|-$/g, '') || 'agent';
 }
 
-const session = { agent: process.env.BATON_AGENT || null };
-const root = () => process.env.BATON_ROOT || process.cwd();
+const session = { agent: process.env.HEADAGENT_AGENT || null };
+const root = () => process.env.HEADAGENT_ROOT || process.cwd();
 const me = () => session.agent || 'agent';
 const text = (t) => ({ content: [{ type: 'text', text: t }] });
 
@@ -218,8 +218,8 @@ function fmtRun(r) {
 }
 
 function checkMode(mode) {
-  if (mode === 'yolo' && process.env.BATON_ALLOW_YOLO !== '1') {
-    throw new Error('mode "yolo" is disabled. The user can enable it by setting BATON_ALLOW_YOLO=1 for the baton MCP server. Use "write" instead.');
+  if (mode === 'yolo' && process.env.HEADAGENT_ALLOW_YOLO !== '1') {
+    throw new Error('mode "yolo" is disabled. The user can enable it by setting HEADAGENT_ALLOW_YOLO=1 for the headagent MCP server. Use "write" instead.');
   }
   return mode || 'read';
 }
@@ -233,27 +233,27 @@ function fmtTask(t) {
 export async function callTool(name, args = {}, ctx = {}) {
   const cwd = ctx.cwd || root();
   switch (name) {
-    case 'baton_get_context': {
-      if (!hasBundle(cwd)) return text('No .baton/ bundle in this repo yet (the user can run `baton init`). Fall back to AGENTS.md / CLAUDE.md if present.');
+    case 'headagent_get_context': {
+      if (!hasBundle(cwd)) return text('No .headagent/ bundle in this repo yet (the user can run `headagent init`). Fall back to AGENTS.md / CLAUDE.md if present.');
       return text(renderUnified(loadBundle(cwd), { filePath: args.path }));
     }
-    case 'baton_remember': {
+    case 'headagent_remember': {
       const r = appendMemory(cwd, args.fact, me());
       return text(r.added ? `Remembered: ${r.text}` : `Already known: ${r.text}`);
     }
-    case 'baton_latest_handoff': {
+    case 'headagent_latest_handoff': {
       const h = readHandoff(cwd, args.ref);
-      return text(h ? h.markdown : 'No handoffs yet. Try baton_read_session to summarize the last agent session from its transcript.');
+      return text(h ? h.markdown : 'No handoffs yet. Try headagent_read_session to summarize the last agent session from its transcript.');
     }
-    case 'baton_list_handoffs': {
+    case 'headagent_list_handoffs': {
       const hs = listHandoffs(cwd);
       return text(hs.length ? hs.map((h) => `- ${h.file} — ${h.from || '?'} · ${h.status || '?'} · ${h.title || ''}`).join('\n') : 'No handoffs yet.');
     }
-    case 'baton_read_session': {
+    case 'headagent_read_session': {
       const s = resolveSession(cwd, { agent: args.agent || 'auto', session: args.session });
       return text(resumePrompt(renderHandoff(buildHandoff(s))));
     }
-    case 'baton_write_handoff': {
+    case 'headagent_write_handoff': {
       const snap = gitSnapshot(cwd);
       const h = {
         from: me(),
@@ -275,12 +275,12 @@ export async function callTool(name, args = {}, ctx = {}) {
       };
       const path = saveHandoff(cwd, renderHandoff(h), h);
       send(cwd, { from: me(), to: '*', kind: 'status', text: `Handoff written: ${h.title}` });
-      return text(`Handoff saved to ${path}. The next agent can load it with baton_latest_handoff or \`baton resume\`.`);
+      return text(`Handoff saved to ${path}. The next agent can load it with headagent_latest_handoff or \`headagent resume\`.`);
     }
-    case 'baton_agents': {
+    case 'headagent_agents': {
       const team = listAgents(cwd);
       const cli = installedAgents(manifestOf(cwd));
-      const lines = [`You are **${me()}** on the baton bus.`, '', '**Active on this repo:**'];
+      const lines = [`You are **${me()}** on the headagent bus.`, '', '**Active on this repo:**'];
       lines.push(...(team.length ? team.map((a) => `- ${a.name}${a.name === me() ? ' (you)' : ''} — ${a.online ? 'online' : 'idle'}, last seen ${a.lastSeen}`) : ['- (nobody yet)']));
       lines.push('', '**Can be delegated to (CLI on PATH):**');
       lines.push(...cli.map((a) => `- ${a.id} (${a.label}) — ${a.installed ? 'installed' : `not installed (\`${a.bin}\`)`}`));
@@ -288,33 +288,33 @@ export async function callTool(name, args = {}, ctx = {}) {
       if (leases.length) lines.push('', '**Files being edited (leases):**', ...leases.map((l) => `- ${l.path} — ${l.agent}${l.note ? ` (${l.note})` : ''}`));
       return text(lines.join('\n'));
     }
-    case 'baton_send': {
+    case 'headagent_send': {
       const m = send(cwd, { from: me(), to: args.to || '*', text: args.text, thread: args.thread });
       return text(`Sent #${m.seq} to ${m.to}.`);
     }
-    case 'baton_inbox': {
+    case 'headagent_inbox': {
       const msgs = await waitInbox(cwd, me(), Number(args.wait_seconds) || 0, { peek: Boolean(args.peek), signal: ctx.signal });
       if (!msgs.length) return text('No new messages.');
       return text(msgs.map((m) => `**#${m.seq} ${m.from} → ${m.to}** (${m.kind}, ${m.ts})${m.thread ? ` [${m.thread}]` : ''}\n${m.text}`).join('\n\n'));
     }
-    case 'baton_task_create': {
+    case 'headagent_task_create': {
       const t = createTask(cwd, { title: args.title, description: args.description, assignee: args.assignee, dependsOn: args.depends_on || [], mode: args.mode ? checkMode(args.mode) : undefined, from: me() });
-      return text(`Created ${t.id}${t.assignee ? ` for ${t.assignee}` : ''}. A worker can run it with \`baton work --as ${t.assignee || '<agent>'}\`, or an agent can claim it with baton_task_claim.`);
+      return text(`Created ${t.id}${t.assignee ? ` for ${t.assignee}` : ''}. A worker can run it with \`headagent work --as ${t.assignee || '<agent>'}\`, or an agent can claim it with headagent_task_claim.`);
     }
-    case 'baton_task_list': {
+    case 'headagent_task_list': {
       const ts = listTasks(cwd, { status: args.status });
       return text(ts.length ? ts.map(fmtTask).join('\n') : 'No tasks.');
     }
-    case 'baton_task_claim': {
+    case 'headagent_task_claim': {
       const t = claimTask(cwd, me(), args.id);
       if (!t) return text('Nothing to claim right now.');
-      return text(`You claimed **${t.id}: ${t.title}**\n\n${t.description || ''}\n\nWhen finished, call baton_task_complete with id "${t.id}".`);
+      return text(`You claimed **${t.id}: ${t.title}**\n\n${t.description || ''}\n\nWhen finished, call headagent_task_complete with id "${t.id}".`);
     }
-    case 'baton_task_complete': {
+    case 'headagent_task_complete': {
       const t = completeTask(cwd, me(), args.id, { result: args.result, failed: Boolean(args.failed) });
       return text(`${t.id} marked ${t.status}. ${t.createdBy} has been notified.`);
     }
-    case 'baton_delegate': {
+    case 'headagent_delegate': {
       const mode = checkMode(args.mode);
       const r = await delegate(cwd, {
         agent: args.agent, model: args.model || undefined, task: args.task, mode, from: me(),
@@ -323,12 +323,12 @@ export async function callTool(name, args = {}, ctx = {}) {
       });
       return { ...text(fmtRun(r)), isError: !r.ok };
     }
-    case 'baton_fanout': {
+    case 'headagent_fanout': {
       const mode = checkMode(args.mode);
       const rs = await fanout(cwd, { agents: args.agents || [], task: args.task, mode, from: me(), timeoutMs: (Number(args.timeout_seconds) || 900) * 1000 });
       return text(rs.map(fmtRun).join('\n\n---\n\n'));
     }
-    case 'baton_team': {
+    case 'headagent_team': {
       const team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members, audit: args.audit });
       if (Object.values(flatModes(team)).includes('yolo')) checkMode('yolo');
       const res = await runTeam(cwd, {
@@ -342,12 +342,12 @@ export async function callTool(name, args = {}, ctx = {}) {
         isError: ['failed', 'audit-rejected'].includes(res.status),
       };
     }
-    case 'baton_claim_files': {
+    case 'headagent_claim_files': {
       const r = claimFiles(cwd, me(), args.paths || [], { ttlSec: Number(args.ttl_seconds) || 1800, note: args.note || '' });
       const lines = [r.granted.length ? `Leased: ${r.granted.join(', ')}` : null, ...r.conflicts.map((c) => `HELD by ${c.holder} until ${c.until}${c.note ? ` (${c.note})` : ''}: ${c.path}`)].filter(Boolean);
       return { ...text(lines.join('\n') || 'Nothing to lease.'), isError: Boolean(r.conflicts.length && !r.granted.length) };
     }
-    case 'baton_release_files': {
+    case 'headagent_release_files': {
       const r = releaseFiles(cwd, me(), args.paths || []);
       return text(r.length ? `Released: ${r.join(', ')}` : 'You held no leases.');
     }
@@ -363,25 +363,25 @@ function flatModes(node, out = {}) {
 }
 
 const RESOURCES = [
-  { uri: 'baton://context', name: 'Project context', mimeType: 'text/markdown', description: 'Shared instructions, rules and memory.' },
-  { uri: 'baton://handoff/latest', name: 'Latest handoff', mimeType: 'text/markdown', description: 'Where the last agent session left off.' },
-  { uri: 'baton://tasks', name: 'Task board', mimeType: 'text/markdown', description: 'Shared multi-agent task board.' },
+  { uri: 'headagent://context', name: 'Project context', mimeType: 'text/markdown', description: 'Shared instructions, rules and memory.' },
+  { uri: 'headagent://handoff/latest', name: 'Latest handoff', mimeType: 'text/markdown', description: 'Where the last agent session left off.' },
+  { uri: 'headagent://tasks', name: 'Task board', mimeType: 'text/markdown', description: 'Shared multi-agent task board.' },
 ];
 
 function readResource(uri, cwd = root()) {
-  if (uri === 'baton://context') return hasBundle(cwd) ? renderUnified(loadBundle(cwd)) : 'No .baton/ bundle.';
-  if (uri === 'baton://handoff/latest') return readHandoff(cwd)?.markdown || 'No handoffs yet.';
-  if (uri === 'baton://tasks') return listTasks(cwd).map(fmtTask).join('\n') || 'No tasks.';
+  if (uri === 'headagent://context') return hasBundle(cwd) ? renderUnified(loadBundle(cwd)) : 'No .headagent/ bundle.';
+  if (uri === 'headagent://handoff/latest') return readHandoff(cwd)?.markdown || 'No handoffs yet.';
+  if (uri === 'headagent://tasks') return listTasks(cwd).map(fmtTask).join('\n') || 'No tasks.';
   throw Object.assign(new Error(`Unknown resource: ${uri}`), { code: -32002 });
 }
 
-const INSTRUCTIONS = `baton connects you with the other coding agents on this repo (Claude Code, Codex, Antigravity, Gemini, Cursor…).
-- Session start: call baton_latest_handoff and baton_inbox; call baton_get_context if you lack project instructions.
-- Save durable learnings with baton_remember.
-- Need help or a second opinion? baton_delegate (one agent, waits for the answer) or baton_fanout (several in parallel).
-- Big job? baton_team runs a lead + members (any vendor/model) end to end; or split it yourself with baton_task_create and follow with baton_task_list / baton_inbox.
-- Working alongside other agents? baton_claim_files before editing, baton_release_files after.
-- Before stopping with unfinished work, call baton_write_handoff.`;
+const INSTRUCTIONS = `headagent connects you with the other coding agents on this repo (Claude Code, Codex, Antigravity, Gemini, Cursor…).
+- Session start: call headagent_latest_handoff and headagent_inbox; call headagent_get_context if you lack project instructions.
+- Save durable learnings with headagent_remember.
+- Need help or a second opinion? headagent_delegate (one agent, waits for the answer) or headagent_fanout (several in parallel).
+- Big job? headagent_team runs a lead + members (any vendor/model) end to end; or split it yourself with headagent_task_create and follow with headagent_task_list / headagent_inbox.
+- Working alongside other agents? headagent_claim_files before editing, headagent_release_files after.
+- Before stopping with unfinished work, call headagent_write_handoff.`;
 
 export async function handle(msg, ctx = {}) {
   const { id, method, params = {} } = msg;
@@ -392,7 +392,7 @@ export async function handle(msg, ctx = {}) {
       return {
         protocolVersion: SUPPORTED.includes(params.protocolVersion) ? params.protocolVersion : SUPPORTED[0],
         capabilities: { tools: {}, resources: {} },
-        serverInfo: { name: 'baton', version: VERSION },
+        serverInfo: { name: 'headagent', version: VERSION },
         instructions: INSTRUCTIONS,
       };
     }

@@ -11,11 +11,11 @@ import { defaultChain, delegate, fanout, parseChain, relay, verdictOf, work } fr
 import { getRunner, resolveWindowsCommand, runAgent } from '../src/runners.js';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-agent.js', import.meta.url));
-const BIN = fileURLToPath(new URL('../bin/baton.js', import.meta.url));
+const BIN = fileURLToPath(new URL('../bin/headagent.js', import.meta.url));
 
-/** A repo whose .baton/baton.json maps agent names to the fake CLI. */
+/** A repo whose .headagent/headagent.json maps agent names to the fake CLI. */
 function team(names = ['alpha', 'beta', 'gamma']) {
-  const root = mkdtempSync(join(tmpdir(), 'baton-team-'));
+  const root = mkdtempSync(join(tmpdir(), 'headagent-team-'));
   const state = join(root, '.state');
   mkdirSync(state);
   process.env.FAKE_STATE = state;
@@ -49,7 +49,7 @@ test('built-in runners use each CLI\'s headless flags', () => {
 
 test('runAgent: success, child env, missing binary, failure, timeout, depth guard', async () => {
   const { root } = team();
-  const manifest = JSON.parse(readFileSync(join(root, '.baton/baton.json'), 'utf8'));
+  const manifest = JSON.parse(readFileSync(join(root, '.headagent/headagent.json'), 'utf8'));
   const ok = await runAgent('alpha', 'hello', { cwd: root, manifest });
   assert.equal(ok.ok, true);
   assert.equal(ok.output, 'alpha did it (depth 1)');
@@ -66,11 +66,11 @@ test('runAgent: success, child env, missing binary, failure, timeout, depth guar
   assert.equal(hung.ok, false);
   assert.match(hung.error, /Timed out/);
 
-  process.env.BATON_DEPTH = '2';
+  process.env.HEADAGENT_DEPTH = '2';
   try {
     const deep = await runAgent('alpha', 'hi', { cwd: root, manifest });
     assert.match(deep.error, /nesting depth/);
-  } finally { delete process.env.BATON_DEPTH; }
+  } finally { delete process.env.HEADAGENT_DEPTH; }
 });
 
 test('delegate + fanout log to the bus and run in parallel', async () => {
@@ -83,7 +83,7 @@ test('delegate + fanout log to the bus and run in parallel', async () => {
   const rs = await fanout(root, { agents: ['alpha', 'beta', 'gamma'], task: 'Review' });
   assert.deepEqual(rs.map((x) => x.ok), [true, true, true]);
   assert.ok(Date.now() - t0 < 5000);
-  assert.equal(calls().filter((c) => c[1] === 'gamma').length, 1, 'child gets BATON_AGENT');
+  assert.equal(calls().filter((c) => c[1] === 'gamma').length, 1, 'child gets HEADAGENT_AGENT');
 });
 
 test('relay: plan → implement → review(CHANGES) → fix → review(APPROVE)', async () => {
@@ -96,7 +96,7 @@ test('relay: plan → implement → review(CHANGES) → fix → review(APPROVE)'
   assert.deepEqual(calls().map((c) => c[3]), ['planner', 'implementer', 'reviewer', 'implementer addressing review feedback', 'reviewer']);
   assert.ok(existsSync(res.report));
   assert.match(readFileSync(res.report, 'utf8'), /status: approved/);
-  assert.match(readFileSync(join(root, '.baton/.gitignore'), 'utf8'), /runs\//);
+  assert.match(readFileSync(join(root, '.headagent/.gitignore'), 'utf8'), /runs\//);
 });
 
 test('relay stops on a failed step; verdict parsing; chain parsing', async () => {
@@ -110,7 +110,7 @@ test('relay stops on a failed step; verdict parsing; chain parsing', async () =>
   assert.deepEqual(parseChain('codex'), [{ agent: 'codex', role: 'implement' }]);
   const saved = process.env.PATH;
   process.env.PATH = '';
-  try { assert.throws(() => defaultChain(mkdtempSync(join(tmpdir(), 'baton-empty-'))), /No agent CLIs/); } finally { process.env.PATH = saved; }
+  try { assert.throws(() => defaultChain(mkdtempSync(join(tmpdir(), 'headagent-empty-'))), /No agent CLIs/); } finally { process.env.PATH = saved; }
 });
 
 test('bus: direct + broadcast messages, per-agent cursors', () => {
@@ -183,11 +183,11 @@ test('MCP: Claude and Codex talk over the bus, assign tasks, and delegate', asyn
   const { root } = team();
   const claude = await mcp(root, [
     init('claude-code'),
-    call(1, 'baton_agents'),
-    call(2, 'baton_send', { to: 'codex', text: 'Can you take the API?' }),
-    call(3, 'baton_task_create', { title: 'Implement API', assignee: 'codex', description: 'REST, with tests' }),
-    call(4, 'baton_delegate', { agent: 'alpha', task: 'Summarize the repo' }),
-    call(5, 'baton_delegate', { agent: 'alpha', task: 'x', mode: 'yolo' }),
+    call(1, 'headagent_agents'),
+    call(2, 'headagent_send', { to: 'codex', text: 'Can you take the API?' }),
+    call(3, 'headagent_task_create', { title: 'Implement API', assignee: 'codex', description: 'REST, with tests' }),
+    call(4, 'headagent_delegate', { agent: 'alpha', task: 'Summarize the repo' }),
+    call(5, 'headagent_delegate', { agent: 'alpha', task: 'x', mode: 'yolo' }),
   ]);
   assert.match(txt(claude[1]), /You are \*\*claude\*\*/);
   assert.match(txt(claude[2]), /Sent #1 to codex/);
@@ -199,16 +199,16 @@ test('MCP: Claude and Codex talk over the bus, assign tasks, and delegate', asyn
 
   const codex = await mcp(root, [
     init('codex-mcp-client'),
-    call(1, 'baton_inbox'),
-    call(2, 'baton_task_claim'),
-    call(3, 'baton_task_complete', { id: 'T1', result: 'Implemented /api with 12 tests' }),
-    call(4, 'baton_send', { to: 'claude', text: 'Done, see T1' }),
+    call(1, 'headagent_inbox'),
+    call(2, 'headagent_task_claim'),
+    call(3, 'headagent_task_complete', { id: 'T1', result: 'Implemented /api with 12 tests' }),
+    call(4, 'headagent_send', { to: 'claude', text: 'Done, see T1' }),
   ]);
   assert.match(txt(codex[1]), /claude → codex.*\n.*Can you take the API\?/);
   assert.match(txt(codex[2]), /You claimed \*\*T1: Implement API\*\*/);
   assert.match(txt(codex[3]), /T1 marked done/);
 
-  const back = await mcp(root, [init('claude-code'), call(1, 'baton_inbox', { wait_seconds: 2 }), call(2, 'baton_task_list'), call(3, 'baton_agents')]);
+  const back = await mcp(root, [init('claude-code'), call(1, 'headagent_inbox', { wait_seconds: 2 }), call(2, 'headagent_task_list'), call(3, 'headagent_agents')]);
   assert.match(txt(back[1]), /T1 done by codex/);
   assert.match(txt(back[1]), /Done, see T1/);
   assert.match(txt(back[2]), /\*\*T1\*\* \[done\] Implement API · codex/);
@@ -219,7 +219,7 @@ test('MCP: inbox long-poll wakes up when another agent writes', async () => {
   const { root } = team();
   setTimeout(() => send(root, { from: 'antigravity', to: 'claude', text: 'ping' }), 700);
   const t0 = Date.now();
-  const r = await mcp(root, [init('claude-code'), call(1, 'baton_inbox', { wait_seconds: 10 })]);
+  const r = await mcp(root, [init('claude-code'), call(1, 'headagent_inbox', { wait_seconds: 10 })]);
   assert.match(txt(r[1]), /ping/);
   assert.ok(Date.now() - t0 < 6000);
 });

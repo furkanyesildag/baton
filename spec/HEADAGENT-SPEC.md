@@ -1,4 +1,4 @@
-# Baton Context Bundle — v0.1 (draft)
+# headagent Context Bundle — v0.1 (draft)
 
 A small, vendor-neutral format for sharing **project context** and **work-in-progress handoffs** between AI coding agents. It is designed to be readable by humans, trivially parseable, and renderable into every agent's native instruction format.
 
@@ -6,11 +6,11 @@ Status: draft. Breaking changes are possible before 1.0. Comments and issues wel
 
 ## 1. Layout
 
-A bundle is a directory named `.baton/` at the root of a repository.
+A bundle is a directory named `.headagent/` at the root of a repository.
 
 ```
-.baton/
-  baton.json        REQUIRED  manifest
+.headagent/
+  headagent.json        REQUIRED  manifest
   context.md        REQUIRED  always-on instructions (may be empty)
   rules/*.md        OPTIONAL  scoped or named rules
   memory.md         OPTIONAL  shared, append-only facts
@@ -19,11 +19,11 @@ A bundle is a directory named `.baton/` at the root of a repository.
 
 All text files are UTF-8 Markdown. Frontmatter, where used, is YAML between `---` lines at the very top of the file.
 
-## 2. Manifest — `baton.json`
+## 2. Manifest — `headagent.json`
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/furkanyesildag/baton/main/spec/baton.schema.json",
+  "$schema": "https://raw.githubusercontent.com/furkanyesildag/headagent/main/spec/headagent.schema.json",
   "version": "0.1",
   "targets": ["claude", "agents", "cursor", "gemini", "copilot"]
 }
@@ -79,7 +79,7 @@ A handoff captures where a session left off so a different agent can continue.
 
 ```markdown
 ---
-baton: "0.1"
+headagent: "0.1"
 from: claude                    # agent id that did the work
 session: 1b2c…                  # agent-native session id (optional)
 created: "2026-12-09T14:02:11Z"
@@ -109,7 +109,7 @@ A consumer starting a session SHOULD read the newest handoff, verify the live re
 Renderers SHOULD stamp every generated file with a marker comment containing a hash of the file's content, e.g.
 
 ```
-<!-- baton:generated hash:a778534775d7 · source of truth is .baton/ … -->
+<!-- headagent:generated hash:a778534775d7 · source of truth is .headagent/ … -->
 ```
 
 placed after any frontmatter. A renderer MUST NOT overwrite a file that lacks the marker, or whose content no longer matches its hash (i.e. was edited by hand), without explicit user consent.
@@ -119,7 +119,7 @@ placed after any frontmatter. A renderer MUST NOT overwrite a file that lacks th
 A local, file-based channel that lets agents from different vendors coordinate on the same repository without a daemon.
 
 ```
-.baton/bus/
+.headagent/bus/
   messages.jsonl   append-only log
   state.json       { "seq": 12, "cursors": {"codex": 9}, "agents": {…}, "tasks": […], "runs": {…}, "leases": {…} }
   .lock/           mutex directory (created with atomic mkdir; stale after 10 s)
@@ -162,8 +162,8 @@ All state changes MUST happen while holding the lock, and readers MUST tolerate 
 A tool that runs another agent on behalf of an agent ("delegation") SHOULD:
 
 - pass the run's permission level as one of `read`, `check` (read-only, but may run tests, linters and builds), `write` or `yolo`, and never escalate past what the requesting user allowed;
-- set `BATON_DEPTH` in the child's environment to the parent's depth plus one, and refuse to run once a maximum depth is reached (default 2);
-- set `BATON_AGENT` to the child's name on the bus (its agent id, or its team member name), so the child's own baton server identifies it correctly;
+- set `HEADAGENT_DEPTH` in the child's environment to the parent's depth plus one, and refuse to run once a maximum depth is reached (default 2);
+- set `HEADAGENT_AGENT` to the child's name on the bus (its agent id, or its team member name), so the child's own headagent server identifies it correctly;
 - pass a requested model to the agent's CLI unchanged (`claude --model`, `codex exec --model`, `gemini --model`, `agy --model`, or `{model}` in a custom runner template);
 - record the request and the result as bus messages.
 

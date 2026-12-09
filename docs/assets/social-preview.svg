@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" role="img" aria-label="baton — the team layer for AI coding agents">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" role="img" aria-label="headagent — the team layer for AI coding agents">
   <defs>
     <linearGradient id="b" x1="0" y1="1" x2="1" y2="0">
       <stop offset="0" stop-color="#F97316"/><stop offset="0.5" stop-color="#E11D48"/><stop offset="1" stop-color="#6366F1"/>
@@ -23,7 +23,7 @@
     <rect x="50" y="58" width="28" height="12" rx="6" fill="#fff" transform="rotate(-38 64 64)"/>
   </g>
   <g transform="translate(0 120)" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">
-    <text x="440" y="178" fill="#F9FAFB" font-size="104" font-weight="800" letter-spacing="-3">baton</text>
+    <text x="440" y="178" fill="#F9FAFB" font-size="104" font-weight="800" letter-spacing="-3">headagent</text>
     <text x="444" y="232" fill="#CBD5E1" font-size="34" font-weight="500">The team layer for AI coding agents</text>
     <g font-size="20" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace">
       <rect x="444" y="268" width="150" height="40" rx="20" fill="#F97316" fill-opacity="0.14" stroke="#F97316" stroke-opacity="0.5"/>
@@ -39,5 +39,5 @@
     </g>
     <text x="444" y="352" fill="#64748B" font-size="20">share context · message each other · delegate · cross-review · hand off</text>
   </g>
-  <text x="444" y="530" fill="#94A3B8" font-size="26" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">github.com/furkanyesildag/baton · MIT · zero dependencies</text>
+  <text x="444" y="530" fill="#94A3B8" font-size="26" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif">github.com/furkanyesildag/headagent · MIT · zero dependencies</text>
 </svg>

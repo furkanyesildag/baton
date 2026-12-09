@@ -3,7 +3,7 @@
 import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
-  BATON_DIR, DEFAULT_TARGETS, ensureIgnored, hasBundle, loadBundle, newManifest, renderUnified, saveBundle, writeRule,
+  HEADAGENT_DIR, DEFAULT_TARGETS, ensureIgnored, hasBundle, loadBundle, newManifest, renderUnified, saveBundle, writeRule,
 } from './bundle.js';
 import {
   TARGETS, detectSources, inspectGenerated, mergeDocs, parseRuleFile, renderTargets, splitSections, staleGenerated,
@@ -13,7 +13,7 @@ import { exists, readText, writeText } from './util/fs.js';
 const STARTER = `# Project context
 
 <!-- This file is the single source of truth for every coding agent in this repo.
-     Run \`baton sync\` after editing to regenerate CLAUDE.md, AGENTS.md, Cursor rules, etc. -->
+     Run \`headagent sync\` after editing to regenerate CLAUDE.md, AGENTS.md, Cursor rules, etc. -->
 
 ## Overview
 
@@ -33,7 +33,7 @@ Describe what this project is and how it is laid out.
 /** Build a bundle from whatever agent files already exist in the repo. */
 export function initBundle(root, { targets, force = false, dryRun = false } = {}) {
   if (hasBundle(root) && !force) {
-    throw new Error(`${BATON_DIR}/ already exists. Use \`baton import <file>\` to pull in more files, or --force to rebuild.`);
+    throw new Error(`${HEADAGENT_DIR}/ already exists. Use \`headagent import <file>\` to pull in more files, or --force to rebuild.`);
   }
   const sources = detectSources(root);
   const docs = sources.filter((s) => s.kind === 'doc');
@@ -69,7 +69,7 @@ const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(
 function backup(root, rel) {
   const src = join(root, rel);
   if (!exists(src)) return;
-  const dst = join(root, BATON_DIR, 'backup', rel);
+  const dst = join(root, HEADAGENT_DIR, 'backup', rel);
   mkdirSync(dirname(dst), { recursive: true });
   copyFileSync(src, dst);
 }
@@ -101,7 +101,7 @@ export function syncBundle(root, { force = false, dryRun = false, adopt = [] } =
     results.push({ path: f.path, target: f.target, action });
   }
   const produced = files.map((f) => f.path);
-  // Imported source files that no longer map to an output (e.g. folded into baton.mdc).
+  // Imported source files that no longer map to an output (e.g. folded into headagent.mdc).
   for (const rel of adopt) {
     if (produced.includes(rel) || !exists(join(root, rel))) continue;
     if (!dryRun) { backup(root, rel); rmSync(join(root, rel)); }
@@ -114,7 +114,7 @@ export function syncBundle(root, { force = false, dryRun = false, adopt = [] } =
   return results;
 }
 
-/** Which generated files are missing or out of date? (for CI: `baton check`) */
+/** Which generated files are missing or out of date? (for CI: `headagent check`) */
 export function checkBundle(root) {
   return syncBundle(root, { dryRun: true }).filter((r) => r.action !== 'unchanged');
 }
@@ -133,7 +133,7 @@ export function importFiles(root, paths) {
     if (text == null) { report.push({ path: rel, error: 'not found' }); continue; }
     const info = inspectGenerated(text);
     const body = info.generated ? info.unstamped : text;
-    const isRule = /\.mdc$|\.instructions\.md$|(^|\/)(\.windsurf\/rules|\.clinerules)\//.test(rel) && !/baton\.(mdc|md)$/.test(rel);
+    const isRule = /\.mdc$|\.instructions\.md$|(^|\/)(\.windsurf\/rules|\.clinerules)\//.test(rel) && !/headagent\.(mdc|md)$/.test(rel);
     if (isRule) {
       const r = parseRuleFile({ path: rel, text: body });
       r.name = slug(r.name);
@@ -152,7 +152,7 @@ export function importFiles(root, paths) {
     if (added.length) context = `${context.trim()}\n\n${added.join('\n\n')}`;
     report.push({ path: rel, sections: added.length });
   }
-  writeText(join(root, BATON_DIR, 'context.md'), context.trim() + '\n');
+  writeText(join(root, HEADAGENT_DIR, 'context.md'), context.trim() + '\n');
   return report;
 }
 

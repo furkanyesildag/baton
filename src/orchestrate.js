@@ -144,7 +144,7 @@ function finish(root, goal, steps, status) {
   let path = null;
   try {
     ensureIgnored(root);
-    path = join(root, '.baton', 'runs', `${ts.replace(/[:.]/g, '-')}-relay-${slugify(goal, 40)}.md`);
+    path = join(root, '.headagent', 'runs', `${ts.replace(/[:.]/g, '-')}-relay-${slugify(goal, 40)}.md`);
     writeText(path, md);
   } catch { path = null; }
   return { status, steps, report: path };

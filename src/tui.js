@@ -1,4 +1,4 @@
-// `baton top`: a live terminal dashboard of the agent team. Zero dependencies, plain ANSI.
+// `headagent top`: a live terminal dashboard of the agent team. Zero dependencies, plain ANSI.
 //
 //   ORG chart (who leads whom, vendor · model, status, current task)
 //   TASKS (progress, who is on what, what waits on what)
@@ -106,7 +106,7 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
   const section = (title, extra = '') => lines.push(`${P.bold(title)}${extra ? `  ${extra}` : ''}`);
 
   // ---- header
-  const title = `${P.bold(P.cyan(' baton'))} ${P.dim('▸')} ${run ? P.bold('team') : P.bold('top')}${snap.demo ? ` ${P.inv(' SIMULATED ')}` : ''}${snap.source ? ` ${P.dim(snap.source)}` : ''}`;
+  const title = `${P.bold(P.cyan(' headagent'))} ${P.dim('▸')} ${run ? P.bold('team') : P.bold('top')}${snap.demo ? ` ${P.inv(' SIMULATED ')}` : ''}${snap.source ? ` ${P.dim(snap.source)}` : ''}`;
   let right = '';
   if (run) {
     const leadNode = Object.values(run.nodes || {}).find((n) => n.depth === 0 && !n.auditor);
@@ -143,7 +143,7 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
   } else {
     const agents = snap.agents || [];
     section('AGENTS ON THE BUS', P.dim(`${agents.filter((a) => a.online).length} online`));
-    if (!agents.length) lines.push(P.dim('  nobody yet — start a team with `baton team "<goal>"`, or connect agents with `baton setup`'));
+    if (!agents.length) lines.push(P.dim('  nobody yet — start a team with `headagent team "<goal>"`, or connect agents with `headagent setup`'));
     for (const a of agents.slice(0, 8)) {
       lines.push(`  ${a.online ? P.green('●') : P.dim('○')} ${pad(P.vendor(a.name, a.name), 16)} ${P.dim(`last seen ${fmtDuration(now - Date.parse(a.lastSeen))} ago${a.client ? ` · ${a.client}` : ''}`)}`);
     }
@@ -192,8 +192,8 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
 
   lines.push(rule);
   const foot = run?.ended
-    ? `${run.status === 'approved' ? P.green(run.audit?.status === 'APPROVE' ? 'Lead approved the result, and the independent auditor agreed.' : 'Lead approved the result.') : run.status === 'audit-rejected' ? P.red('The independent auditor rejected the result — see its findings in the report.') : `Run ${run.status}.`}  ${P.dim('Report in .baton/runs/ · q to quit')}`
-    : P.dim('q quit · baton log -f for full messages · baton tasks for results');
+    ? `${run.status === 'approved' ? P.green(run.audit?.status === 'APPROVE' ? 'Lead approved the result, and the independent auditor agreed.' : 'Lead approved the result.') : run.status === 'audit-rejected' ? P.red('The independent auditor rejected the result — see its findings in the report.') : `Run ${run.status}.`}  ${P.dim('Report in .headagent/runs/ · q to quit')}`
+    : P.dim('q quit · headagent log -f for full messages · headagent tasks for results');
   lines.push(cut(foot, W));
   return lines.map((l) => cut(l, W)).join('\n');
 }
@@ -208,7 +208,7 @@ export function snapshot(root, { runId } = {}) {
   return { run, agents: listAgents(root), tasks: st.tasks, messages: messages.slice(-60), leases: listLeases(root) };
 }
 
-/** Frames of a recorded run: [{ t, snap }] from .baton/runs/<id>.timeline.jsonl + the bus log. */
+/** Frames of a recorded run: [{ t, snap }] from .headagent/runs/<id>.timeline.jsonl + the bus log. */
 export function loadTimeline(root, idOrPath) {
   const path = idOrPath.endsWith('.jsonl') ? idOrPath : timelinePath(root, idOrPath);
   const raw = readText(path);

@@ -13,10 +13,10 @@ import { extractJson, flattenTeam, normalizeTeam, orgChart, parseAgentSpec, pars
 import { demoRun, fmtDuration, loadTimeline, renderDashboard, snapshot, stripAnsi } from '../src/tui.js';
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-agent.js', import.meta.url));
-const BIN = fileURLToPath(new URL('../bin/baton.js', import.meta.url));
+const BIN = fileURLToPath(new URL('../bin/headagent.js', import.meta.url));
 
 function repo(names = ['alpha', 'beta', 'gamma', 'delta'], extra = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'baton-teamrun-'));
+  const root = mkdtempSync(join(tmpdir(), 'headagent-teamrun-'));
   const state = join(root, '.state');
   mkdirSync(state);
   process.env.FAKE_STATE = state;
@@ -74,7 +74,7 @@ test('normalizeTeam: unique names, read-only roles, nested sub-teams', () => {
   assert.throws(() => normalizeTeam({ lead: 'claude', members: [] }), /at least one member/);
 });
 
-test('resolveTeam: flags, named teams from baton.json, auto from installed CLIs', () => {
+test('resolveTeam: flags, named teams from headagent.json, auto from installed CLIs', () => {
   const { root } = repo(['alpha', 'beta'], { teams: { default: { lead: 'alpha@big', members: ['beta:tests'] }, duo: { lead: 'beta', members: ['alpha'] } } });
   assert.equal(resolveTeam(root).model, 'big');
   assert.equal(resolveTeam(root).members[0].name, 'tests');
@@ -116,7 +116,7 @@ test('runTeam: lead plans, members execute with their models, lead reviews, foll
   assert.deepEqual(res.tasks.map((t) => [t.key, t.assignee, t.status]), [['t1', 'builder', 'done'], ['t2', 'checker', 'done'], ['r2f1', 'builder', 'done']]);
   assert.match(res.tasks[1].result, /\[saw deps\]/, 'dependency results are passed on');
   const c = calls();
-  // name | BATON_AGENT | depth | role | model
+  // name | HEADAGENT_AGENT | depth | role | model
   assert.deepEqual(c[0].slice(0, 2), ['alpha', 'lead']);
   assert.equal(c[0][4], 'lead-model');
   assert.ok(c.some((x) => x[0] === 'beta' && x[1] === 'builder' && x[4] === 'fast-model'));
@@ -238,7 +238,7 @@ test('CLI: team --dry-run prints the org chart; top --once renders', () => {
   assert.match(r.stdout, /└─ review {2}beta {2}— review {2}\[read\]/);
   const top = spawnSync(process.execPath, [BIN, 'top', '--once', '--cwd', root], { encoding: 'utf8' });
   assert.equal(top.status, 0, top.stderr);
-  assert.match(top.stdout, /baton ▸ top/);
+  assert.match(top.stdout, /headagent ▸ top/);
   const demo = spawnSync(process.execPath, [BIN, 'top', '--demo'], { encoding: 'utf8' });
   assert.match(demo.stdout, /approved/);
 });

@@ -2,7 +2,7 @@
  {
   "t": 0.0,
   "style": "cmd",
-  "text": "baton relay \"Add clamp(value, min, max) to math.js with tests; throw RangeError if min > max\" \\"
+  "text": "headagent relay \"Add clamp(value, min, max) to math.js with tests; throw RangeError if min > max\" \\"
  },
  {
   "t": 0.0,
@@ -87,6 +87,6 @@
  {
   "t": 7.6,
   "style": "title",
-  "text": "Result: approved  · full log: .baton/runs/…-relay-add-clamp.md"
+  "text": "Result: approved  · full log: .headagent/runs/…-relay-add-clamp.md"
  }
 ]

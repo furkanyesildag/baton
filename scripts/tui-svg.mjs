@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Render `baton top` frames as an animated SVG (for the README / site).
+// Render `headagent top` frames as an animated SVG (for the README / site).
 //
 //   node scripts/tui-svg.mjs --demo > docs/assets/team-demo.svg
 //   node scripts/tui-svg.mjs --root /path/to/repo --run <runId> > docs/assets/team-real.svg
@@ -118,12 +118,12 @@ const groups = frames.map((f, i) => {
   return `<g opacity="${isLast ? 1 : 0}"><animate attributeName="opacity" calcMode="discrete" dur="${(total / 1000).toFixed(2)}s" repeatCount="indefinite" keyTimes="${fixedKT.join(';')}" values="${fixedV.join(';')}"/>${frameSvg(f.text)}</g>`;
 });
 
-process.stdout.write(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="baton top: live org chart of an AI agent team — lead, members, tasks and messages">
+process.stdout.write(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="headagent top: live org chart of an AI agent team — lead, members, tasks and messages">
 <style>text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono','Liberation Mono',monospace;font-size:14px}</style>
 <rect width="${W}" height="${H}" rx="12" fill="#0b1020"/>
 <rect x="0.5" y="0.5" width="${W - 1}" height="${H - 1}" rx="12" fill="none" stroke="#1f2a44"/>
 <circle cx="22" cy="20" r="6" fill="#ff5f57"/><circle cx="42" cy="20" r="6" fill="#febc2e"/><circle cx="62" cy="20" r="6" fill="#28c840"/>
-<text x="${W / 2}" y="25" fill="#64748b" text-anchor="middle" font-size="13">${esc(args.title || (args.demo ? 'baton team --demo' : 'baton top --replay'))}</text>
+<text x="${W / 2}" y="25" fill="#64748b" text-anchor="middle" font-size="13">${esc(args.title || (args.demo ? 'headagent team --demo' : 'headagent top --replay'))}</text>
 ${groups.join('\n')}
 </svg>
 `);

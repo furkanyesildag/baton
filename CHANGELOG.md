@@ -4,8 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [0.5.0] - 2026-12-09
 
+The project was renamed from `baton` to **headagent** before its first public release. The npm package, the command, the bundle folder (`.headagent/`), the environment variables (`HEADAGENT_*`), the MCP server and its tools (`headagent_*`) all use the new name. There is no compatibility layer, since no published version used the old one.
+
 ### Added
-- An optional independent auditor for team runs: `baton team --audit <agent@model|auto>`, `"auditor"` in a team definition, or `audit` in MCP `baton_team`. After the lead signs off, the auditor reviews the goal, the reports, the real diff and the lead's review (read-only). If it finds problems, the lead gets them back, runs follow-ups, and the auditor checks again, up to `--audit-rounds` times (default 1). The auditor appears above the lead in `baton top`, and in the report.
+- An optional independent auditor for team runs: `headagent team --audit <agent@model|auto>`, `"auditor"` in a team definition, or `audit` in MCP `headagent_team`. After the lead signs off, the auditor reviews the goal, the reports, the real diff and the lead's review (read-only). If it finds problems, the lead gets them back, runs follow-ups, and the auditor checks again, up to `--audit-rounds` times (default 1). The auditor appears above the lead in `headagent top`, and in the report.
 - A `check` permission mode: read-only, but the agent may run the project's tests, linters and builds. The lead's reviews and the auditor use it. Real runs showed that read-only reviewers could only take the builder's "all tests pass" on trust.
 - A "Similar projects" section in the README.
 
@@ -15,12 +17,12 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [0.4.0] - 2026-12-09
 
 ### Added
-- `baton team`: hierarchical teams across vendors and models. A lead agent (any CLI, any model, e.g. `claude@claude-fable-5-2`) plans the goal, assigns tasks to its members (e.g. `codex@gpt-5.5`, `gemini@gemini-3-pro`) or to sub-teams with their own lead, runs them in dependency waves over the bus, reviews the real diff and orders follow-up rounds. Teams can be defined in `baton.json` under `teams`, or on the command line with `--lead` and `--members`.
-- `baton top`: a live terminal dashboard showing the org chart with vendor, model, status, current task and cost per agent, plus task progress, file leases and the message stream. Also `--once`, `--replay <run>` (from the new `runs/<id>.timeline.jsonl`) and `--demo` (a simulated mixed-vendor run that makes no API calls).
+- `headagent team`: hierarchical teams across vendors and models. A lead agent (any CLI, any model, e.g. `claude@claude-fable-5-2`) plans the goal, assigns tasks to its members (e.g. `codex@gpt-5.5`, `gemini@gemini-3-pro`) or to sub-teams with their own lead, runs them in dependency waves over the bus, reviews the real diff and orders follow-up rounds. Teams can be defined in `headagent.json` under `teams`, or on the command line with `--lead` and `--members`.
+- `headagent top`: a live terminal dashboard showing the org chart with vendor, model, status, current task and cost per agent, plus task progress, file leases and the message stream. Also `--once`, `--replay <run>` (from the new `runs/<id>.timeline.jsonl`) and `--demo` (a simulated mixed-vendor run that makes no API calls).
 - Per-agent models everywhere: `agent@model` in `--chain`, `delegate`, `fanout` and teams; `--model` for `delegate`; and `{model}` in custom runner templates.
 - Cost and token capture from Claude Code and Gemini CLI JSON results, summed per agent and per run.
-- File leases on the bus (`baton lock`, `baton unlock`, `baton locks`, and MCP `baton_claim_files` and `baton_release_files`), so agents working in parallel don't edit the same files.
-- MCP `baton_team`, so an agent you're chatting with can run a whole team. `baton_delegate` gained a `model` argument.
+- File leases on the bus (`headagent lock`, `headagent unlock`, `headagent locks`, and MCP `headagent_claim_files` and `headagent_release_files`), so agents working in parallel don't edit the same files.
+- MCP `headagent_team`, so an agent you're chatting with can run a whole team. `headagent_delegate` gained a `model` argument.
 - Spec §10 (teams, runs, timelines) and file leases in §8.
 
 ### Changed
@@ -29,8 +31,8 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [0.3.0] - 2026-12-09
 
 ### Added
-- `baton setup`: connects the baton MCP server to every installed agent (Claude Code, Codex, Antigravity, Gemini CLI, Cursor) in one step. Supports `--dry-run`, and backs up config files before changing them.
-- `baton doctor`: shows which agent CLIs are installed, which have MCP connected, the repo's bundle and drift state, and the bus status.
+- `headagent setup`: connects the headagent MCP server to every installed agent (Claude Code, Codex, Antigravity, Gemini CLI, Cursor) in one step. Supports `--dry-run`, and backs up config files before changing them.
+- `headagent doctor`: shows which agent CLIs are installed, which have MCP connected, the repo's bundle and drift state, and the bus status.
 - Per-repo extra runner flags, e.g. `"claude": { "args": { "write": ["--allowedTools", "Bash(make e2e:*)"] } }`.
 - A landing page (`docs/`), brand assets, an animated demo recorded from a real run, a social preview image, `server.json` for the MCP registry, `glama.json`, issue and PR templates, a security policy, and examples.
 
@@ -40,7 +42,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Relay step previews strip markdown and cut at word boundaries.
 
 ### Verified
-- Tested end to end with real Claude Code 2.1: `delegate` in read and write mode, `work` claiming and completing a board task, a full `relay` (plan → implement → review, approved), and the MCP server used from inside Claude Code (automatic `claude` identity, `baton_send`, `baton_task_create`).
+- Tested end to end with real Claude Code 2.1: `delegate` in read and write mode, `work` claiming and completing a board task, a full `relay` (plan → implement → review, approved), and the MCP server used from inside Claude Code (automatic `claude` identity, `headagent_send`, `headagent_task_create`).
 
 ## [0.2.0] - 2026-12-09
 
@@ -57,7 +59,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [0.1.0] - 2026-12-09
 
 ### Added
-- The `.baton/` bundle (context, scoped rules, memory), rendered into native files for Claude Code, AGENTS.md, Gemini CLI, Cursor, Copilot, Windsurf and Cline.
+- The `.headagent/` bundle (context, scoped rules, memory), rendered into native files for Claude Code, AGENTS.md, Gemini CLI, Cursor, Copilot, Windsurf and Cline.
 - `init`, `sync`, `check` and `import`, with protection for hand-edited files and backups.
 - Session handoffs from Claude Code and Codex transcripts, with secret redaction, plus `switch` and `resume`.
 - A dependency-free MCP server.

@@ -1,5 +1,5 @@
-// `baton setup` wires the baton MCP server into every agent installed on this machine.
-// `baton doctor` reports what is installed, what is wired, and what to fix.
+// `headagent setup` wires the headagent MCP server into every agent installed on this machine.
+// `headagent doctor` reports what is installed, what is wired, and what to fix.
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync } from 'node:fs';
@@ -11,35 +11,35 @@ import { checkBundle } from './ops.js';
 import { onPath, resolveWindowsCommand } from './runners.js';
 import { readText, writeText } from './util/fs.js';
 
-const home = () => process.env.BATON_HOME || homedir();
+const home = () => process.env.HEADAGENT_HOME || homedir();
 
-/** How agents should launch baton: the global install if present, else npx from GitHub. */
+/** How agents should launch headagent: the global install if present, else npx from GitHub. */
 export function serverCommand() {
-  if (onPath('baton')) return { command: 'baton', args: ['mcp'] };
-  return { command: 'npx', args: ['-y', 'github:furkanyesildag/baton', 'mcp'] };
+  if (onPath('headagent')) return { command: 'headagent', args: ['mcp'] };
+  return { command: 'npx', args: ['-y', 'github:furkanyesildag/headagent', 'mcp'] };
 }
 
 function readJson(p) {
   const t = readText(p);
   if (t == null || !t.trim()) return {};
-  try { return JSON.parse(t); } catch { throw new Error(`${p} is not valid JSON; fix it or add baton by hand.`); }
+  try { return JSON.parse(t); } catch { throw new Error(`${p} is not valid JSON; fix it or add headagent by hand.`); }
 }
 
 function backup(p) {
-  if (existsSync(p) && !existsSync(`${p}.baton.bak`)) copyFileSync(p, `${p}.baton.bak`);
+  if (existsSync(p) && !existsSync(`${p}.headagent.bak`)) copyFileSync(p, `${p}.headagent.bak`);
 }
 
 function jsonClient(id, label, file, { detect, extra = {} }) {
   return {
     id, label, file,
     detect,
-    wired: () => Boolean(readJson(file()).mcpServers?.baton),
+    wired: () => Boolean(readJson(file()).mcpServers?.headagent),
     install(cmd, { dryRun }) {
       const cfg = readJson(file());
-      if (cfg.mcpServers?.baton) return 'already configured';
-      if (dryRun) return `would add mcpServers.baton to ${file()}`;
+      if (cfg.mcpServers?.headagent) return 'already configured';
+      if (dryRun) return `would add mcpServers.headagent to ${file()}`;
       backup(file());
-      cfg.mcpServers = { ...(cfg.mcpServers || {}), baton: { ...cmd, ...extra } };
+      cfg.mcpServers = { ...(cfg.mcpServers || {}), headagent: { ...cmd, ...extra } };
       writeText(file(), JSON.stringify(cfg, null, 2) + '\n');
       return `added to ${file()}`;
     },
@@ -62,11 +62,11 @@ export const CLIENTS = [
     detect: () => onPath('claude'),
     wired() {
       const cfg = readJson(join(home(), '.claude.json'));
-      return Boolean(cfg.mcpServers?.baton || Object.values(cfg.projects || {}).some((p) => p?.mcpServers?.baton));
+      return Boolean(cfg.mcpServers?.headagent || Object.values(cfg.projects || {}).some((p) => p?.mcpServers?.headagent));
     },
     install(cmd, { dryRun }) {
       if (this.wired()) return 'already configured';
-      const args = ['mcp', 'add', '--scope', 'user', 'baton', '--', cmd.command, ...cmd.args];
+      const args = ['mcp', 'add', '--scope', 'user', 'headagent', '--', cmd.command, ...cmd.args];
       if (dryRun) return `would run: claude ${args.join(' ')}`;
       const r = run('claude', args);
       if (r.status !== 0) throw new Error(`claude mcp add failed: ${(r.stderr || r.stdout || '').trim().split('\n').pop()}`);
@@ -78,11 +78,11 @@ export const CLIENTS = [
     label: 'Codex CLI',
     file: codexToml,
     detect: () => onPath('codex') || existsSync(join(process.env.CODEX_HOME || join(home(), '.codex'))),
-    wired: () => /^\s*\[mcp_servers\.baton\]/m.test(readText(codexToml()) || ''),
+    wired: () => /^\s*\[mcp_servers\.headagent\]/m.test(readText(codexToml()) || ''),
     install(cmd, { dryRun }) {
       if (this.wired()) return 'already configured';
-      const block = `\n[mcp_servers.baton]\ncommand = ${JSON.stringify(cmd.command)}\nargs = ${JSON.stringify(cmd.args)}\ntool_timeout_sec = 1800\n`;
-      if (dryRun) return `would append [mcp_servers.baton] to ${codexToml()}`;
+      const block = `\n[mcp_servers.headagent]\ncommand = ${JSON.stringify(cmd.command)}\nargs = ${JSON.stringify(cmd.args)}\ntool_timeout_sec = 1800\n`;
+      if (dryRun) return `would append [mcp_servers.headagent] to ${codexToml()}`;
       backup(codexToml());
       writeText(codexToml(), (readText(codexToml()) || '').replace(/\s*$/, '\n') + block);
       return `added to ${codexToml()}`;

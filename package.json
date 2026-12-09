@@ -1,11 +1,11 @@
 {
-  "name": "baton-ctx",
+  "name": "headagent",
   "version": "0.5.0",
   "description": "The team layer for AI coding agents: put one model in charge (e.g. Claude Fable 5.2) and let it lead Codex, Gemini, Antigravity and other Claude models, with a live terminal org chart. Shared context, agent messaging, task board, file leases, cross-review and session handoffs. Zero dependencies, MCP server included.",
-  "mcpName": "io.github.furkanyesildag/baton",
+  "mcpName": "io.github.furkanyesildag/headagent",
   "type": "module",
   "bin": {
-    "baton": "bin/baton.js"
+    "headagent": "bin/headagent.js"
   },
   "files": [
     "bin",
@@ -22,7 +22,7 @@
   },
   "scripts": {
     "test": "node --test test/bundle.test.js test/mcp.test.js test/sessions.test.js test/orchestrate.test.js test/antigravity.test.js test/setup.test.js test/team.test.js",
-    "check": "node bin/baton.js --version"
+    "check": "node bin/headagent.js --version"
   },
   "keywords": [
     "ai",
@@ -51,13 +51,13 @@
     "gpt",
     "gemini"
   ],
-  "homepage": "https://furkanyesildag.github.io/baton/",
+  "homepage": "https://furkanyesildag.github.io/headagent/",
   "bugs": {
-    "url": "https://github.com/furkanyesildag/baton/issues"
+    "url": "https://github.com/furkanyesildag/headagent/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/furkanyesildag/baton.git"
+    "url": "git+https://github.com/furkanyesildag/headagent.git"
   },
   "license": "MIT"
 }

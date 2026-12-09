@@ -27,7 +27,7 @@ test('claude: handoff has final plan, failed commands, redacted secrets', () => 
   assert.deepEqual(h.files.map((f) => [f.file, f.edits]), [['src/auth.ts', 2], ['src/server.ts', 1]]);
   assert.deepEqual(h.commands, [{ cmd: 'npm test', failed: true }]);
   const md = renderHandoff(h);
-  assert.match(md, /^---\nbaton: "0.1"\nfrom: claude/);
+  assert.match(md, /^---\nheadagent: "0.1"\nfrom: claude/);
   assert.match(md, /- \[x\] Add auth middleware/);
   assert.match(md, /`npm test` — \*\*failed\*\*/);
   assert.match(md, /Tests in auth\.test\.ts still fail/);
@@ -35,7 +35,7 @@ test('claude: handoff has final plan, failed commands, redacted secrets', () => 
   assert.match(md, /\[REDACTED\]/);
   const prompt = resumePrompt(md);
   assert.match(prompt, /<handoff>\n# Handoff: Add JWT auth/);
-  assert.ok(!prompt.includes('baton: '), 'frontmatter stripped from prompt');
+  assert.ok(!prompt.includes('headagent: '), 'frontmatter stripped from prompt');
 });
 
 test('codex: parses rollout envelope, plan, apply_patch (both forms), exit codes', () => {

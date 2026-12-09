@@ -17,7 +17,7 @@ const put = (root, files) => {
 const read = (d, p) => readFileSync(join(d, p), 'utf8');
 
 test('antigravity target: native trigger rules, no duplicated always-on context next to AGENTS.md', () => {
-  const d = tmp('baton-ag-');
+  const d = tmp('headagent-ag-');
   saveBundle(d, {
     manifest: newManifest(['agents', 'antigravity']),
     context: '# App\n\nBe nice.',
@@ -27,19 +27,19 @@ test('antigravity target: native trigger rules, no duplicated always-on context 
     ],
   });
   syncBundle(d);
-  assert.ok(!existsSync(join(d, '.agents/rules/baton.md')), 'Antigravity reads AGENTS.md already');
+  assert.ok(!existsSync(join(d, '.agents/rules/headagent.md')), 'Antigravity reads AGENTS.md already');
   assert.equal(read(d, '.agents/rules/py.md').split('<!--')[0], '---\ntrigger: glob\nglobs: "*.py, tests/**/*.py"\ndescription: "Python style"\n---\n');
   assert.match(read(d, '.agents/rules/perf.md'), /^---\ntrigger: model_decision\ndescription: "Performance work"\n---/);
   assert.match(read(d, 'AGENTS.md'), /## Performance work\n\n_Apply when relevant to the task._/);
 
-  const solo = tmp('baton-ag2-');
+  const solo = tmp('headagent-ag2-');
   saveBundle(solo, { manifest: newManifest(['antigravity']), context: '# Solo', rules: [] });
   syncBundle(solo);
-  assert.match(read(solo, '.agents/rules/baton.md'), /^---\ntrigger: always_on\n---\n<!-- baton:generated[^\n]*\n# Solo/);
+  assert.match(read(solo, '.agents/rules/headagent.md'), /^---\ntrigger: always_on\n---\n<!-- headagent:generated[^\n]*\n# Solo/);
 });
 
 test('antigravity rules are imported by init (.agents/rules and legacy .agent/rules)', () => {
-  const d = tmp('baton-ag3-');
+  const d = tmp('headagent-ag3-');
   put(d, {
     'AGENTS.md': '# App\n',
     '.agents/rules/api.md': '---\ntrigger: glob\nglobs: "src/api/**"\ndescription: API rules\n---\nValidate input.\n',
@@ -60,14 +60,14 @@ test('antigravity rules are imported by init (.agents/rules and legacy .agent/ru
 });
 
 test('antigravity brain artifacts become a handoff', () => {
-  const brain = tmp('baton-brain-');
+  const brain = tmp('headagent-brain-');
   const repo = '/work/shop';
   put(brain, {
     'c0ffee00-1111-2222-3333-444444444444/task.md': '# Add checkout page\n\n- [x] Create route\n- [/] Build form\n  - [ ] Validate card\n- [ ] Write e2e test\n',
     'c0ffee00-1111-2222-3333-444444444444/implementation_plan.md': `# Checkout\n\nAdd a checkout page with Stripe Elements and server-side validation.\n\n## Proposed Changes\n\n#### [NEW] [checkout.tsx](file://${repo}/src/pages/checkout.tsx)\n#### [MODIFY] [api.ts](file://${repo}/src/api.ts)\n`,
     'deadbeef-0000-0000-0000-000000000000/task.md': '# Other project\n\n- [ ] something in file:///elsewhere/x.ts\n',
   });
-  process.env.BATON_ANTIGRAVITY_BRAIN = brain;
+  process.env.HEADAGENT_ANTIGRAVITY_BRAIN = brain;
   try {
     const found = findSessions(repo);
     assert.deepEqual(found.map((f) => f.id), ['c0ffee00-1111-2222-3333-444444444444'], 'matched by file:// links into the repo');
@@ -83,19 +83,19 @@ test('antigravity brain artifacts become a handoff', () => {
     const md = renderHandoff(h);
     assert.match(md, /Work started in \*\*Antigravity\*\*/);
     assert.match(md, /implementation_plan\.md/);
-  } finally { delete process.env.BATON_ANTIGRAVITY_BRAIN; }
+  } finally { delete process.env.HEADAGENT_ANTIGRAVITY_BRAIN; }
   assert.deepEqual(parseChecklist('- [X] a\n* [ ] b\n- [~] c'), [
     { text: 'a', status: 'completed' }, { text: 'b', status: 'pending' }, { text: 'c', status: 'in_progress' }]);
   assert.equal(parseSession(join(brain, 'deadbeef-0000-0000-0000-000000000000')).title, 'Other project');
 });
 
 test('default relay chain: cross-vendor review when several CLIs are installed', { skip: process.platform === 'win32' }, () => {
-  const bin = tmp('baton-bin-');
+  const bin = tmp('headagent-bin-');
   for (const b of ['claude', 'codex', 'agy']) { writeFileSync(join(bin, b), '#!/bin/sh\n'); chmodSync(join(bin, b), 0o755); }
   const saved = process.env.PATH;
   process.env.PATH = bin;
   try {
-    const chain = defaultChain(tmp('baton-x-'));
+    const chain = defaultChain(tmp('headagent-x-'));
     assert.deepEqual(chain.map((s) => `${s.agent}:${s.role}`), ['claude:plan', 'codex:implement', 'antigravity:review']);
   } finally { process.env.PATH = saved; }
 });

@@ -3,13 +3,13 @@
 
 import { execFileSync } from 'node:child_process';
 import { isAbsolute, join } from 'node:path';
-import { BATON_DIR, SPEC_VERSION, ensureIgnored } from './bundle.js';
+import { HEADAGENT_DIR, SPEC_VERSION, ensureIgnored } from './bundle.js';
 import { redact } from './redact.js';
 import { agentLabel } from './sessions/index.js';
 import { parseFrontmatter, withFrontmatter } from './util/frontmatter.js';
 import { exists, listDir, readText, slugify, truncate, writeText } from './util/fs.js';
 
-const handoffDir = (root) => join(root, BATON_DIR, 'handoffs');
+const handoffDir = (root) => join(root, HEADAGENT_DIR, 'handoffs');
 
 // ------------------------------------------------------------------ git snapshot
 
@@ -119,7 +119,7 @@ const STATUS_BOX = { completed: '[x]', in_progress: '[ ] **(in progress)**', pen
 export function renderHandoff(h, { budget = 'normal' } = {}) {
   const tight = budget === 'short';
   const fm = {
-    baton: SPEC_VERSION,
+    headagent: SPEC_VERSION,
     from: h.from,
     session: h.session || undefined,
     created: h.created,
@@ -207,4 +207,4 @@ export function readHandoff(root, ref) {
   return h ? { ...h, markdown: readText(h.path) } : null;
 }
 
-export { ensureIgnored as ensureBatonIgnore } from './bundle.js';
+export { ensureIgnored as ensureHeadagentIgnore } from './bundle.js';

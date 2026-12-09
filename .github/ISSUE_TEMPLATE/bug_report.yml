@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in baton doesn't work as documented
+description: Something in headagent doesn't work as documented
 labels: [bug]
 body:
   - type: textarea
@@ -11,10 +11,10 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: Output of `baton doctor`
+      label: Output of `headagent doctor`
       render: text
   - type: input
     id: version
     attributes:
-      label: baton version (`baton --version`) and OS
+      label: headagent version (`headagent --version`) and OS
     validations: { required: true }

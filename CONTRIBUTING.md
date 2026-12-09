@@ -2,9 +2,9 @@
 
 Thanks for helping agents get along!
 
-- **No dependencies.** baton runs on plain Node ≥ 18. Please keep it that way.
+- **No dependencies.** headagent runs on plain Node ≥ 18. Please keep it that way.
 - **Tests:** `npm test`. Add a fixture under `test/fixtures/` for any new transcript format.
-- **Agent instructions for this repo** live in `.baton/` — edit there and run `node bin/baton.js sync` (CI checks for drift).
+- **Agent instructions for this repo** live in `.headagent/` — edit there and run `node bin/headagent.js sync` (CI checks for drift).
 
 ## Adding a target
 

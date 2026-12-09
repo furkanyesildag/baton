@@ -10,4 +10,4 @@ body:
   - type: textarea
     id: idea
     attributes:
-      label: How could baton help?
+      label: How could headagent help?
