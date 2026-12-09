@@ -66,7 +66,9 @@ export function worktreePatch(wt) {
   const env = { GIT_INDEX_FILE: join(tmp, 'index') };
   try {
     git(wt.path, ['read-tree', wt.base], { env });
-    git(wt.path, ['add', '-A', '--', '.', ...SHARED_DIRS.map((d) => `:(exclude)${d}`)], { env });
+    git(wt.path, ['add', '-A', '--', '.'], { env });
+    // The linked dependency folders are ours, not the agent's work (on Linux a symlink escapes `node_modules/` in .gitignore).
+    git(wt.path, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...SHARED_DIRS], { env });
     const patch = git(wt.path, ['diff', '--cached', '--binary', '--no-color', '--no-ext-diff', wt.base], { env });
     const files = git(wt.path, ['diff', '--cached', '--name-only', wt.base], { env }).split('\n').filter(Boolean);
     return { patch, files };

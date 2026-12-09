@@ -62,7 +62,7 @@ test('worktree helpers: snapshot keeps uncommitted work, patch comes back, user 
 
 test('team with worktrees: writers run in parallel, each in its own checkout, and all changes merge', async () => {
   const { root, put, spans, cwds } = gitRepo();
-  process.env.FAKE_SLEEP = '400';
+  process.env.FAKE_SLEEP = '2500'; // generous: process start-up is slow on Windows runners
   try {
     put('plan.json', { tasks: [
       { id: 'a', title: 'Write a', assignee: 'w1', mode: 'write', prompt: 'FAKE_WRITE a.txt from-w1' },
