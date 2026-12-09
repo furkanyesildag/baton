@@ -1,0 +1,11 @@
+{
+  "$schema": "https://raw.githubusercontent.com/furkanyesildag/baton/main/spec/baton.schema.json",
+  "version": "0.1",
+  "targets": [
+    "claude",
+    "agents",
+    "cursor",
+    "gemini",
+    "copilot"
+  ]
+}

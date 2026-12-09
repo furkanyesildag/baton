@@ -1,0 +1,42 @@
+{
+  "name": "baton-ctx",
+  "version": "0.1.0",
+  "description": "Pass the baton between coding agents: one portable context for Claude Code, Codex, Cursor, Gemini CLI & Copilot, plus session handoffs when you switch tools.",
+  "type": "module",
+  "bin": {
+    "baton": "bin/baton.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "spec",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "check": "node bin/baton.js --version"
+  },
+  "keywords": [
+    "ai",
+    "agents",
+    "claude-code",
+    "codex",
+    "cursor",
+    "gemini-cli",
+    "copilot",
+    "agents-md",
+    "claude-md",
+    "mcp",
+    "context",
+    "handoff"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/furkanyesildag/baton.git"
+  },
+  "license": "MIT"
+}

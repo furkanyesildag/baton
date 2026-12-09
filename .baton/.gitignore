@@ -1,0 +1,3 @@
+# Session handoffs may contain prompts and paths. Remove "handoffs/" to commit them.
+handoffs/
+backup/

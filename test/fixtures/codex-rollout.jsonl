@@ -1,0 +1,10 @@
+{"timestamp": "2026-02-01T09:00:00Z", "type": "session_meta", "payload": {"id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "cwd": "/work/app", "git": {"branch": "main"}}}
+{"timestamp": "2026-02-01T09:00:01Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>\n  <cwd>/work/app</cwd>\n</environment_context>"}]}}
+{"timestamp": "2026-02-01T09:00:02Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Fix the flaky date test"}]}}
+{"timestamp": "2026-02-01T09:00:02Z", "type": "event_msg", "payload": {"type": "user_message", "message": "Fix the flaky date test"}}
+{"timestamp": "2026-02-01T09:00:03Z", "type": "response_item", "payload": {"type": "function_call", "name": "update_plan", "arguments": "{\"plan\": [{\"step\": \"Reproduce\", \"status\": \"completed\"}, {\"step\": \"Freeze clock in test\", \"status\": \"in_progress\"}]}", "call_id": "c0"}}
+{"timestamp": "2026-02-01T09:00:04Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": "{\"command\": [\"bash\", \"-lc\", \"npm test -- date\"]}", "call_id": "c1"}}
+{"timestamp": "2026-02-01T09:00:05Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": "{\"output\": \"FAIL\", \"metadata\": {\"exit_code\": 1}}"}}
+{"timestamp": "2026-02-01T09:00:06Z", "type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "call_id": "c2", "input": "*** Begin Patch\n*** Update File: test/date.test.js\n@@\n-a\n+b\n*** Add File: test/helpers/clock.js\n+x\n*** End Patch"}}
+{"timestamp": "2026-02-01T09:00:07Z", "type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": "{\"command\": [\"apply_patch\", \"*** Begin Patch\\n*** Update File: /work/app/src/date.js\\n@@\\n*** End Patch\"]}", "call_id": "c3"}}
+{"timestamp": "2026-02-01T09:00:08Z", "type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Clock is frozen; one assertion left to update."}]}}
