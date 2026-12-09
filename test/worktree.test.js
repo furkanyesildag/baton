@@ -22,6 +22,7 @@ function gitRepo(names = ['alpha', 'beta', 'gamma', 'delta']) {
   writeFileSync(join(root, '.gitignore'), '.state/\nnode_modules/\n');
   writeFileSync(join(root, 'shared.txt'), 'line one\n');
   git(root, 'init', '-q');
+  git(root, 'config', 'core.autocrlf', 'false'); // Windows runners default to CRLF checkouts
   git(root, 'add', '-A');
   git(root, 'commit', '-qm', 'init');
   const lines = (f) => (existsSync(join(state, f)) ? readFileSync(join(state, f), 'utf8').trim().split('\n').filter(Boolean).map((l) => l.split('|')) : []);
