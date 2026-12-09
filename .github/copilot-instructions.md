@@ -1,4 +1,4 @@
-<!-- headagent:generated hash:68bfafeee51e · source of truth is .headagent/ — edit there, then run `headagent sync` -->
+<!-- headagent:generated hash:d6cc3dda36ec · source of truth is .headagent/ — edit there, then run `headagent sync` -->
 # headagent
 
 The team layer for AI coding agents: one portable context (`.headagent/`) rendered into every agent's native instruction files, session handoffs (Claude Code / Codex transcripts, Antigravity brain artifacts), a file-based agent bus (messages + task board), headless orchestration across vendors (delegate / fanout / relay / work), and an MCP server exposing all of it.

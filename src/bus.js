@@ -29,7 +29,10 @@ export function withLock(root, fn) {
   const deadline = Date.now() + 10_000;
   for (;;) {
     try { mkdirSync(lock); break; } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
+      // On Windows, mkdir on a lock directory that another process is removing fails with
+      // EPERM/EACCES instead of EEXIST: treat it as "still held" and retry.
+      const busy = e.code === 'EEXIST' || (process.platform === 'win32' && (e.code === 'EPERM' || e.code === 'EACCES'));
+      if (!busy) throw e;
       try { if (Date.now() - statSync(lock).mtimeMs > 10_000) { rmSync(lock, { recursive: true, force: true }); continue; } } catch { continue; }
       if (Date.now() > deadline) throw new Error('Timed out waiting for the headagent bus lock.');
       sleepSync(15);
