@@ -161,7 +161,7 @@ All state changes MUST happen while holding the lock, and readers MUST tolerate 
 
 A tool that runs another agent on behalf of an agent ("delegation") SHOULD:
 
-- pass the run's permission level as one of `read`, `write` or `yolo`, and never escalate past what the requesting user allowed;
+- pass the run's permission level as one of `read`, `check` (read-only, but may run tests, linters and builds), `write` or `yolo`, and never escalate past what the requesting user allowed;
 - set `BATON_DEPTH` in the child's environment to the parent's depth plus one, and refuse to run once a maximum depth is reached (default 2);
 - set `BATON_AGENT` to the child's name on the bus (its agent id, or its team member name), so the child's own baton server identifies it correctly;
 - pass a requested model to the agent's CLI unchanged (`claude --model`, `codex exec --model`, `gemini --model`, `agy --model`, or `{model}` in a custom runner template);
@@ -184,4 +184,5 @@ An **agent spec** is `[name=]agent[@model][:role]`, e.g. `backend=codex@gpt-5.5:
 - Member names are unique across the whole tree. A member's `mode` (`read` or `write`) caps the tasks it can get. Roles such as review, audit, research or plan default to `read`.
 - A member with `members` is a sub-team: it plans and reviews its own part like the top lead.
 - A run is: the lead plans (read-only) and returns `{"tasks":[{"id","title","assignee","mode","dependsOn","prompt"}]}` in a fenced JSON block. Each task becomes a bus task created by the lead and assigned to the member. Tasks run when their dependencies are done; independent tasks MAY run in parallel, but at most one `write` task runs at a time. A task whose dependency failed is skipped. The lead then reviews and answers `VERDICT: APPROVE` or `VERDICT: CHANGES`, optionally with follow-up tasks in the same format.
+- A team MAY name an `auditor` (an agent spec). After the lead's final review, the auditor reviews the goal, the task results, the repository and the lead's review, read-only, and answers with a `VERDICT`. On `CHANGES`, the findings go back to the lead for follow-up tasks, and then the auditor reviews again, a bounded number of times. Audit results are bus messages of kind `audit`.
 - The live state of a run is kept in `state.json` under `runs[<id>]` (`goal`, `status`, `round`, `nodes` with each member's status, current task and cost, `order`, `tasks`) so any tool can draw it. Each change is also appended to `runs/<id>.timeline.jsonl` for replay.

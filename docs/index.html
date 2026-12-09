@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>baton — the team layer for AI coding agents (Claude Code, Codex, Antigravity, Gemini CLI)</title>
-<meta name="description" content="Make Claude Code, Codex, Google Antigravity and Gemini CLI work as one team: a lead agent on any model plans and assigns work to the others, with a live terminal org chart, shared context, agent-to-agent messaging, a shared task board, cross-vendor delegation and code review, and session handoffs. Local-first, zero dependencies, MCP server included.">
+<title>baton: put one coding agent in charge of the others</title>
+<meta name="description" content="baton is a small command-line tool that lets one coding agent lead others: a Claude, GPT or Gemini model plans the work, Claude Code, Codex, Antigravity and Gemini CLI do the tasks, an optional second model audits the lead, and you watch the org chart live in your terminal. Local, zero dependencies, MCP server included.">
 <meta name="keywords" content="multi-agent orchestration, AI agent team, lead agent, terminal dashboard, Claude Code, Codex CLI, Google Antigravity, agy, Gemini CLI, MCP server, AGENTS.md, CLAUDE.md, coding agents, agent handoff, AI code review">
 <link rel="canonical" href="https://furkanyesildag.github.io/baton/">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
-<meta property="og:title" content="baton — the team layer for AI coding agents">
-<meta property="og:description" content="Claude Code, Codex, Antigravity and Gemini CLI share context, message each other, delegate, cross-review and hand off sessions.">
+<meta property="og:title" content="baton: put one coding agent in charge of the others">
+<meta property="og:description" content="A lead agent on any model plans the work; Claude Code, Codex, Antigravity and Gemini CLI do it; an optional auditor checks the lead. Watch it live in your terminal.">
 <meta property="og:url" content="https://furkanyesildag.github.io/baton/">
 <meta property="og:image" content="https://furkanyesildag.github.io/baton/assets/social-preview.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -22,168 +22,222 @@
   "name": "baton",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS, Linux, Windows",
-  "description": "The team layer for AI coding agents: shared context, agent-to-agent messaging, task board, cross-vendor delegation, review loops and session handoffs for Claude Code, Codex, Google Antigravity and Gemini CLI.",
+  "description": "A command-line tool that lets one coding agent lead a team of others across vendors and models (Claude Code, Codex, Google Antigravity, Gemini CLI), with an optional independent auditor, a live terminal dashboard, an agent message bus, session handoffs and shared rules.",
   "license": "https://opensource.org/licenses/MIT",
   "codeRepository": "https://github.com/furkanyesildag/baton",
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
 }
 </script>
 <style>
-  :root { --bg:#0B0F17; --panel:#111827; --line:#1F2937; --text:#E5E7EB; --muted:#94A3B8; --dim:#64748B;
-          --orange:#F97316; --rose:#E11D48; --indigo:#6366F1; --green:#4ADE80; }
-  * { box-sizing:border-box; }
-  html { scroll-behavior:smooth; }
-  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.6 ui-sans-serif,-apple-system,"Segoe UI",Inter,Helvetica,Arial,sans-serif; }
-  a { color:#A5B4FC; text-decoration:none; } a:hover { text-decoration:underline; }
-  code, pre, .mono { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
-  .wrap { max-width:1080px; margin:0 auto; padding:0 24px; }
-  nav { display:flex; align-items:center; justify-content:space-between; padding:20px 0; }
-  nav .brand { display:flex; gap:10px; align-items:center; font-weight:800; font-size:20px; color:var(--text); }
-  nav .links a { color:var(--muted); margin-left:22px; font-size:15px; }
-  .hero { padding:56px 0 32px; text-align:center;
-          background:radial-gradient(60% 50% at 50% 0%, rgba(225,29,72,.16), transparent 70%); }
-  .hero h1 { font-size:clamp(36px,6vw,64px); line-height:1.05; letter-spacing:-.03em; margin:0 0 18px; }
-  .grad { background:linear-gradient(90deg,var(--orange),var(--rose),var(--indigo)); -webkit-background-clip:text; background-clip:text; color:transparent; }
-  .hero p.lead { font-size:clamp(17px,2.2vw,21px); color:var(--muted); max-width:760px; margin:0 auto 28px; }
-  .chips { display:flex; flex-wrap:wrap; gap:8px; justify-content:center; margin-bottom:30px; }
-  .chip { border:1px solid var(--line); border-radius:999px; padding:4px 14px; font-size:14px; color:var(--text); background:#0f1522; }
-  .install { display:inline-flex; align-items:center; gap:12px; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:12px 14px 12px 18px; }
-  .install code { font-size:15px; color:#F9FAFB; } .install code::before { content:"$ "; color:var(--green); }
-  button.copy { background:#1F2937; color:var(--text); border:1px solid #374151; border-radius:8px; padding:6px 12px; cursor:pointer; font:inherit; font-size:13px; }
-  button.copy:hover { background:#273244; }
-  .cta { margin-top:18px; display:flex; gap:12px; justify-content:center; flex-wrap:wrap; }
-  .btn { display:inline-block; padding:11px 20px; border-radius:10px; font-weight:600; }
-  .btn.primary { background:linear-gradient(90deg,var(--rose),var(--indigo)); color:#fff; }
-  .btn.ghost { border:1px solid var(--line); color:var(--text); }
-  .demo { margin:44px auto 0; max-width:960px; border-radius:12px; box-shadow:0 30px 80px rgba(0,0,0,.5), 0 0 0 1px var(--line); }
-  .demo img { display:block; width:100%; border-radius:12px; }
-  .caption { color:var(--dim); font-size:13px; margin-top:10px; text-align:center; }
-  section { padding:64px 0; border-top:1px solid #121826; }
-  h2 { font-size:clamp(26px,3.4vw,36px); letter-spacing:-.02em; margin:0 0 10px; }
-  .sub { color:var(--muted); margin:0 0 32px; max-width:720px; }
-  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:16px; }
-  .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:22px; }
-  .card h3 { margin:6px 0 8px; font-size:18px; } .card p { margin:0; color:var(--muted); font-size:15px; }
-  .card .k { font-size:13px; color:var(--dim); } .card .icon { font-size:22px; }
-  pre { background:#0d1320; border:1px solid var(--line); border-radius:12px; padding:18px 20px; overflow:auto; font-size:14px; line-height:1.55; color:#D1D5DB; }
-  pre .c { color:var(--dim); } pre .p { color:var(--green); }
-  table { width:100%; border-collapse:collapse; font-size:15px; }
-  th, td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--line); vertical-align:top; }
-  th { color:var(--muted); font-weight:600; font-size:13px; text-transform:uppercase; letter-spacing:.04em; }
-  td.y { color:var(--green); } td.n { color:var(--dim); }
-  .steps { counter-reset:s; display:grid; grid-template-columns:repeat(auto-fit,minmax(280px,1fr)); gap:16px; }
-  .steps .card { position:relative; padding-top:48px; }
-  .steps .card::before { counter-increment:s; content:counter(s); position:absolute; top:16px; left:22px; width:26px; height:26px; border-radius:50%;
-                         background:linear-gradient(135deg,var(--orange),var(--indigo)); color:#fff; font-weight:700; font-size:14px; display:grid; place-items:center; }
-  details { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 18px; margin-bottom:10px; }
-  summary { cursor:pointer; font-weight:600; } details p { color:var(--muted); margin:10px 0 2px; }
-  footer { padding:40px 0 60px; color:var(--dim); font-size:14px; text-align:center; border-top:1px solid #121826; }
-  .steps pre { white-space:pre-wrap; word-break:break-all; font-size:13px; }
-  .tablewrap { overflow-x:auto; }
-  body { overflow-x:hidden; }
-  @media (max-width:640px) { .install { flex-wrap:wrap; justify-content:center; max-width:100%; } .install code { white-space:normal; word-break:break-all; } pre { font-size:12px; } th, td { padding:8px 6px; font-size:13px; } nav .links a:not(.gh) { display:none; } .install code { font-size:12px; } th:nth-child(3), td:nth-child(3) { display:none; } }
+  :root {
+    --paper: #f5f2ea; --ink: #1d1b17; --soft: #57524a; --faint: #8a8377; --rule: #d9d3c5;
+    --mark: #b23a1e; --term: #10141c; --term-ink: #d6d3cb; --code-bg: #ebe6da;
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Charter, "Bitstream Charter", Georgia, serif;
+    --sans: -apple-system, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --paper: #15130f; --ink: #e8e3d8; --soft: #b0a99c; --faint: #7d776c; --rule: #2e2a23; --mark: #e0714f; --code-bg: #1f1c17; }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.62 var(--sans); }
+  a { color: var(--ink); text-decoration-color: var(--mark); text-underline-offset: 3px; text-decoration-thickness: 1.5px; }
+  a:hover { color: var(--mark); }
+  .col { max-width: 700px; margin: 0 auto; padding: 0 22px; }
+  .wide { max-width: 1000px; margin: 0 auto; padding: 0 22px; }
+
+  header.top { display: flex; justify-content: space-between; align-items: baseline; padding: 26px 0 0; font-size: 15px; }
+  header.top .name { font-family: var(--mono); font-weight: 700; text-decoration: none; letter-spacing: -.01em; }
+  header.top .name small { font-weight: 400; color: var(--faint); margin-left: 6px; }
+  header.top nav a { color: var(--soft); margin-left: 18px; text-decoration: none; }
+  header.top nav a:hover { color: var(--mark); }
+
+  h1, h2, h3 { font-family: var(--serif); font-weight: 600; letter-spacing: -.01em; }
+  h1 { font-size: clamp(34px, 5.2vw, 50px); line-height: 1.08; margin: 64px 0 20px; }
+  h2 { font-size: 27px; line-height: 1.2; margin: 64px 0 14px; padding-top: 20px; border-top: 1px solid var(--rule); }
+  h3 { font-size: 19px; margin: 28px 0 6px; }
+  p { margin: 0 0 16px; }
+  .lede { font-size: 19.5px; color: var(--soft); }
+  .lede b { color: var(--ink); font-weight: 600; }
+
+  code { font-family: var(--mono); font-size: .88em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+  pre { font-family: var(--mono); font-size: 13.5px; line-height: 1.55; margin: 0; overflow-x: auto; }
+  .install { display: flex; align-items: center; gap: 10px; margin: 26px 0 8px; padding: 12px 14px; background: var(--term); color: var(--term-ink); border-radius: 6px; }
+  .install pre { flex: 1; white-space: pre-wrap; word-break: break-word; }
+  .install pre::before { content: "$ "; color: #7f9f6a; }
+  .install button { font: 13px var(--sans); background: transparent; color: #a8a398; border: 1px solid #3a3f4a; border-radius: 4px; padding: 4px 10px; cursor: pointer; }
+  .install button:hover { color: #fff; border-color: #6b7180; }
+  .note { font-size: 14px; color: var(--faint); }
+
+  figure { margin: 34px 0 6px; }
+  figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
+  figcaption { font-size: 14px; color: var(--faint); margin-top: 10px; max-width: 700px; }
+
+  .term { background: var(--term); color: var(--term-ink); border-radius: 6px; padding: 16px 18px; margin: 18px 0 22px; }
+  .term .dim { color: #7c818c; } .term .ok { color: #8fbf6f; } .term .run { color: #d9b45a; } .term .lead { color: #c99bd8; } .term .hl { color: #fff; }
+
+  ol.steps { padding-left: 22px; } ol.steps li { margin-bottom: 10px; } ol.steps li::marker { font-family: var(--serif); color: var(--mark); font-weight: 600; }
+
+  dl.cmds { margin: 10px 0 0; }
+  dl.cmds dt { font-family: var(--mono); font-size: 15px; margin-top: 18px; }
+  dl.cmds dd { margin: 4px 0 0; color: var(--soft); }
+
+  table { border-collapse: collapse; width: 100%; font-size: 15px; margin: 14px 0 6px; }
+  th, td { text-align: left; padding: 7px 10px 7px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th { font-weight: 600; font-size: 13px; color: var(--faint); text-transform: uppercase; letter-spacing: .05em; }
+  td:first-child { white-space: nowrap; font-weight: 600; }
+  .scroll { overflow-x: auto; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  ul.plain { padding-left: 20px; } ul.plain li { margin-bottom: 8px; }
+  .qa h3 { font-family: var(--sans); font-size: 17px; font-weight: 600; margin: 22px 0 4px; letter-spacing: 0; }
+  .qa p { color: var(--soft); }
+
+  footer { margin: 80px 0 50px; padding-top: 18px; border-top: 1px solid var(--rule); font-size: 14px; color: var(--faint); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+  footer a { color: var(--faint); }
+
+  @media (max-width: 640px) {
+    body { font-size: 16px; }
+    header.top nav a.opt { display: none; }
+    h1 { margin-top: 40px; }
+    pre { font-size: 12px; }
+    td:first-child { white-space: normal; }
+  }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <nav>
-    <a class="brand" href="#"><img src="assets/logo.svg" width="30" height="30" alt=""> baton</a>
-    <div class="links"><a href="#how">How it works</a><a href="#agents">Agents</a><a href="#safety">Safety</a><a href="#faq">FAQ</a><a class="gh" href="https://github.com/furkanyesildag/baton">GitHub →</a></div>
-  </nav>
+
+<div class="col">
+  <header class="top">
+    <a class="name" href="./">baton<small>v0.5</small></a>
+    <nav>
+      <a class="opt" href="#run">A real run</a>
+      <a class="opt" href="#tested">What's tested</a>
+      <a href="https://github.com/furkanyesildag/baton#readme">Docs</a>
+      <a href="https://github.com/furkanyesildag/baton">GitHub</a>
+    </nav>
+  </header>
+
+  <h1>Put one coding agent in charge of the others.</h1>
+
+  <p class="lede">baton is a small command-line tool. You pick a lead, say <b>Claude Fable 5.2</b>, and give it a team: <b>Codex on GPT-5.5</b>, <b>Gemini CLI</b>, a cheaper Claude for tests. The lead splits the goal into tasks, the members do them, and the lead checks the actual diff before it signs off. If you want, a second model audits the lead.</p>
+
+  <p>It runs on your machine and drives the agent CLIs you already have, with your own logins. There are no API keys, no server, and no dependencies.</p>
+
+  <div class="install"><pre id="cmd">npm install -g github:furkanyesildag/baton</pre><button data-copy="cmd">copy</button></div>
+  <p class="note">Node 18 or newer, on macOS, Linux or Windows. Then run <code>baton setup</code> to connect your agents over MCP, and <code>baton team --demo</code> to see the dashboard without calling any model.</p>
 </div>
 
-<header class="hero">
-  <div class="wrap">
-    <h1>Your coding agents,<br><span class="grad">working as one team.</span></h1>
-    <p class="lead">Put any model in charge. A lead such as Claude Fable 5.2 plans the work and hands tasks to GPT, Gemini and other Claude models. You watch the whole org work live in your terminal. Your agents share one context, message each other, review each other's code and hand off unfinished sessions. Everything runs locally, has zero dependencies and is MIT licensed.</p>
-    <div class="chips"><span class="chip">Claude Code</span><span class="chip">Codex CLI</span><span class="chip">Google Antigravity</span><span class="chip">Gemini CLI</span><span class="chip">Cursor</span><span class="chip">Copilot</span><span class="chip">Windsurf</span></div>
-    <div class="install"><code id="cmd">npx -y github:furkanyesildag/baton setup</code><button class="copy" data-copy="cmd">Copy</button></div>
-    <div class="cta"><a class="btn primary" href="https://github.com/furkanyesildag/baton">★ Star on GitHub</a><a class="btn ghost" href="#how">See how it works</a></div>
-    <div class="demo"><img src="assets/team-demo.svg" alt="baton top: a live org chart. Lead Claude Fable 5.2 assigns tasks to Codex gpt-5.5, a Gemini sub-team and a Claude Sonnet reviewer"></div>
-    <p class="caption"><code>baton team --demo</code>: the live dashboard with a mixed-vendor team. This run is simulated; try it with no agents installed.</p>
-  </div>
-</header>
+<div class="wide">
+  <figure>
+    <img src="assets/team-demo.svg" width="977" height="706" alt="baton top showing a team: an auditor on Codex gpt-5.5, a lead on Claude Fable 5.2, members on Codex, Gemini, Antigravity and Claude Haiku and Sonnet, with tasks, file leases and messages">
+    <figcaption>The <code>baton top</code> dashboard during a team run. This one is simulated (<code>baton team --demo</code>) so it can show four vendors at once; the <a href="#run">real run</a> below used Claude models only.</figcaption>
+  </figure>
+</div>
 
-<main class="wrap">
-  <section>
-    <h2>Every agent lives on its own island. baton connects them.</h2>
-    <p class="sub">The same rules copy-pasted into five files. No way for one agent to ask another for help. Work that disappears when a session hits a rate limit. baton fixes all three in one small tool.</p>
-    <div class="grid">
-      <div class="card"><div class="icon">👥</div><h3>Teams</h3><p>One lead on any model plans the goal and assigns tasks to members on other vendors and models, including sub-teams. It reviews the diff, orders follow-ups, and you watch it all live.</p><div class="k mono">team · top</div></div>
-      <div class="card"><div class="icon">🎼</div><h3>Orchestrate</h3><p>Plan with one agent, build with another and have a third review, with automatic fix rounds. Ask several agents the same question at once.</p><div class="k mono">relay · delegate · fanout · work</div></div>
-      <div class="card"><div class="icon">📨</div><h3>Talk</h3><p>Agents message each other and share a task board with assignees and dependencies, all from inside their normal sessions over MCP.</p><div class="k mono">send · inbox · tasks</div></div>
-      <div class="card"><div class="icon">🔁</div><h3>Hand off</h3><p>Hit a limit? Continue the same task in another agent, carrying the goal, plan, files touched, failing commands and git state.</p><div class="k mono">switch · handoff · resume</div></div>
-      <div class="card"><div class="icon">🗂</div><h3>Share context</h3><p>One <code>.baton/</code> folder is written into every agent's native rules format (globs, applyTo, triggers), plus memory every agent can read.</p><div class="k mono">init · sync · remember</div></div>
-    </div>
+<div class="col">
+  <h2>How a team run goes</h2>
+
+<div class="term"><pre><span class="dim">$</span> <span class="hl">baton team "Add rate limiting to the public API" \
+    --lead claude@claude-fable-5-2 \
+    --members backend=codex@gpt-5.5,tests=gemini@gemini-3-pro \
+    --audit codex@gpt-5.5</span></pre></div>
+
+  <ol class="steps">
+    <li><b>The lead plans.</b> It reads the repository (it can't edit anything) and returns a plan: which member does what, in which order, and whether the task may edit files.</li>
+    <li><b>The members work.</b> Tasks with no dependency between them run in parallel, but only one task edits files at a time. Each member gets the results of the tasks it waits on. Members can message each other and lease files on a shared bus while they work.</li>
+    <li><b>The lead reviews.</b> It reads the members' reports and the real <code>git diff</code>, then approves or sends follow-up tasks for another round.</li>
+    <li><b>The auditor checks the lead</b> (optional). A different model, ideally from a different vendor, looks at the goal, the reports, the diff and the lead's sign-off. If it finds problems, they go back to the lead for another round.</li>
+  </ol>
+
+  <p>Members are written as <code>name=agent@model:role</code>, and the model goes straight to that CLI's own <code>--model</code> flag. A member can lead a sub-team of its own. You can keep the whole org in <code>.baton/baton.json</code> and just run <code>baton team "&lt;goal&gt;"</code>.</p>
+
+  <h2 id="run">A real run</h2>
+
+  <p>Here is a run in a small JavaScript repo, with the lead on <code>claude-fable-5-2</code>, a builder on <code>claude-sonnet-5-5</code> and a tester on <code>claude-haiku-5-5</code>. The goal was a <code>truncate(text, max)</code> helper, with tests and documentation. This is the plain output, as it appears when the dashboard is turned off (shortened).</p>
+
+<div class="term"><pre><span class="lead">◆ lead planning</span>
+<span class="run">▶</span> T1 builder <span class="dim">(write)</span> Implement truncate(text, max) in src/index.js
+<span class="ok">✓</span> T1 builder <span class="dim">32s</span>
+<span class="run">▶</span> T2 tester <span class="dim">(write)</span> Add edge-case tests for truncate
+<span class="ok">✓</span> T2 tester <span class="dim">26s</span>
+<span class="dim">     Added 16 truncate tests, and all 16 pass. npm test itself still fails…</span>
+<span class="run">▶</span> T3 builder <span class="dim">(write)</span> Document truncate in README
+<span class="ok">✓</span> T3 builder <span class="dim">12s</span>
+<span class="lead">◆ lead reviewing</span>
+<span class="dim">     asked for one fix: the npm test script</span>
+<span class="run">▶</span> T4 tester <span class="dim">(write)</span> Fix npm test script and remove stray chk.mjs
+<span class="ok">✓</span> T4 tester <span class="dim">12s</span>
+<span class="lead">◆ lead reviewing</span>
+
+Result: <span class="ok">approved</span> <span class="dim">· $1.50 · report: .baton/runs/…-team.md</span></pre></div>
+
+  <div class="scroll"><table class="num">
+    <tr><th>Rounds</th><th>Tasks</th><th>Wall time</th><th>Cost</th><th>Tests after</th></tr>
+    <tr><td>2</td><td>4</td><td>2 min 37 s</td><td>$1.50 <span class="note">($1.27 of it the lead)</span></td><td>16 / 16 passing</td></tr>
+  </table></div>
+  <p class="note">The planned reviewer got no task: the lead did the review itself. The lead couldn't run the tests during its review, because it runs read-only; it went by the diff and the tester's report. That run predates the auditor, which is the part meant to catch that kind of gap.</p>
+  <p>In a later run, the auditor (<code>claude-fable-5-2</code>, checking a <code>claude-sonnet-5-5</code> lead) caught exactly that: nobody except the builder had run the tests. It also spotted that <code>wordCount(null)</code> returned 1. Since then, reviewers may run the test suite but still can't edit files. On the next run, the auditor ran <code>npm test</code> itself (28 of 28 passing), confirmed the new tests would have failed before the fix, and approved, for $0.34.</p>
+
+  <h2>The rest of the toolbox</h2>
+  <p>A team run is built from smaller pieces, and each piece works on its own.</p>
+  <dl class="cmds">
+    <dt>baton top</dt><dd>The live dashboard, in any terminal. It shows the org chart with each agent's vendor, model, status, current task and cost, plus task progress, file leases and the message stream. <code>--replay</code> plays back a finished run.</dd>
+    <dt>baton relay "&lt;goal&gt;"</dt><dd>A fixed pipeline: plan, implement, review, with fix rounds until the reviewer approves. By default the reviewer is from a different vendor than the implementer.</dd>
+    <dt>baton delegate / fanout</dt><dd>Hand one task to one agent and get its answer, or ask several agents the same question at once.</dd>
+    <dt>the bus</dt><dd>A message board, task board and file-lease table in <code>.baton/bus/</code>. Every agent reaches it over MCP from inside its normal session, so Claude can post a task for Codex and wait for the result.</dd>
+    <dt>baton switch codex</dt><dd>Hit a rate limit? It reads your Claude Code, Codex or Antigravity session and starts the next agent with the goal, the plan, the files touched, the failing commands and the git state.</dd>
+    <dt>baton sync</dt><dd>One <code>.baton/</code> folder, written out as <code>CLAUDE.md</code>, <code>AGENTS.md</code>, <code>GEMINI.md</code>, Cursor, Copilot, Windsurf and Antigravity rules, each in its native format. It won't overwrite a file you edited by hand.</dd>
+  </dl>
+
+  <h2>Agents</h2>
+  <div class="scroll"><table>
+    <tr><th>Agent</th><th>Can lead or work</th><th>Hand off from</th><th>Rules file</th></tr>
+    <tr><td>Claude Code</td><td><code>claude -p</code></td><td>transcripts</td><td>CLAUDE.md</td></tr>
+    <tr><td>Codex CLI</td><td><code>codex exec</code></td><td>rollouts</td><td>AGENTS.md</td></tr>
+    <tr><td>Google Antigravity</td><td><code>agy -p</code></td><td>brain artifacts</td><td>AGENTS.md, .agents/rules</td></tr>
+    <tr><td>Gemini CLI</td><td><code>gemini -p</code></td><td>—</td><td>GEMINI.md</td></tr>
+    <tr><td>Cursor, Aider, OpenCode…</td><td>custom runner</td><td>—</td><td>native files</td></tr>
+  </table></div>
+  <p class="note">Every runner can be overridden in <code>baton.json</code>, because CLI flags change between releases.</p>
+
+  <h2 id="tested">What's tested, and what isn't</h2>
+  <ul class="plain">
+    <li><b>Run for real with Claude Code:</b> team runs (the run above), the auditor, relay, delegate in read and write mode, the task-board worker, and Claude using baton over MCP.</li>
+    <li><b>Covered by unit tests only:</b> the Codex, Gemini and Antigravity runners. They follow each CLI's documented headless flags, but we haven't run them against the real CLIs yet. Reports are very welcome.</li>
+    <li>46 tests run on Linux, macOS and Windows, on Node 18, 20 and 22.</li>
+  </ul>
+
+  <h2>Limits on what agents can do</h2>
+  <ul class="plain">
+    <li>Delegated runs are read-only unless you ask for more. The lead and the auditor never edit files. When they review, they may run your tests and linters, so they don't have to take a member's word that the tests pass.</li>
+    <li>Agents can't give themselves unrestricted mode over MCP, and they can't delegate in an endless loop: nesting depth is tracked across processes.</li>
+    <li>baton makes no network calls and has no model of its own. Handoffs redact keys and tokens.</li>
+  </ul>
+
+  <section class="qa">
+    <h2>Questions</h2>
+    <h3>How is this different from Claude Code's agent teams?</h3>
+    <p>Claude's teams are Claude models led by Claude. Here the lead and every member can come from any vendor, teams can nest, and an auditor from another vendor can check the lead.</p>
+    <h3>Which models can I use?</h3>
+    <p>Anything the agent's CLI accepts for <code>--model</code>. Run <code>codex debug models</code>, or Gemini's <code>/model</code>, to see the current names.</p>
+    <h3>Will two agents edit the same file?</h3>
+    <p>Not in a team run: only one writing task runs at a time. Agents working side by side in their own terminals lease files first, and <code>baton locks</code> shows who holds what.</p>
+    <h3>Is the format documented?</h3>
+    <p>Yes. There's an open <a href="https://github.com/furkanyesildag/baton/blob/main/spec/BATON-SPEC.md">draft spec</a> covering context, rules, memory, handoffs, the bus, leases and teams.</p>
   </section>
 
-  <section id="how">
-    <h2>Up and running in a minute</h2>
-    <p class="sub">baton runs the agent CLIs you already have, signed in with your own accounts. It needs no API keys, no proxy and no cloud.</p>
-    <div class="steps">
-      <div class="card"><h3>Connect your agents</h3><p>One command adds baton's MCP server to every agent installed on your machine.</p><pre><span class="p">$</span> npx -y github:furkanyesildag/baton setup</pre></div>
-      <div class="card"><h3>Unify your repo</h3><p>Pull CLAUDE.md, AGENTS.md and your Cursor, Copilot and Antigravity rules into one source of truth.</p><pre><span class="p">$</span> baton init</pre></div>
-      <div class="card"><h3>Put them to work</h3><p>Run a relay from your terminal, or ask any agent to delegate to the others.</p><pre><span class="p">$</span> baton team "Add rate limiting"</pre></div>
-    </div>
-    <pre style="margin-top:22px"><span class="c"># a lead on one model, members on others, live org chart</span>
-<span class="p">$</span> baton team "Add rate limiting with tests" --lead claude@claude-fable-5-2 --members codex@gpt-5.5,gemini@gemini-3-pro:tests
-<span class="p">$</span> baton top
+  <footer>
+    <span>MIT licensed. Source, issues and the full docs are <a href="https://github.com/furkanyesildag/baton">on GitHub</a>.</span>
+    <span><a href="https://github.com/furkanyesildag/baton/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/furkanyesildag/baton/blob/main/llms.txt">llms.txt</a></span>
+  </footer>
+</div>
 
-<span class="c"># a cross-vendor pipeline with a review → fix loop</span>
-<span class="p">$</span> baton relay "Migrate date utils to Temporal" --chain claude:plan,codex:implement,antigravity:review --rounds 2
-
-<span class="c"># second opinions from several agents in parallel</span>
-<span class="p">$</span> baton fanout "Is there a race condition in src/queue.ts?" --to claude,codex,antigravity
-
-<span class="c"># turn any CLI into a teammate that works through the task board</span>
-<span class="p">$</span> baton work --as codex --loop
-
-<span class="c"># ran out of Claude budget? keep going in Codex with full context</span>
-<span class="p">$</span> baton switch codex</pre>
-  </section>
-
-  <section id="agents">
-    <h2>Works with the agents you already use</h2>
-    <p class="sub">Each agent gets its own native rules format, and each can take part over MCP.</p>
-    <div class="tablewrap"><table>
-      <thead><tr><th>Agent</th><th>Context &amp; rules</th><th>Handoff from</th><th>Headless runner</th><th>MCP bus</th></tr></thead>
-      <tbody>
-        <tr><td>Claude Code</td><td>CLAUDE.md</td><td class="y">✓ transcripts</td><td class="y">✓ claude -p</td><td class="y">✓</td></tr>
-        <tr><td>Codex CLI</td><td>AGENTS.md</td><td class="y">✓ rollouts</td><td class="y">✓ codex exec</td><td class="y">✓</td></tr>
-        <tr><td>Google Antigravity</td><td>AGENTS.md + .agents/rules</td><td class="y">✓ brain artifacts</td><td class="y">✓ agy -p</td><td class="y">✓</td></tr>
-        <tr><td>Gemini CLI</td><td>GEMINI.md</td><td class="n">—</td><td class="y">✓ gemini -p</td><td class="y">✓</td></tr>
-        <tr><td>Cursor</td><td>.cursor/rules/*.mdc</td><td class="n">—</td><td>custom runner</td><td class="y">✓</td></tr>
-        <tr><td>Copilot · Windsurf · Cline</td><td>native rule files</td><td class="n">—</td><td class="n">—</td><td class="y">✓</td></tr>
-      </tbody>
-    </table></div>
-  </section>
-
-  <section id="safety">
-    <h2>Safe by default</h2>
-    <p class="sub">Delegated runs are read-only unless you say otherwise. Agents can't grant themselves more power.</p>
-    <div class="grid">
-      <div class="card"><h3>Three clear modes</h3><p><b>read</b> only inspects code. <b>write</b> edits files in the workspace. <b>yolo</b> is fully autonomous, and agents can't turn it on over MCP.</p></div>
-      <div class="card"><h3>No runaway loops</h3><p>Delegation depth is tracked across processes (2 levels by default), every run has a timeout, and everything is logged.</p></div>
-      <div class="card"><h3>Your files, untouched</h3><p>baton never overwrites rules you wrote or edited by hand, keeps backups of originals, and redacts secrets from handoffs.</p></div>
-      <div class="card"><h3>100% local</h3><p>baton makes no network calls and has no LLM of its own. Your agents run with your own logins.</p></div>
-    </div>
-  </section>
-
-  <section id="faq">
-    <h2>FAQ</h2>
-    <details><summary>Do I need API keys?</summary><p>No. baton drives the agent CLIs you already have installed and signed in.</p></details>
-    <details><summary>Is it really agent-to-agent?</summary><p>Yes. Each agent runs baton's MCP server, and all of them share the repo's bus. Claude can post a task for Codex, Codex can claim it and report back, and Antigravity can be asked to review the result, all from inside their own sessions.</p></details>
-    <details><summary>Will two agents edit the same file at once?</summary><p>Not by default. Teams run one writing task at a time, relays run one step at a time, fanout is read-only by default, and agents working side by side lease files on the bus before editing them.</p></details>
-    <details><summary>Is there a spec?</summary><p>Yes. The <a href="https://github.com/furkanyesildag/baton/blob/main/spec/BATON-SPEC.md">.baton bundle spec</a> is an open draft covering context, rules, memory, handoffs, the bus and delegation.</p></details>
-  </section>
-</main>
-
-<footer>
-  <div class="wrap">MIT licensed · <a href="https://github.com/furkanyesildag/baton">github.com/furkanyesildag/baton</a> · <a href="https://github.com/furkanyesildag/baton/blob/main/llms.txt">llms.txt</a></div>
-</footer>
 <script>
-  document.querySelectorAll('button.copy').forEach((b) => b.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(document.getElementById(b.dataset.copy).textContent); b.textContent = 'Copied'; setTimeout(() => (b.textContent = 'Copy'), 1500); } catch { b.textContent = 'Select & copy'; }
+  document.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(document.getElementById(b.dataset.copy).textContent); b.textContent = 'copied'; setTimeout(() => (b.textContent = 'copy'), 1500); }
+    catch { b.textContent = 'select it'; }
   }));
 </script>
 </body>

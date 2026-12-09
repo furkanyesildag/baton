@@ -1,10 +1,18 @@
 {
   "$schema": "https://raw.githubusercontent.com/furkanyesildag/baton/main/spec/baton.schema.json",
   "version": "0.1",
-  "targets": ["claude", "agents", "gemini", "cursor", "copilot", "antigravity"],
+  "targets": [
+    "claude",
+    "agents",
+    "gemini",
+    "cursor",
+    "copilot",
+    "antigravity"
+  ],
   "teams": {
     "default": {
       "lead": "claude@claude-fable-5-2",
+      "auditor": "codex@gpt-5.5",
       "members": [
         "backend=codex@gpt-5.5:API and database",
         {
@@ -12,14 +20,20 @@
           "agent": "gemini",
           "model": "gemini-3-pro",
           "role": "leads the UI sub-team",
-          "members": ["ui=antigravity:components", "a11y=claude@claude-haiku-5-5:accessibility audit"]
+          "members": [
+            "ui=antigravity:components",
+            "a11y=claude@claude-haiku-5-5:accessibility audit"
+          ]
         },
         "review=claude@claude-sonnet-5-5:security review"
       ]
     },
     "budget": {
       "lead": "claude@claude-sonnet-5-5",
-      "members": ["builder=claude@claude-haiku-5-5", "checker=gemini@gemini-3-flash:review"]
+      "members": [
+        "builder=claude@claude-haiku-5-5",
+        "checker=gemini@gemini-3-flash:review"
+      ]
     }
   }
 }

@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.5.0] - 2026-12-09
+
+### Added
+- An optional independent auditor for team runs: `baton team --audit <agent@model|auto>`, `"auditor"` in a team definition, or `audit` in MCP `baton_team`. After the lead signs off, the auditor reviews the goal, the reports, the real diff and the lead's review (read-only). If it finds problems, the lead gets them back, runs follow-ups, and the auditor checks again, up to `--audit-rounds` times (default 1). The auditor appears above the lead in `baton top`, and in the report.
+- A `check` permission mode: read-only, but the agent may run the project's tests, linters and builds. The lead's reviews and the auditor use it. Real runs showed that read-only reviewers could only take the builder's "all tests pass" on trust.
+- A "Similar projects" section in the README.
+
+### Changed
+- Redesigned the website: a plain, readable page built around a real run and its numbers.
+
 ## [0.4.0] - 2026-12-09
 
 ### Added

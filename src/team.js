@@ -58,11 +58,34 @@ export function normalizeTeam(def) {
   const lead = build(def.lead, 0, true);
   lead.members = [...lead.members, ...(def.members || []).map((m) => build(m, 1, false))];
   if (!lead.members.length) throw new Error('A team needs at least one member besides the lead.');
+  if (def.auditor) {
+    const a = toNode(def.auditor);
+    lead.auditor = { name: uniq(a.name || 'auditor'), agent: a.agent, model: a.model || undefined, role: a.role || 'independent auditor', mode: 'read', members: [] };
+  }
   return lead;
 }
 
 /** Pick a team: --lead/--members flags, a named team from baton.json, or one built from installed CLIs. */
-export function resolveTeam(root, { team, lead, members } = {}) {
+export function resolveTeam(root, opts = {}) {
+  const t = pickTeam(root, opts);
+  const audit = opts.audit === true ? 'auto' : opts.audit;
+  if (audit && audit !== 'none' && audit !== 'false') {
+    const def = audit === 'auto' ? autoAuditor(manifestOf(root), t) : audit;
+    const withAudit = normalizeTeam({ lead: { ...t, members: [] }, members: t.members, auditor: def });
+    return withAudit;
+  }
+  if (audit === 'none' || audit === 'false') delete t.auditor;
+  return t;
+}
+
+/** An auditor from a different vendor than the lead when one is installed, else the lead's own CLI. */
+export function autoAuditor(manifest, lead) {
+  const have = installedAgents(manifest).filter((a) => a.installed).map((a) => a.id);
+  const other = ['codex', 'gemini', 'antigravity', 'claude'].find((a) => a !== lead.agent && have.includes(a));
+  return other ? { agent: other, name: 'auditor' } : { agent: lead.agent, model: lead.model, name: 'auditor' };
+}
+
+function pickTeam(root, { team, lead, members } = {}) {
   const manifest = manifestOf(root);
   if (lead || members) {
     const list = Array.isArray(members) ? members : String(members || '').split(',').map((s) => s.trim()).filter(Boolean);
@@ -107,11 +130,12 @@ export function describeNode(n, manifest = {}) {
 
 /** Text org chart, for `baton team --dry-run` and reports. */
 export function orgChart(lead, manifest = {}) {
-  return flattenTeam(lead).map(({ node, depth, last, prefix }) => {
+  const audit = lead.auditor ? [`◎ ${lead.auditor.name}  ${describeNode(lead.auditor, manifest)}  — audits the lead's final result`] : [];
+  return [...audit, ...flattenTeam(lead).map(({ node, depth, last, prefix }) => {
     const branch = depth === 0 ? '★ ' : `${prefix}${last ? '└─ ' : '├─ '}`;
     const mode = depth === 0 ? '' : `  [${node.mode}]`;
     return `${branch}${node.name}  ${describeNode(node, manifest)}${node.role && node.role !== 'lead' ? `  — ${node.role}` : ''}${mode}${node.members.length && depth ? '  (sub-team lead)' : ''}`;
-  }).join('\n');
+  })].join('\n');
 }
 
 // ------------------------------------------------------------------ prompts & plans
@@ -239,12 +263,35 @@ function reviewPrompt({ goal, lead, tasks, round, rounds, manifest }) {
     '',
     `<results>\n${results}\n</results>`,
     '',
-    'Check the actual state of the repository (`git status`, `git diff`, read the changed files). Do NOT modify files.',
+    'Check the actual state of the repository (`git status`, `git diff`, read the changed files) and run the project\'s tests yourself. Do NOT modify files.',
     'The FIRST line of your reply must be exactly `VERDICT: APPROVE` or `VERDICT: CHANGES`.',
     'Then write a short summary for the human: what was done, by whom, and anything left open.',
     round <= rounds
       ? `If CHANGES, end with one JSON block of follow-up tasks for your team in the same format as before:\n${PLAN_FORMAT}`
       : 'This was the last round: if anything is still wrong, list it clearly for the human instead.',
+  ].join('\n');
+}
+
+export function auditPrompt({ goal, lead, tasks, review, manifest, auditor }) {
+  const results = tasks.map((t) => `### ${t.busId || t.key} — ${t.title} (${t.assignee}, ${t.status})\n\n${truncate(t.result || t.error || '(no output)', 2000)}`).join('\n\n');
+  return [
+    `You are ${auditor.name}, an INDEPENDENT AUDITOR. A team of AI coding agents led by ${lead.name} (${describeNode(lead, manifest)}) worked on the goal below, and the lead has signed off on the result.`,
+    'Check the lead\'s work with fresh eyes. You took no part in it and you do not have to agree with the lead.',
+    '',
+    `<goal>\n${goal.trim()}\n</goal>`,
+    '',
+    'The team:',
+    `- ${lead.name}: ${describeNode(lead, manifest)} — lead`,
+    rosterText(lead, manifest),
+    '',
+    `<team-reports>\n${results}\n</team-reports>`,
+    '',
+    `<lead-final-review>\n${truncate(review || '(none)', 4000)}\n</lead-final-review>`,
+    '',
+    'Inspect the actual repository yourself (`git status`, `git diff`, read the changed files) and run the tests yourself — do not take the reports\' word for it. Do NOT modify files.',
+    'Check that the change fully meets the goal: correctness, edge cases, tests, security, unrelated changes, and claims in the reports or the lead\'s review that the diff does not back up.',
+    'The FIRST line of your reply must be exactly `VERDICT: APPROVE` or `VERDICT: CHANGES`.',
+    'Then give a numbered list of concrete problems, most important first (if any), and one short paragraph on how sound the lead\'s review was.',
   ].join('\n');
 }
 
@@ -260,7 +307,7 @@ export function newRunId(goal) {
  * Run a team on a goal.
  * @returns {Promise<{status, runId, tasks, review, report, costUsd}>}
  */
-export async function runTeam(root, { goal, team, rounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal) } = {}) {
+export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal) } = {}) {
   if (!goal?.trim()) throw new Error('A team needs a goal.');
   const manifest = manifestOf(root);
   const lead = team || resolveTeam(root);
@@ -270,21 +317,41 @@ export async function runTeam(root, { goal, team, rounds = 1, timeoutMs, from = 
   updateRun(root, runId, (r) => {
     Object.assign(r, {
       kind: 'team', goal, status: 'planning', started: nowIso(), ended: null, round: 1, rounds: rounds + 1, costUsd: 0, from,
-      nodes: Object.fromEntries(flat.map(({ node, depth, parent, last, prefix }) => [node.name, {
-        name: node.name, agent: node.agent, model: node.model || null, role: node.role || null, mode: node.mode,
-        label: describeNode(node, manifest), depth, parent, last, prefix, status: 'idle', task: null, since: null, costUsd: 0, tokens: 0, runs: 0,
-      }])),
-      order: flat.map((f) => f.node.name),
+      nodes: Object.fromEntries([
+        ...(lead.auditor ? [[lead.auditor.name, { ...nodeRecord(lead.auditor, manifest), depth: 0, parent: null, last: true, prefix: '', auditor: true }]] : []),
+        ...flat.map(({ node, depth, parent, last, prefix }) => [node.name, { ...nodeRecord(node, manifest), depth, parent, last, prefix }]),
+      ]),
+      order: [...(lead.auditor ? [lead.auditor.name] : []), ...flat.map((f) => f.node.name)],
+      audit: lead.auditor ? { status: 'pending', round: 0 } : null,
       tasks: [],
     });
   });
   send(root, { from: lead.name, to: '*', kind: 'status', text: `Team run started: ${truncate(goal, 200)}\n${orgChart(lead, manifest)}`, data: { run: runId } });
   emit({ type: 'start', runId });
 
-  const result = await leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0 });
+  let result = await leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0 });
+  let audit = null;
+  if (lead.auditor && result.status !== 'failed') {
+    const allTasks = [...result.tasks];
+    for (let i = 0; ; i++) {
+      audit = await runAudit(root, { goal, lead, tasks: allTasks, review: result.review, manifest, runId, emit, timeoutMs, round: i + 1 });
+      if (!audit.ok) { result = { ...result, status: 'failed' }; break; }
+      if (audit.verdict === 'APPROVE') { result = { ...result, status: 'approved' }; break; }
+      if (audit.verdict !== 'CHANGES' || i >= auditRounds) { result = { ...result, status: 'audit-rejected' }; break; }
+      // Back to the lead: plan and run follow-ups for the auditor's points, then audit again.
+      const followGoal = `${goal}\n\nThe team already worked on this goal (see the repository and its uncommitted changes). An independent auditor (${lead.auditor.name}) rejected the result:\n\n<auditor-findings>\n${truncate(audit.output, 4000)}\n</auditor-findings>\n\nPlan ONLY the follow-up tasks needed to address every finding.`;
+      send(root, { from: lead.auditor.name, to: lead.name, kind: 'audit', text: `Sending the result back to ${lead.name} with ${audit.findings} finding(s).` });
+      const again = await leadLoop(root, { goal: followGoal, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `a${i + 1}` });
+      allTasks.push(...again.tasks);
+      result = { ...again, tasks: allTasks, review: again.review };
+      if (again.status === 'failed') break;
+    }
+    result.audit = audit;
+  }
 
   const totals = updateRun(root, runId, (r) => {
     r.status = result.status;
+    if (r.audit && audit) r.audit = { ...r.audit, status: audit.ok ? audit.verdict || 'none' : 'failed' };
     r.ended = nowIso();
     for (const n of Object.values(r.nodes)) if (!['done', 'failed'].includes(n.status)) { n.status = n.runs ? 'done' : 'idle'; n.task = null; }
   });
@@ -292,6 +359,31 @@ export async function runTeam(root, { goal, team, rounds = 1, timeoutMs, from = 
   send(root, { from: lead.name, to: from, kind: 'result', text: `Team run ${result.status}: ${truncate(goal, 160)}\n\n${truncate(result.review || '', 3000)}`, data: { run: runId, status: result.status } });
   emit({ type: 'end', runId, status: result.status, report });
   return { ...result, runId, report, costUsd: totals.costUsd };
+}
+
+function nodeRecord(node, manifest) {
+  return {
+    name: node.name, agent: node.agent, model: node.model || null, role: node.role || null, mode: node.mode,
+    label: describeNode(node, manifest), status: 'idle', task: null, since: null, costUsd: 0, tokens: 0, runs: 0,
+  };
+}
+
+/** The independent auditor checks the lead's signed-off result (read-only). */
+async function runAudit(root, { goal, lead, tasks, review, manifest, runId, emit, timeoutMs, round }) {
+  const a = lead.auditor;
+  setNode(root, runId, a.name, { status: 'reviewing', task: `auditing ${lead.name}'s result${round > 1 ? ` (again)` : ''}` });
+  updateRun(root, runId, (r) => { r.status = 'auditing'; if (r.audit) { r.audit.status = 'reviewing'; r.audit.round = round; } });
+  emit({ type: 'audit', phase: 'start', auditor: a.name, round });
+  const r = await runAgent(a.agent, auditPrompt({ goal, lead, tasks, review, manifest, auditor: a }), {
+    cwd: root, mode: 'check', timeoutMs, manifest, from: 'baton', model: a.model, name: a.name,
+  });
+  const verdict = r.ok ? verdictOf(r.output) : null;
+  const findings = (String(r.output || '').match(/^\s*\d+[.)]\s/gm) || []).length;
+  setNode(root, runId, a.name, { status: !r.ok ? 'failed' : 'done', task: !r.ok ? `failed: ${truncate(r.error, 80)}` : `verdict ${verdict || 'none'}${verdict === 'CHANGES' ? `, ${findings} finding(s)` : ''}` }, r.usage || { costUsd: 0 });
+  updateRun(root, runId, (r2) => { if (r2.audit) r2.audit.status = r.ok ? verdict || 'none' : 'failed'; });
+  send(root, { from: a.name, to: '*', kind: 'audit', text: `Audit ${round}: ${verdict || (r.ok ? 'no verdict' : 'FAILED')}\n\n${truncate(r.ok ? r.output : r.error, 2000)}`, data: { run: runId, verdict } });
+  emit({ type: 'audit', phase: 'end', auditor: a.name, verdict, ok: r.ok });
+  return { ok: r.ok, verdict, findings, output: r.ok ? r.output : r.error, auditor: a.name };
 }
 
 function setNode(root, runId, name, patch, usage) {
@@ -309,13 +401,13 @@ function setNode(root, runId, name, patch, usage) {
 }
 
 /** One lead with its members: plan → execute waves → review ⟲ follow-ups. Recurses for sub-teams. */
-async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth }) {
+async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth, keyPrefix = '' }) {
   const top = depth === 0;
-  const runLead = async (status, task, prompt) => {
+  const runLead = async (status, task, prompt, mode = 'read') => {
     setNode(root, runId, lead.name, { status, task });
     if (top) updateRun(root, runId, (r) => { r.status = status; });
     emit({ type: 'lead', lead: lead.name, status });
-    const r = await runAgent(lead.agent, prompt, { cwd: root, mode: 'read', timeoutMs, manifest, from: 'baton', model: lead.model, name: lead.name });
+    const r = await runAgent(lead.agent, prompt, { cwd: root, mode, timeoutMs, manifest, from: 'baton', model: lead.model, name: lead.name });
     setNode(root, runId, lead.name, { status: r.ok ? 'idle' : 'failed', task: r.ok ? null : `failed: ${truncate(r.error, 80)}` }, r.usage || { costUsd: 0 });
     return r;
   };
@@ -324,6 +416,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
   const planned = await runLead('planning', 'splitting the goal into tasks', planPrompt({ goal, lead, manifest }));
   if (!planned.ok) return { status: 'failed', tasks: [], review: `Lead ${lead.name} failed to plan: ${planned.error}`, plan: null };
   let plan = parsePlan(planned.output, lead);
+  if (plan && keyPrefix) plan = plan.map((t) => ({ ...t, key: `${keyPrefix}${t.key}`, dependsOn: t.dependsOn.map((d) => `${keyPrefix}${d}`) }));
   if (!plan?.length) {
     const builder = lead.members.find((m) => m.mode !== 'read') || lead.members[0];
     plan = [{ key: 't1', title: truncate(goal, 120), assignee: builder.name, mode: builder.mode === 'read' ? 'read' : 'write', dependsOn: [], prompt: `${goal}\n\nNotes from the lead:\n${truncate(planned.output, 3000)}` }];
@@ -340,7 +433,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
     const tasks = await execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, emit, rounds, depth });
     all.push(...tasks);
     // 3. review
-    const rv = await runLead('reviewing', `reviewing round ${round}`, reviewPrompt({ goal, lead, tasks: all, round, rounds, manifest }));
+    const rv = await runLead('reviewing', `reviewing round ${round}`, reviewPrompt({ goal, lead, tasks: all, round, rounds, manifest }), 'check');
     if (!rv.ok) { review = `Lead review failed: ${rv.error}`; status = 'failed'; break; }
     review = rv.output;
     const verdict = verdictOf(review);
@@ -449,7 +542,7 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
 
 // ------------------------------------------------------------------ report
 
-function writeReport(root, { runId, goal, lead, manifest, status, tasks, review, run }) {
+function writeReport(root, { runId, goal, lead, manifest, status, tasks, review, run, audit }) {
   const secs = (ms) => `${Math.round((ms || 0) / 1000)}s`;
   const cost = run?.costUsd ? `$${run.costUsd.toFixed(2)}` : 'n/a';
   const md = [
@@ -461,6 +554,7 @@ function writeReport(root, { runId, goal, lead, manifest, status, tasks, review,
     '| Task | Member | Mode | Status | Time |', '|---|---|---|---|---|',
     ...tasks.map((t) => `| ${t.busId} ${t.title.replace(/\|/g, '/')} | ${t.assignee} | ${t.mode} | ${t.status} | ${secs(t.durationMs)} |`), '',
     '## Lead review', '', review || '(none)', '',
+    ...(audit ? [`## Independent audit (${audit.auditor}: ${audit.verdict || 'no verdict'})`, '', audit.output || '', ''] : []),
     '## Results', '',
     ...tasks.map((t) => `### ${t.busId} — ${t.title} (${t.assignee})\n\n${truncate(t.result || t.error || '', 6000)}\n`),
   ].join('\n');

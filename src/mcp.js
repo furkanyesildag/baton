@@ -20,7 +20,7 @@ const SUPPORTED = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
 const strs = (description) => ({ type: 'array', items: { type: 'string' }, description });
 const AGENT_ENUM = { type: 'string', description: `Agent to run: ${RUNNER_IDS.join(' | ')} (or a custom agent from .baton/baton.json).` };
-const MODE = str('read (default): may only inspect · write: may edit files in the workspace · yolo: unrestricted (needs BATON_ALLOW_YOLO=1).', { enum: ['read', 'write', 'yolo'] });
+const MODE = str('read (default): may only inspect · check: read-only but may run tests/linters · write: may edit files in the workspace · yolo: unrestricted (needs BATON_ALLOW_YOLO=1).', { enum: ['read', 'check', 'write', 'yolo'] });
 
 export const TOOLS = [
   // ---- context & memory
@@ -169,6 +169,7 @@ export const TOOLS = [
         lead: str('Lead as agent[@model], e.g. "claude@claude-fable-5-2". Omit to use the team in .baton/baton.json or the installed CLIs.'),
         members: strs('Members as [name=]agent[@model][:role], e.g. ["backend=codex@gpt-5.5", "gemini@gemini-3-pro:tests", "claude@claude-sonnet-5-5:review"].'),
         team: str('Name of a team defined under "teams" in .baton/baton.json.'),
+        audit: str('Optional independent auditor as agent[@model] (or "auto": a different vendor than the lead). It reviews the lead\'s signed-off result; if it finds problems, the lead gets them back for another round.'),
         rounds: { type: 'number', description: 'Extra follow-up rounds the lead may order after its review (default 1).' },
         timeout_seconds: { type: 'number', description: 'Per agent run (default 900).' },
       },
@@ -328,16 +329,17 @@ export async function callTool(name, args = {}, ctx = {}) {
       return text(rs.map(fmtRun).join('\n\n---\n\n'));
     }
     case 'baton_team': {
-      const team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members });
+      const team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members, audit: args.audit });
       if (Object.values(flatModes(team)).includes('yolo')) checkMode('yolo');
       const res = await runTeam(cwd, {
         goal: args.goal, team, rounds: args.rounds === undefined ? 1 : Number(args.rounds), from: me(),
         timeoutMs: (Number(args.timeout_seconds) || 900) * 1000,
       });
+      const auditText = res.audit ? `\n\n## Independent audit (${res.audit.auditor}: ${res.audit.verdict || 'none'})\n\n${res.audit.output || ''}` : '';
       const tasks = res.tasks.map((t) => `### ${t.busId} ${t.title} — ${t.assignee} (${t.status})\n${(t.result || t.error || '').slice(0, 3000)}`).join('\n\n');
       return {
-        ...text(`# Team run: ${res.status}\n\n\`\`\`\n${orgChart(team, manifestOf(cwd))}\n\`\`\`\n\n## Lead review\n\n${res.review || '(none)'}\n\n## Tasks\n\n${tasks}${res.report ? `\n\nFull report: ${res.report}` : ''}`),
-        isError: res.status === 'failed',
+        ...text(`# Team run: ${res.status}\n\n\`\`\`\n${orgChart(team, manifestOf(cwd))}\n\`\`\`\n\n## Lead review\n\n${res.review || '(none)'}${auditText}\n\n## Tasks\n\n${tasks}${res.report ? `\n\nFull report: ${res.report}` : ''}`),
+        isError: ['failed', 'audit-rejected'].includes(res.status),
       };
     }
     case 'baton_claim_files': {

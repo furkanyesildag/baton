@@ -93,6 +93,9 @@
             "items": {
               "$ref": "#/$defs/member"
             }
+          },
+          "auditor": {
+            "$ref": "#/$defs/member"
           }
         }
       }

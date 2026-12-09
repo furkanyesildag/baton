@@ -18,7 +18,7 @@ let frames = [];
 if (args.demo) {
   const demo = demoRun({ start: Date.parse('2026-12-09T10:00:00Z') });
   const t0 = Date.parse('2026-12-09T10:00:00Z');
-  const times = [0, 2, 4, 5, 6, 9, 13, 16, 19, 21, 23, 26, 28, 31, 33, 35, 37, 39, 41, 43, 46, 50];
+  const times = [0, 2, 4, 5, 6, 9, 13, 16, 19, 21, 23, 26, 28, 31, 33, 35, 37, 39, 41, 43, 46, 50, 53, 57];
   frames = times.map((s, i) => ({
     text: renderDashboard(demo.at(s * 1000), { width: COLS, height: ROWS, color: true, now: t0 + s * 1000, frame: i }),
     ms: i === times.length - 1 ? 6000 : Math.max(500, ((times[i + 1] ?? s) - s) * 450),

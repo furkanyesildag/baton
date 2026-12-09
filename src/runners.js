@@ -13,6 +13,7 @@ import { delimiter, dirname, isAbsolute, join, resolve as resolvePath } from 'no
 
 export const MODES = {
   read: 'read-only: inspect and answer, do not modify files',
+  check: 'read-only, but may run the project\'s tests, linters and builds to verify: do not modify files',
   write: 'may edit files in the workspace (sandboxed / accept-edits)',
   yolo: 'full autonomy: may run any command without approval',
 };
@@ -69,6 +70,7 @@ export const RUNNERS = {
     // denied in -p mode). Verified against Claude Code 2.1: edits and shell writes are refused.
     args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'json', ...modelFlag('--model', ctx.model), ...{
       read: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_GIT_READ],
+      check: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_VERIFY_TOOLS],
       write: ['--permission-mode', 'acceptEdits', '--allowedTools', CLAUDE_VERIFY_TOOLS],
       yolo: ['--permission-mode', 'bypassPermissions'],
     }[mode]],
@@ -85,7 +87,7 @@ export const RUNNERS = {
       ctx.outFile = join(ctx.tmp, 'last-message.txt');
       const perms = mode === 'yolo'
         ? ['--dangerously-bypass-approvals-and-sandbox']
-        : ['--sandbox', mode === 'write' ? 'workspace-write' : 'read-only'];
+        : ['--sandbox', mode === 'write' ? 'workspace-write' : 'read-only']; // check: commands run, the filesystem stays read-only
       return ['exec', '--skip-git-repo-check', ...perms, ...modelFlag('--model', ctx.model), '--output-last-message', ctx.outFile, prompt];
     },
     parse(stdout, ctx) {
@@ -97,7 +99,7 @@ export const RUNNERS = {
     label: 'Antigravity CLI (agy)',
     bin: 'agy',
     args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'json', ...modelFlag('--model', ctx.model),
-      '--mode', { read: 'plan', write: 'accept-edits', yolo: 'auto' }[mode]],
+      '--mode', { read: 'plan', check: 'plan', write: 'accept-edits', yolo: 'auto' }[mode]],
     parse(stdout) {
       const j = lastJson(stdout);
       if (!j) return { output: stdout.trim() };
@@ -108,7 +110,7 @@ export const RUNNERS = {
     label: 'Gemini CLI',
     bin: 'gemini',
     args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'json', ...modelFlag('--model', ctx.model),
-      '--approval-mode', { read: 'default', write: 'auto_edit', yolo: 'yolo' }[mode]],
+      '--approval-mode', { read: 'default', check: 'default', write: 'auto_edit', yolo: 'yolo' }[mode]],
     parse(stdout) {
       const j = lastJson(stdout);
       if (!j) return { output: stdout.trim() };
@@ -233,7 +235,7 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
   const started = Date.now();
   const depth = currentDepth();
   const fail = (error) => Promise.resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error });
-  if (!MODES[mode]) return fail(`Unknown mode "${mode}" (read | write | yolo)`);
+  if (!MODES[mode]) return fail(`Unknown mode "${mode}" (read | check | write | yolo)`);
   if (depth >= MAX_DEPTH()) return fail(`Refusing to delegate: nesting depth ${depth} reached BATON_MAX_DEPTH=${MAX_DEPTH()} (prevents agents delegating to each other forever).`);
   let runner;
   try { runner = getRunner(agent, manifest); } catch (e) { return fail(e.message); }

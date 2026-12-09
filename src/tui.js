@@ -66,6 +66,7 @@ const RUN_STATUS = {
   planning: ['magenta', '◆ planning'], running: ['yellow', '● running'], supervising: ['yellow', '● running'],
   reviewing: ['magenta', '◆ reviewing'], approved: ['green', '✓ approved'], done: ['green', '✓ done'],
   'changes-requested': ['yellow', '! changes requested'], failed: ['red', '✗ failed'],
+  auditing: ['magenta', '◎ auditing'], 'audit-rejected': ['red', '✗ auditor rejected'],
 };
 
 function msgLine(m, P, nodes) {
@@ -77,7 +78,7 @@ function msgLine(m, P, nodes) {
     const head = first.match(/^(T\d+ \w+)/)?.[1];
     if (head && body) first = `${head}: ${body}`;
   }
-  if (m.kind === 'review') {
+  if (m.kind === 'review' || m.kind === 'audit') {
     const body = String(m.text).split('\n').slice(1).map((l) => l.replace(/^\s*#{1,6}\s+/, '').replace(/[*`]/g, '').trim()).find((l) => l && !/^VERDICT:/i.test(l) && !/^[-_=]{3,}$/.test(l));
     if (body) first = `${first} — ${body}`;
   }
@@ -86,7 +87,7 @@ function msgLine(m, P, nodes) {
   const to = m.to === '*' || m.to === 'all' ? P.dim('all') : who(m.to);
   const kind = {
     task: P.cyan('assign'), result: m.data?.status === 'failed' || /FAILED/.test(first) ? P.red('result') : P.green('result'),
-    plan: P.magenta('plan'), review: P.magenta('review'), lease: P.yellow('lease'), status: P.dim('status'), message: P.bold('msg'),
+    plan: P.magenta('plan'), review: P.magenta('review'), audit: P.magenta('audit'), lease: P.yellow('lease'), status: P.dim('status'), message: P.bold('msg'),
   }[m.kind] || P.dim(m.kind || 'msg');
   const t = new Date(m.ts).toLocaleTimeString([], { hour12: false });
   return `${P.dim(t)}  ${pad(`${who(m.from)} ${P.dim('→')} ${to}`, 22)} ${pad(kind, 7)} ${first}`;
@@ -108,11 +109,12 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
   const title = `${P.bold(P.cyan(' baton'))} ${P.dim('▸')} ${run ? P.bold('team') : P.bold('top')}${snap.demo ? ` ${P.inv(' SIMULATED ')}` : ''}${snap.source ? ` ${P.dim(snap.source)}` : ''}`;
   let right = '';
   if (run) {
-    const leadNode = Object.values(run.nodes || {}).find((n) => n.depth === 0);
-    const live = !run.ended && leadNode && { planning: 'planning', supervising: 'running', reviewing: 'reviewing' }[leadNode.status];
+    const leadNode = Object.values(run.nodes || {}).find((n) => n.depth === 0 && !n.auditor);
+    const live = !run.ended && (run.status === 'auditing' ? 'auditing' : leadNode && { planning: 'planning', supervising: 'running', reviewing: 'reviewing' }[leadNode.status]);
     const [col, label] = RUN_STATUS[live || run.status] || ['dim', run.status];
     const end = run.ended ? Date.parse(run.ended) : now;
-    right = [P[col](label), run.rounds > 1 ? `round ${run.round}/${run.rounds}` : '', fmtDuration(end - Date.parse(run.started)), money(run.costUsd)].filter(Boolean).join(P.dim(' · '));
+    const audit = run.audit ? (run.audit.status === 'APPROVE' ? P.green('audited ✓') : run.audit.status === 'CHANGES' ? P.yellow(`audit ✗${run.audit.round > 1 ? ` ×${run.audit.round}` : ''}`) : run.audit.status === 'reviewing' ? P.magenta('auditing') : P.dim('audit pending')) : '';
+    right = [P[col](label), audit, run.rounds > 1 ? `round ${run.round}/${run.rounds}` : '', fmtDuration(end - Date.parse(run.started)), money(run.costUsd)].filter(Boolean).join(P.dim(' · '));
   } else right = P.dim(new Date(now).toLocaleTimeString([], { hour12: false }));
   const goal = run ? `  ${P.dim('“')}${run.goal}${P.dim('”')}` : '';
   const leftW = W - vlen(right) - 1;
@@ -130,7 +132,7 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
     section('ORGANIZATION', P.dim(`${order.length} agents · ${new Set(order.map((k) => run.nodes[k].agent)).size} vendor(s)`));
     for (const k of order) {
       const n = run.nodes[k];
-      const branch = n.depth === 0 ? P.yellow('★ ') : P.dim(`${n.prefix}${n.last ? '└─ ' : '├─ '}`);
+      const branch = n.auditor ? P.magenta('◎ ') : n.depth === 0 ? P.yellow('★ ') : P.dim(`${n.prefix}${n.last ? '└─ ' : '├─ '}`);
       const name = n.depth === 0 || (run.nodes[k] && order.some((o) => run.nodes[o].parent === k)) ? P.bold(k) : k;
       const label = P.vendor(n.agent, n.label);
       const task = n.task ? (n.status === 'working' || n.status === 'waiting' || n.depth === 0 ? n.task : P.dim(n.task)) : '';
@@ -190,7 +192,7 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
 
   lines.push(rule);
   const foot = run?.ended
-    ? `${run.status === 'approved' ? P.green('Lead approved the result.') : `Run ${run.status}.`}  ${P.dim('Report in .baton/runs/ · q to quit')}`
+    ? `${run.status === 'approved' ? P.green(run.audit?.status === 'APPROVE' ? 'Lead approved the result, and the independent auditor agreed.' : 'Lead approved the result.') : run.status === 'audit-rejected' ? P.red('The independent auditor rejected the result — see its findings in the report.') : `Run ${run.status}.`}  ${P.dim('Report in .baton/runs/ · q to quit')}`
     : P.dim('q quit · baton log -f for full messages · baton tasks for results');
   lines.push(cut(foot, W));
   return lines.map((l) => cut(l, W)).join('\n');
@@ -264,6 +266,7 @@ export function demoRun({ start = Date.now() } = {}) {
   const N = (name, agent, model, label, depth, parent, last, prefix, role, mode = 'write') =>
     ({ name, agent, model, label, depth, parent, last, prefix, role, mode, status: 'idle', task: null, since: null, costUsd: 0, tokens: 0, runs: 0 });
   const nodes = {
+    auditor: { ...N('auditor', 'codex', 'gpt-5.5', 'Codex CLI · gpt-5.5', 0, null, true, '', 'independent auditor', 'read'), auditor: true },
     lead: N('lead', 'claude', 'claude-fable-5-2', 'Claude Code · claude-fable-5-2', 0, null, true, '', 'lead', 'read'),
     backend: N('backend', 'codex', 'gpt-5.5', 'Codex CLI · gpt-5.5', 1, 'lead', false, '', 'API & middleware'),
     frontend: N('frontend', 'gemini', 'gemini-3-pro', 'Gemini CLI · gemini-3-pro', 1, 'lead', false, '', 'leads the UI sub-team'),
@@ -320,8 +323,14 @@ export function demoRun({ start = Date.now() } = {}) {
       r.status = 'reviewing'; node(r, 'lead', 'reviewing', 'reviewing round 1', 43);
     }],
     [50, (r, say) => {
-      node(r, 'lead', 'done', null, 50, 0.38); r.status = 'approved'; r.ended = iso(50);
+      node(r, 'lead', 'done', null, 50, 0.38); r.status = 'auditing';
       say('lead', '*', 'review', 'Round 1 review: APPROVE — limiter, banner and a11y fix verified; 14 tests pass');
+      node(r, 'auditor', 'reviewing', "auditing lead's result", 50); r.audit = { status: 'reviewing', round: 1 };
+    }],
+    [57, (r, say) => {
+      node(r, 'auditor', 'done', 'verdict APPROVE', 57, 0.12, 41_000); r.audit = { status: 'APPROVE', round: 1 };
+      r.status = 'approved'; r.ended = iso(57);
+      say('auditor', '*', 'audit', "Audit 1: APPROVE — diff matches the reports; the lead's review holds up");
     }],
   ];
   function node(r, name, status, taskText, s, cost = 0, tokens = 0) {
@@ -335,12 +344,12 @@ export function demoRun({ start = Date.now() } = {}) {
     if (status === 'running') t.startedAt = iso(s);
     if (dur) t.durationMs = dur * 1000;
   }
-  const length = 50;
+  const length = 57;
   return {
     length,
     at(ms) {
       const sec = ms / 1000;
-      const run = { id: 'demo', kind: 'team', goal, status: 'planning', started: iso(0), ended: null, round: 1, rounds: 2, costUsd: 0, nodes: structuredClone(nodes), order: Object.keys(nodes), tasks: [], leases: [] };
+      const run = { id: 'demo', kind: 'team', goal, status: 'planning', started: iso(0), ended: null, round: 1, rounds: 2, costUsd: 0, audit: { status: 'pending', round: 0 }, nodes: structuredClone(nodes), order: Object.keys(nodes), tasks: [], leases: [] };
       const messages = [];
       let seq = 0;
       for (const [s, fn] of script) {

@@ -242,3 +242,60 @@ test('CLI: team --dry-run prints the org chart; top --once renders', () => {
   const demo = spawnSync(process.execPath, [BIN, 'top', '--demo'], { encoding: 'utf8' });
   assert.match(demo.stdout, /approved/);
 });
+
+test('auditor: approves the lead, or sends findings back for another round, or rejects', async () => {
+  // 1. auditor approves
+  let r = repo(['alpha', 'beta', 'gamma']);
+  r.put('plan.json', { tasks: [{ id: 't1', title: 'Build', assignee: 'beta', mode: 'write' }] });
+  let team = normalizeTeam({ lead: 'alpha@big', members: ['beta'], auditor: 'gamma@sharp' });
+  assert.match(orgChart(team), /^◎ auditor {2}gamma · sharp {2}— audits the lead's final result/);
+  let res = await runTeam(r.root, { goal: 'G', team, rounds: 0 });
+  assert.equal(res.status, 'approved');
+  assert.equal(res.audit.verdict, 'APPROVE');
+  assert.ok(r.calls().some((c) => c[0] === 'gamma' && c[1] === 'auditor' && c[4] === 'sharp'));
+  let run = latestRun(r.root);
+  assert.equal(run.order[0], 'auditor');
+  assert.equal(run.nodes.auditor.auditor, true);
+  assert.equal(run.audit.status, 'APPROVE');
+  assert.match(readFileSync(res.report, 'utf8'), /## Independent audit \(auditor: APPROVE\)/);
+  const frame = stripAnsi(renderDashboard(snapshot(r.root), { width: 120, color: false }));
+  assert.match(frame, /◎ auditor/);
+  assert.match(frame, /audited ✓/);
+  assert.match(frame, /independent auditor agreed/);
+
+  // 2. auditor finds problems → lead plans follow-ups → auditor approves
+  r = repo(['alpha', 'beta', 'gamma']);
+  r.put('plan.json', { tasks: [{ id: 't1', title: 'Build', assignee: 'beta', mode: 'write' }] });
+  r.put('audit-changes', '1');
+  res = await runTeam(r.root, { goal: 'G', team, rounds: 0, auditRounds: 1 });
+  assert.equal(res.status, 'approved');
+  assert.equal(res.tasks.length, 2, 'follow-up task ran');
+  assert.equal(r.calls().filter((c) => c[1] === 'auditor').length, 2);
+  assert.ok(readLog(r.root).some((m) => m.kind === 'audit' && /back to lead/.test(m.text)));
+
+  // 3. auditor finds problems and no audit rounds are left → audit-rejected
+  r = repo(['alpha', 'beta', 'gamma']);
+  r.put('plan.json', { tasks: [{ id: 't1', title: 'Build', assignee: 'beta', mode: 'write' }] });
+  r.put('audit-changes', '1');
+  res = await runTeam(r.root, { goal: 'G', team, rounds: 0, auditRounds: 0 });
+  assert.equal(res.status, 'audit-rejected');
+  assert.equal(latestRun(r.root).status, 'audit-rejected');
+
+  // resolveTeam: --audit flag and auto (different vendor than the lead when installed)
+  r = repo(['alpha', 'beta']);
+  assert.equal(resolveTeam(r.root, { lead: 'alpha', members: 'beta', audit: 'beta@m' }).auditor.model, 'm');
+  assert.equal(resolveTeam(r.root, { lead: 'alpha', members: 'beta' }).auditor, undefined);
+  const cli = spawnSync(process.execPath, [BIN, 'team', '--dry-run', '--lead', 'alpha', '--members', 'beta', '--audit', 'beta@m', '--cwd', r.root], { encoding: 'utf8' });
+  assert.match(cli.stdout, /◎ auditor {2}beta · m/);
+});
+
+test('check mode: reviewers may run tests but never edit', () => {
+  const ctx = { tmp: join('/tmp', 'x') };
+  const c = getRunner('claude').args('P', 'check', ctx);
+  assert.ok(c.includes('Edit,Write,MultiEdit,NotebookEdit'), 'edit tools removed');
+  assert.match(c.join(' '), /Bash\(npm test:\*\)/);
+  assert.ok(!c.includes('acceptEdits'));
+  assert.ok(getRunner('codex').args('P', 'check', ctx).includes('read-only'));
+  assert.ok(getRunner('gemini').args('P', 'check', ctx).includes('default'));
+  assert.ok(getRunner('antigravity').args('P', 'check', ctx).includes('plan'));
+});

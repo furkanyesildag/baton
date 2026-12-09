@@ -1,9 +1,9 @@
 <div align="center">
 
-<a href="https://furkanyesildag.github.io/baton/"><img src="docs/assets/banner.svg" alt="baton: the team layer for AI coding agents" width="100%"></a>
+<a href="https://furkanyesildag.github.io/baton/"><img src="docs/assets/banner.png" alt="baton: put one coding agent in charge of the others. An org chart with an auditor, a lead on Claude Fable 5.2, and members on Codex, Gemini CLI, Antigravity and Claude" width="100%"></a>
 
 **Make Claude Code, Codex, Antigravity and Gemini CLI work as one team.**<br>
-Put any model in charge: a lead (say Claude Fable 5.2) plans the work and assigns it to GPT, Gemini or other Claude models. They message each other, share a task board, review each other's work and hand off unfinished sessions. You watch the whole team live in your terminal.<br>
+Put any model in charge: a lead (say Claude Fable 5.2) plans the work and assigns it to GPT, Gemini or other Claude models, and an optional auditor from another vendor checks the lead. They message each other, share a task board, review each other's work and hand off unfinished sessions. You watch the whole team live in your terminal.<br>
 Local-first · zero dependencies · MCP server included · MIT
 
 [![CI](https://github.com/furkanyesildag/baton/actions/workflows/ci.yml/badge.svg)](https://github.com/furkanyesildag/baton/actions/workflows/ci.yml)
@@ -75,6 +75,8 @@ This isn't a mock-up. Each of these was run end to end against **real Claude Cod
 | Scenario | Result |
 |---|---|
 | `baton team` with lead **claude-fable-5-2**, members **claude-sonnet-5-5** (builder) and **claude-haiku-5-5** (tester, reviewer) | lead planned 3 tasks, members built + tested + documented, lead asked for 1 fix, then **approved** · 2 rounds · 2 min 37 s · $1.50 · 16/16 tests pass |
+| `baton team --audit claude@claude-fable-5-2` (lead sonnet, builder haiku) | auditor approved, but flagged that nobody except the builder had run the tests, and that `wordCount(null)` returned 1 · $0.46. That led to the `check` mode. |
+| the next run, on that `null` finding, with `check` mode | the auditor ran `npm test` itself (28/28), confirmed the new tests would have failed before the fix, and approved · $0.34 |
 | `baton delegate claude "...is there a bug?"` (read) | found the bug; no files changed |
 | `baton delegate claude "fix it + add tests"` (write) | fixed it, wrote tests, ran `node --test` |
 | `baton work --as claude` on a board task | claimed it, did it, reported back to the creator's inbox |
@@ -117,7 +119,8 @@ How a run goes:
 1. **Plan.** The lead studies the repo (read-only) and returns a task plan: who does what, in which mode, and after which other tasks.
 2. **Execute.** Tasks run in waves on the shared bus. Independent tasks run in parallel, only one task edits files at a time, and each member gets the results of the tasks it depends on. Members can message each other and lease files while they work.
 3. **Review.** The lead reads the results and the real `git diff`, then answers `VERDICT: APPROVE` or `CHANGES` with follow-up tasks. Follow-ups run for up to `--rounds` extra rounds (default 1).
-4. **Report.** You get a full report in `.baton/runs/`, with cost per agent wherever the CLI reports it (Claude Code, Gemini CLI).
+4. **Audit (optional).** With `--audit codex@gpt-5.5` (or `--audit auto`, which picks a different vendor than the lead), an independent auditor reviews the goal, the members' reports, the real diff and the lead's sign-off. If it answers `CHANGES`, its findings go back to the lead, which plans and runs follow-ups. Then the auditor checks again, up to `--audit-rounds` times (default 1). If it still disagrees, the run ends as `audit-rejected` and the findings are in the report.
+5. **Report.** You get a full report in `.baton/runs/`, with cost per agent wherever the CLI reports it (Claude Code, Gemini CLI).
 
 Keep your org in `.baton/baton.json` and run it with `baton team "<goal>"` (or `--team <name>`):
 
@@ -126,6 +129,7 @@ Keep your org in `.baton/baton.json` and run it with `baton team "<goal>"` (or `
   "teams": {
     "default": {
       "lead": "claude@claude-fable-5-2",
+      "auditor": "codex@gpt-5.5",
       "members": [
         "backend=codex@gpt-5.5:API and database",
         { "name": "frontend", "agent": "gemini", "model": "gemini-3-pro", "role": "leads the UI sub-team",
@@ -301,7 +305,7 @@ tool_timeout_sec = 1800   # delegation can take minutes
 
 | Tool | Use it to |
 |---|---|
-| `baton_team` | run a whole team: lead + members on any vendors and models, plan → execute → review |
+| `baton_team` | run a whole team: lead + members on any vendors and models, plan → execute → review, optional `audit` |
 | `baton_delegate` | run another agent (optionally on a specific `model`) on a subtask and get its answer |
 | `baton_fanout` | ask several agents the same thing in parallel (`"codex@gpt-5.5"` works too) |
 | `baton_claim_files` · `baton_release_files` | lease files before editing so parallel agents never collide |
@@ -318,13 +322,14 @@ Resources: `baton://context`, `baton://handoff/latest`, `baton://tasks`.
 | Mode | Meaning | Claude Code | Codex | Antigravity | Gemini CLI |
 |---|---|---|---|---|---|
 | `read` *(default)* | inspect & answer only | edit tools removed (`--disallowedTools Edit,Write,…`) | `--sandbox read-only` | `--mode plan` | `--approval-mode default` |
+| `check` | inspect + run tests/linters/builds, never edit (team reviews and audits) | edit tools removed + test/lint/build commands allowed | `--sandbox read-only` | `--mode plan` | `--approval-mode default` |
 | `write` | edit files, run tests/linters | `acceptEdits` + test/lint/git-read commands | `--sandbox workspace-write` | `--mode accept-edits` | `auto_edit` |
 | `yolo` | anything, no approvals | `bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | `--mode auto` | `yolo` |
 
 - `yolo` **cannot be requested by an agent over MCP** unless you start the server with `BATON_ALLOW_YOLO=1`.
 - **No infinite agent loops:** delegation depth is tracked across processes (`BATON_DEPTH`, max 2 by default, `BATON_MAX_DEPTH` to change).
 - Timeouts on every run (`--timeout`, default 15 min); runs are logged on the bus and in `.baton/runs/`.
-- In a team, the lead only ever runs read-only. Read-only members only get read tasks, and only one task edits files at a time.
+- In a team, the lead and the auditor never edit files. The lead plans in `read` mode and reviews in `check` mode, and so does the auditor: they can run your tests and linters, so they don't have to take a member's "all tests pass" on trust. Read-only members only get read tasks, and only one task edits files at a time.
 - Handoffs redact API keys, tokens, DB passwords, JWTs and private keys, and stay git-ignored.
 - 100 % local: baton makes **no network calls** and uses **no LLM** of its own. Agents run with your own logins.
 
@@ -341,6 +346,16 @@ CLI flags drift. Override or add any agent in `.baton/baton.json`. This is also 
   }
 }
 ```
+
+## Similar projects
+
+baton isn't the only way to get agents working together. Here is how it relates to the projects it gets compared with most:
+
+- **[Claude Code agent teams](https://code.claude.com/docs/en/agent-teams).** A lead with teammates, a shared task list and a mailbox, but Claude models only. In baton the lead and every member can be any vendor's CLI, teams nest, and an auditor from another vendor can check the lead.
+- **[awslabs/cli-agent-orchestrator](https://github.com/awslabs/cli-agent-orchestrator).** A supervisor/worker setup across many CLIs, built on Python and tmux. baton is a single zero-dependency npm binary, with file leases, an org-chart view, handoffs and rules sync.
+- **[OrchestratorInc/agent-orchestrator](https://github.com/OrchestratorInc/agent-orchestrator)** and **[vibe-kanban](https://github.com/BloopAI/vibe-kanban).** GUI and Kanban workflows where a person or a main agent dispatches tasks into PRs. baton is terminal-native and local, and its agents talk to each other directly.
+- **[PAL `clink`](https://github.com/BeehiveInnovations/pal-mcp-server)** and **[codex-plugin-cc](https://github.com/openai/codex-plugin-cc).** One agent consults another. baton runs a persistent team with a task board, waves and review rounds.
+- **[ruler](https://github.com/intellectronica/ruler)** and **[rulesync](https://github.com/dyoshikawa/rulesync).** Dedicated, mature rules-sync tools. baton's `sync` covers the same ground for the agents it orchestrates.
 
 ## How is this different from…
 
@@ -374,6 +389,7 @@ CLI flags drift. Override or add any agent in `.baton/baton.json`. This is also 
 - [ ] `baton watch` — continuous handoff snapshots
 - [x] Live terminal dashboard (`baton top`)
 - [x] Hierarchical cross-vendor teams with per-agent models (`baton team`)
+- [x] Independent auditor that reviews the lead (`--audit`)
 - [ ] Align `spec/` with the interoperable-context standard once it exists
 
 ## Contributing

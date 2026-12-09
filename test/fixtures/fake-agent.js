@@ -25,7 +25,12 @@ function out(result, extra = {}) {
 
 if (prompt.includes('PLEASE_FAIL')) { process.stderr.write('boom\n'); process.exit(3); }
 if (prompt.includes('PLEASE_HANG')) setTimeout(() => {}, 60_000);
-else if (prompt.includes('split the goal into tasks for your team')) {
+else if (prompt.includes('INDEPENDENT AUDITOR')) {
+  // Auditor: rejects once if audit-changes exists, then approves.
+  const audits = Number(read('audits', '0'));
+  if (state) writeFileSync(join(state, 'audits'), String(audits + 1));
+  out(audits === 0 && read('audit-changes', '') ? 'VERDICT: CHANGES\n1. The empty string case is not handled.\n2. README example is wrong.' : 'VERDICT: APPROVE\nThe lead\'s review holds up.');
+} else if (prompt.includes('split the goal into tasks for your team')) {
   // Team lead, planning.
   out(`Here is my plan.\n\n\`\`\`json\n${read('plan.json', '{"tasks":[]}')}\n\`\`\``);
 } else if (/Round \d+ of your team's work is finished/.test(prompt)) {

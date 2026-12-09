@@ -25,11 +25,11 @@ const HELP = `${bold('baton')} ${dim(VERSION)} — context, handoffs and orchest
 ${bold('Orchestrate')} (agents working together — Claude Code · Codex · Antigravity · Gemini)
   baton team "<goal>"             A lead agent plans, assigns tasks to its team, reviews ⟲ follow-ups — live org chart
                                   ${dim('[--lead claude@claude-fable-5-2] [--members codex@gpt-5.5:backend,gemini@gemini-3-pro:tests]')}
-                                  ${dim('[--team <name from baton.json>] [--rounds 1] [--dry-run] [--no-ui] [--demo]')}
+                                  ${dim('[--audit codex@gpt-5.5|auto] [--audit-rounds 1] [--team <name>] [--rounds 1] [--dry-run] [--no-ui] [--demo]')}
   baton top                       Live dashboard: org chart, who does what, tasks, messages, cost   ${dim('[--once] [--replay <run>] [--demo]')}
   baton relay "<goal>"            Plan → implement → cross-review ⟲ fix, each step by a different agent
                                   ${dim('[--chain claude:plan,codex:implement,antigravity:review] [--rounds 2]')}
-  baton delegate <agent> "<task>" Run one agent headlessly and print its answer   ${dim('[--mode read|write|yolo] [--model m]')}
+  baton delegate <agent> "<task>" Run one agent headlessly and print its answer   ${dim('[--mode read|check|write|yolo] [--model m]')}
   baton fanout "<task>" --to a,b  Same task to several agents in parallel (second opinions, best-of-N)
   baton work --as <agent>         Run tasks assigned to <agent> on the board with its CLI   ${dim('[--loop]')}
   baton agents                    Who is on the bus + which agent CLIs are installed
@@ -333,7 +333,7 @@ const COMMANDS = {
   async team(args, cwd) {
     if (args.demo) return runDemo();
     const goal = args._.join(' ');
-    const team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members });
+    const team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members, audit: args.audit });
     const manifest = manifestOf(cwd);
     if (args['dry-run'] || !goal) {
       console.log(`${bold('Team')}\n${orgChart(team, manifest)}`);
@@ -347,6 +347,8 @@ const COMMANDS = {
       if (!plain) return;
       if (e.type === 'start') console.log(`${bold('Team')} ${dim(e.runId)}\n${orgChart(team, manifest)}\n`);
       if (e.type === 'lead') console.log(`${cyan('◆')} ${bold(e.lead)} ${e.status}`);
+      if (e.type === 'audit' && e.phase === 'start') console.log(`${cyan('◎')} ${bold(e.auditor)} auditing the lead's result${e.round > 1 ? ' again' : ''}`);
+      if (e.type === 'audit' && e.phase === 'end') console.log(`${e.verdict === 'APPROVE' ? green('✓') : e.ok ? yellow('!') : red('✗')} ${bold(e.auditor)} ${e.verdict || (e.ok ? 'no verdict' : 'failed')}`);
       if (e.type === 'task' && e.phase === 'start') console.log(`${cyan('▶')} ${e.task.busId} ${bold(e.member)} ${dim(`(${e.task.mode})`)} ${e.task.title}`);
       if (e.type === 'task' && e.phase === 'end') {
         console.log(`${e.task.status === 'done' ? green('✓') : red('✗')} ${e.task.busId} ${bold(e.member)} ${dim(`${Math.round((e.task.durationMs || 0) / 1000)}s`)}`);
@@ -356,7 +358,8 @@ const COMMANDS = {
     };
     let finished = false;
     let runId = null;
-    const job = runTeam(cwd, { goal, team, rounds, timeoutMs: timeout(args), from: args.as || 'human', onEvent: (e) => { if (e.type === 'start') runId = e.runId; lines(e); } })
+    const auditRounds = args['audit-rounds'] === undefined ? 1 : Number(args['audit-rounds']);
+    const job = runTeam(cwd, { goal, team, rounds, auditRounds, timeoutMs: timeout(args), from: args.as || 'human', onEvent: (e) => { if (e.type === 'start') runId = e.runId; lines(e); } })
       .finally(() => { finished = true; });
     if (ui) {
       while (!runId && !finished) await sleep(50);
@@ -365,11 +368,15 @@ const COMMANDS = {
       else console.log(frame);
     }
     const res = await job;
-    const color = { approved: green, done: green, 'changes-requested': yellow, failed: red }[res.status] || String;
-    console.log(`\n${bold('Result:')} ${color(res.status)}${res.costUsd ? dim(` · $${res.costUsd.toFixed(2)}`) : ''}${res.report ? dim(`  · report: ${res.report.replace(cwd + '/', '')}`) : ''}`);
+    const color = { approved: green, done: green, 'changes-requested': yellow, failed: red, 'audit-rejected': red }[res.status] || String;
+    console.log(`\n${bold('Result:')} ${color(res.status)}${res.audit ? dim(` · audit by ${res.audit.auditor}: ${res.audit.verdict || 'none'}`) : ''}${res.costUsd ? dim(` · $${res.costUsd.toFixed(2)}`) : ''}${res.report ? dim(`  · report: ${res.report.replace(cwd + '/', '')}`) : ''}`);
     const summary = previewLines(String(res.review || '').replace(/^VERDICT:.*\n?/, ''), 6, 110);
     if (summary.length) console.log(summary.map((l) => `  ${l}`).join('\n'));
-    if (res.status === 'failed') process.exitCode = 1;
+    if (res.audit?.verdict === 'CHANGES') {
+      const findings = previewLines(String(res.audit.output || '').replace(/^VERDICT:.*\n?/, ''), 5, 110);
+      console.log(`\n${bold('Auditor findings:')}\n${findings.map((l) => `  ${l}`).join('\n')}`);
+    }
+    if (['failed', 'audit-rejected'].includes(res.status)) process.exitCode = 1;
   },
 
   async top(args, cwd) {
