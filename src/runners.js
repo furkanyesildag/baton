@@ -1,0 +1,214 @@
+// Run coding agents headlessly — the engine behind delegate / fanout / relay / work.
+//
+// Each runner knows one CLI's non-interactive flags and how to pull the final answer
+// out of its output. Flags drift between releases, so every runner can be overridden
+// per-repo in .baton/baton.json:
+//
+//   "agents": { "codex": { "command": ["codex", "exec", "--sandbox", "workspace-write", "{prompt}"], "output": "text" } }
+
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+
+export const MODES = {
+  read: 'read-only: inspect and answer, do not modify files',
+  write: 'may edit files in the workspace (sandboxed / accept-edits)',
+  yolo: 'full autonomy: may run any command without approval',
+};
+
+const pick = (obj, ...keys) => {
+  for (const k of keys) if (obj && typeof obj[k] === 'string' && obj[k].trim()) return obj[k];
+  return null;
+};
+
+function lastJson(stdout) {
+  const t = stdout.trim();
+  try { return JSON.parse(t); } catch { /* maybe JSONL or banner + JSON */ }
+  const lines = t.split('\n').reverse();
+  for (const l of lines) { try { return JSON.parse(l); } catch { /* keep looking */ } }
+  const i = t.indexOf('{');
+  if (i >= 0) { try { return JSON.parse(t.slice(i)); } catch { /* give up */ } }
+  return null;
+}
+
+export const RUNNERS = {
+  claude: {
+    label: 'Claude Code',
+    bin: 'claude',
+    args: (prompt, mode) => ['-p', prompt, '--output-format', 'json',
+      '--permission-mode', { read: 'plan', write: 'acceptEdits', yolo: 'bypassPermissions' }[mode]],
+    parse(stdout) {
+      const j = lastJson(stdout);
+      if (!j) return { output: stdout.trim() };
+      return { output: pick(j, 'result', 'text') ?? stdout.trim(), isError: Boolean(j.is_error), session: j.session_id };
+    },
+  },
+  codex: {
+    label: 'Codex CLI',
+    bin: 'codex',
+    args(prompt, mode, ctx) {
+      ctx.outFile = join(ctx.tmp, 'last-message.txt');
+      const perms = mode === 'yolo'
+        ? ['--dangerously-bypass-approvals-and-sandbox']
+        : ['--sandbox', mode === 'write' ? 'workspace-write' : 'read-only'];
+      return ['exec', '--skip-git-repo-check', ...perms, '--output-last-message', ctx.outFile, prompt];
+    },
+    parse(stdout, ctx) {
+      const last = ctx.outFile && existsSync(ctx.outFile) ? readFileSync(ctx.outFile, 'utf8').trim() : '';
+      return { output: last || stdout.trim() };
+    },
+  },
+  antigravity: {
+    label: 'Antigravity CLI (agy)',
+    bin: 'agy',
+    args: (prompt, mode) => ['-p', prompt, '--output-format', 'json',
+      '--mode', { read: 'plan', write: 'accept-edits', yolo: 'auto' }[mode]],
+    parse(stdout) {
+      const j = lastJson(stdout);
+      if (!j) return { output: stdout.trim() };
+      return { output: pick(j, 'result', 'response', 'output', 'text', 'message', 'content') ?? stdout.trim(), isError: Boolean(j.is_error || j.error) };
+    },
+  },
+  gemini: {
+    label: 'Gemini CLI',
+    bin: 'gemini',
+    args: (prompt, mode) => ['-p', prompt, '--output-format', 'json',
+      '--approval-mode', { read: 'default', write: 'auto_edit', yolo: 'yolo' }[mode]],
+    parse(stdout) {
+      const j = lastJson(stdout);
+      if (!j) return { output: stdout.trim() };
+      return { output: pick(j, 'response', 'result', 'text') ?? stdout.trim(), isError: Boolean(j.error) };
+    },
+  },
+};
+
+export const RUNNER_IDS = Object.keys(RUNNERS);
+
+/** Is `bin` on PATH? (no shell, works on Windows too) */
+export function onPath(bin) {
+  if (bin.includes('/') || bin.includes('\\')) return existsSync(bin);
+  const exts = process.platform === 'win32' ? ['', '.cmd', '.exe', '.bat'] : [''];
+  return (process.env.PATH || '').split(delimiter).some((d) => d && exts.some((e) => existsSync(join(d, bin + e))));
+}
+
+/** Resolve a runner, applying any per-repo override from the manifest. */
+export function getRunner(agent, manifest = {}) {
+  const base = RUNNERS[agent];
+  const ov = manifest.agents?.[agent];
+  if (!base && !ov?.command) throw new Error(`Unknown agent "${agent}". Known: ${RUNNER_IDS.join(', ')} (or add one under "agents" in .baton/baton.json)`);
+  if (!ov?.command) return { id: agent, ...base };
+  const [bin, ...tmpl] = ov.command;
+  return {
+    id: agent,
+    label: ov.label || base?.label || agent,
+    bin,
+    args: (prompt, mode) => tmpl.map((a) => a.replace('{prompt}', prompt).replace('{mode}', mode)),
+    parse(stdout) {
+      const out = ov.output || 'text';
+      if (out.startsWith('json:')) {
+        const j = lastJson(stdout);
+        const v = out.slice(5).split('.').reduce((o, k) => (o == null ? o : o[k]), j);
+        return { output: typeof v === 'string' ? v : stdout.trim() };
+      }
+      return { output: stdout.trim() };
+    },
+  };
+}
+
+export function installedAgents(manifest = {}) {
+  const ids = [...new Set([...RUNNER_IDS, ...Object.keys(manifest.agents || {})])];
+  return ids.map((id) => {
+    const r = getRunner(id, manifest);
+    return { id, label: r.label, bin: r.bin, installed: onPath(r.bin) };
+  });
+}
+
+export const MAX_DEPTH = () => Number(process.env.BATON_MAX_DEPTH || 2);
+export const currentDepth = () => Number(process.env.BATON_DEPTH || 0);
+
+/** The brief every delegated agent gets. */
+export function delegatePrompt({ task, agent, from, mode = 'read', role, context }) {
+  return [
+    `You are ${agent}, working as a sub-agent in a multi-agent team coordinated by baton.`,
+    `${from ? `${from} delegated this to you.` : 'You were handed this task.'}${role ? ` Your role: ${role}.` : ''}`,
+    `Permissions: ${MODES[mode]}.`,
+    'Work in the current repository and follow its agent instructions (AGENTS.md / CLAUDE.md / GEMINI.md).',
+    "Don't ask questions — make reasonable assumptions and state them.",
+    '',
+    '<task>',
+    task.trim(),
+    '</task>',
+    context ? `\n<context>\n${context.trim()}\n</context>` : '',
+    '',
+    'End with a concise report: what you did, files changed, how you verified it, anything unresolved.',
+  ].filter((l) => l !== null).join('\n');
+}
+
+/**
+ * Run one agent to completion.
+ * @returns {Promise<{agent, ok, output, exitCode, durationMs, stderr, error?}>}
+ */
+export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart } = {}) {
+  const started = Date.now();
+  const depth = currentDepth();
+  const fail = (error) => Promise.resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error });
+  if (!MODES[mode]) return fail(`Unknown mode "${mode}" (read | write | yolo)`);
+  if (depth >= MAX_DEPTH()) return fail(`Refusing to delegate: nesting depth ${depth} reached BATON_MAX_DEPTH=${MAX_DEPTH()} (prevents agents delegating to each other forever).`);
+  let runner;
+  try { runner = getRunner(agent, manifest); } catch (e) { return fail(e.message); }
+
+  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'baton-run-')) };
+  const args = runner.args(prompt, mode, ctx);
+  const env = {
+    ...process.env,
+    BATON_DEPTH: String(depth + 1),
+    BATON_AGENT: agent,
+    BATON_ROOT: cwd,
+    ...(from ? { BATON_PARENT: from } : {}),
+  };
+
+  return new Promise((resolve) => {
+    const tryBins = process.platform === 'win32' ? [runner.bin, `${runner.bin}.cmd`] : [runner.bin];
+    const attempt = (i) => {
+      let stdout = '';
+      let stderr = '';
+      let timedOut = false;
+      const child = spawn(tryBins[i], args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+      onStart?.(child);
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill('SIGTERM');
+        setTimeout(() => child.kill('SIGKILL'), 5000).unref();
+      }, timeoutMs);
+      child.stdout.on('data', (d) => { stdout += d; });
+      child.stderr.on('data', (d) => { stderr += d; if (stderr.length > 200_000) stderr = stderr.slice(-100_000); });
+      child.on('error', (e) => {
+        clearTimeout(timer);
+        if (e.code === 'ENOENT' && i + 1 < tryBins.length) return attempt(i + 1);
+        rmSync(ctx.tmp, { recursive: true, force: true });
+        resolve({
+          agent, ok: false, output: '', exitCode: null, durationMs: Date.now() - started, stderr,
+          error: e.code === 'ENOENT' ? `\`${runner.bin}\` is not installed or not on PATH.` : e.message,
+        });
+      });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        let parsed;
+        try { parsed = runner.parse(stdout, ctx); } catch (e) { parsed = { output: stdout.trim(), isError: true, parseError: e.message }; }
+        rmSync(ctx.tmp, { recursive: true, force: true });
+        const ok = code === 0 && !timedOut && !parsed.isError;
+        resolve({
+          agent, ok, output: parsed.output || '', exitCode: code, durationMs: Date.now() - started,
+          stderr: stderr.trim().slice(-4000), session: parsed.session,
+          error: timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : ok ? undefined : (stderr.trim().split('\n').slice(-5).join('\n') || `exit code ${code}`),
+        });
+      });
+    };
+    attempt(0);
+  });
+}
+
+export function runMany(agents, promptFor, opts) {
+  return Promise.all(agents.map((a) => runAgent(a, promptFor(a), opts)));
+}

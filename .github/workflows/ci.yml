@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - run: node --test test/bundle.test.js test/mcp.test.js test/sessions.test.js
+      - run: node --test test/bundle.test.js test/mcp.test.js test/sessions.test.js test/orchestrate.test.js test/antigravity.test.js
       - name: Dogfood — agent files match .baton/
         if: matrix.os == 'ubuntu-latest'
         run: node bin/baton.js check

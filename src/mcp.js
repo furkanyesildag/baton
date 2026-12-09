@@ -1,34 +1,43 @@
 // A dependency-free MCP server (JSON-RPC 2.0 over stdio).
-// Lets any MCP-capable agent read the shared context, append memory, and
-// read/write handoffs — so agents can pass the baton to each other themselves.
+//
+// Run one per agent (Claude Code, Codex, Antigravity, Gemini, Cursor…). They all share
+// the repo's .baton/ — context, memory, handoffs and the agent bus — so agents can read
+// the same instructions, message each other, hand out tasks and delegate work to each
+// other's CLIs, regardless of vendor.
 
 import { createInterface } from 'node:readline';
 import { appendMemory, hasBundle, loadBundle, renderUnified } from './bundle.js';
+import { claimTask, completeTask, createTask, heartbeat, listAgents, listTasks, send, waitInbox } from './bus.js';
 import { buildHandoff, gitSnapshot, listHandoffs, readHandoff, renderHandoff, resumePrompt, saveHandoff } from './handoff.js';
+import { delegate, fanout, manifestOf } from './orchestrate.js';
+import { RUNNER_IDS, installedAgents } from './runners.js';
 import { resolveSession } from './sessions/index.js';
 import { VERSION } from './version.js';
 
 const SUPPORTED = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
-const TOOLS = [
+const str = (description, extra = {}) => ({ type: 'string', description, ...extra });
+const strs = (description) => ({ type: 'array', items: { type: 'string' }, description });
+const AGENT_ENUM = { type: 'string', description: `Agent to run: ${RUNNER_IDS.join(' | ')} (or a custom agent from .baton/baton.json).` };
+const MODE = str('read (default): may only inspect · write: may edit files in the workspace · yolo: unrestricted (needs BATON_ALLOW_YOLO=1).', { enum: ['read', 'write', 'yolo'] });
+
+export const TOOLS = [
+  // ---- context & memory
   {
     name: 'baton_get_context',
-    description: 'Get the shared project instructions, rules and memory that every coding agent in this repo should follow. Pass `path` to get only the rules that apply to that file.',
-    inputSchema: { type: 'object', properties: { path: { type: 'string', description: 'Optional repo-relative file path to filter scoped rules.' } } },
+    description: 'Get the shared project instructions, rules and memory that every coding agent in this repo follows. Pass `path` to get only the rules that apply to that file.',
+    inputSchema: { type: 'object', properties: { path: str('Optional repo-relative file path to filter scoped rules.') } },
   },
   {
     name: 'baton_remember',
-    description: 'Save a durable fact about this project (a convention, gotcha, command or decision) to shared memory so other agents and future sessions know it. One short sentence.',
-    inputSchema: {
-      type: 'object',
-      properties: { fact: { type: 'string' }, agent: { type: 'string', description: 'Your name, e.g. claude, codex, cursor.' } },
-      required: ['fact'],
-    },
+    description: 'Save a durable fact about this project (a convention, gotcha, command or decision) to shared memory so every agent and future session knows it. One short sentence.',
+    inputSchema: { type: 'object', properties: { fact: str('The fact.') }, required: ['fact'] },
   },
+  // ---- handoffs
   {
     name: 'baton_latest_handoff',
-    description: 'Read the most recent handoff left by a previous agent session in this repo: goal, progress, next steps, files touched. Call this at the start of a session to pick up unfinished work.',
-    inputSchema: { type: 'object', properties: { ref: { type: 'string', description: 'Optional handoff file name (or part of it). Defaults to the latest.' } } },
+    description: 'Read the most recent handoff left by a previous agent session in this repo: goal, progress, next steps, files touched. Call at the start of a session to pick up unfinished work.',
+    inputSchema: { type: 'object', properties: { ref: str('Optional handoff file name (or part of it).') } },
   },
   {
     name: 'baton_list_handoffs',
@@ -37,49 +46,165 @@ const TOOLS = [
   },
   {
     name: 'baton_read_session',
-    description: "Summarize another agent's most recent session in this repo (e.g. what Claude Code or Codex was doing) as a handoff, straight from its transcript. Use when the user says 'continue what <agent> was doing'.",
+    description: "Summarize another agent's most recent session in this repo (Claude Code, Codex or Antigravity) as a handoff, straight from its transcript/artifacts. Use when the user says 'continue what <agent> was doing'.",
     inputSchema: {
       type: 'object',
       properties: {
-        agent: { type: 'string', enum: ['claude', 'codex', 'auto'], description: 'Which agent\'s transcripts to read. Default: auto (most recent of any).' },
-        session: { type: 'string', description: 'Optional session id prefix.' },
+        agent: str('claude | codex | antigravity | auto (default: most recent of any).', { enum: ['claude', 'codex', 'antigravity', 'auto'] }),
+        session: str('Optional session id prefix.'),
       },
     },
   },
   {
     name: 'baton_write_handoff',
-    description: 'Before you stop (finished, blocked, or out of context/budget), write a handoff so the next agent — possibly a different tool — can continue. Be concrete: what was done, what is half-done, exact next steps, gotchas.',
+    description: 'Before you stop (finished, blocked, or out of context/budget), write a handoff so the next agent — possibly a different tool — can continue. Be concrete: what is done, what is half-done, exact next steps, gotchas.',
     inputSchema: {
       type: 'object',
       properties: {
-        agent: { type: 'string', description: 'Your name, e.g. claude, codex, cursor, gemini.' },
-        title: { type: 'string', description: 'Short title of the task.' },
-        goal: { type: 'string', description: 'What the user ultimately wants.' },
-        done: { type: 'array', items: { type: 'string' } },
-        in_progress: { type: 'array', items: { type: 'string' } },
-        next: { type: 'array', items: { type: 'string' }, description: 'Ordered, concrete next steps.' },
-        files: { type: 'array', items: { type: 'string' }, description: 'Key files touched or to look at.' },
-        notes: { type: 'string', description: 'Gotchas, decisions, failing tests, open questions.' },
+        title: str('Short title of the task.'),
+        goal: str('What the user ultimately wants.'),
+        done: strs('Completed items.'),
+        in_progress: strs('Half-done items.'),
+        next: strs('Ordered, concrete next steps.'),
+        files: strs('Key files touched or to look at.'),
+        notes: str('Gotchas, decisions, failing tests, open questions.'),
       },
-      required: ['agent', 'title', 'goal', 'next'],
+      required: ['title', 'goal', 'next'],
+    },
+  },
+  // ---- team: presence & messaging
+  {
+    name: 'baton_agents',
+    description: 'See your team: which agents are active on this repo\'s bus (and when last seen), and which agent CLIs are installed and can be delegated to. Also tells you your own name on the bus.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'baton_send',
+    description: 'Send a message to another agent working on this repo (e.g. "codex", "antigravity", "claude") or to everyone ("*"). Use for coordination: announce what you are changing, ask a question, share a finding.',
+    inputSchema: {
+      type: 'object',
+      properties: { to: str('Recipient agent name, or "*" for everyone.'), text: str('Message.'), thread: str('Optional thread id to group a conversation.') },
+      required: ['to', 'text'],
+    },
+  },
+  {
+    name: 'baton_inbox',
+    description: 'Read messages sent to you (or to everyone) since you last checked. Set wait_seconds to block until a message arrives — use it to wait for another agent\'s reply.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        wait_seconds: { type: 'number', description: 'Long-poll up to this many seconds (0–600, default 0).' },
+        peek: { type: 'boolean', description: "Don't mark messages as read." },
+      },
+    },
+  },
+  // ---- team: task board
+  {
+    name: 'baton_task_create',
+    description: 'Post a task on the shared task board, optionally assigned to a specific agent and depending on other tasks. Workers (`baton work --as <agent>`) or interactive agents pick tasks up with baton_task_claim. Use this to split a big job across agents.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: str('Short, imperative title.'),
+        description: str('Everything the assignee needs: context, acceptance criteria, files.'),
+        assignee: str('Agent that should do it (claude, codex, antigravity, gemini…). Omit for anyone.'),
+        depends_on: strs('Task ids that must be done first, e.g. ["T1"].'),
+        mode: MODE,
+      },
+      required: ['title'],
+    },
+  },
+  {
+    name: 'baton_task_list',
+    description: 'List tasks on the shared board with status (open, claimed, done, failed), assignee and results.',
+    inputSchema: { type: 'object', properties: { status: str('Filter by status.', { enum: ['open', 'claimed', 'done', 'failed'] }) } },
+  },
+  {
+    name: 'baton_task_claim',
+    description: 'Claim a task to work on: a specific id, or the next open task assigned to you (or unassigned) whose dependencies are done.',
+    inputSchema: { type: 'object', properties: { id: str('Optional task id.') } },
+  },
+  {
+    name: 'baton_task_complete',
+    description: 'Mark a task you worked on as done (or failed) with a result summary. The task creator is notified.',
+    inputSchema: {
+      type: 'object',
+      properties: { id: str('Task id.'), result: str('What you did / found, files changed, how verified.'), failed: { type: 'boolean' } },
+      required: ['id', 'result'],
+    },
+  },
+  // ---- team: synchronous delegation
+  {
+    name: 'baton_delegate',
+    description: 'Run another coding agent headlessly on a subtask and get its final answer back — e.g. ask Codex to implement something, Antigravity to review your diff, or Claude to write tests. Runs in this repo. Blocks until the agent finishes (can take minutes).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent: AGENT_ENUM,
+        task: str('Self-contained task description, with acceptance criteria.'),
+        mode: MODE,
+        timeout_seconds: { type: 'number', description: 'Default 900.' },
+      },
+      required: ['agent', 'task'],
+    },
+  },
+  {
+    name: 'baton_fanout',
+    description: 'Run the same task on several agents in parallel and get all answers — for second opinions, independent reviews, or best-of-N proposals across vendors.',
+    inputSchema: {
+      type: 'object',
+      properties: { agents: { type: 'array', items: AGENT_ENUM }, task: str('The task.'), mode: MODE, timeout_seconds: { type: 'number' } },
+      required: ['agents', 'task'],
     },
   },
 ];
 
-function root() {
-  return process.env.BATON_ROOT || process.cwd();
+// ------------------------------------------------------------------ identity
+
+export function canonicalAgent(clientName = '') {
+  const n = clientName.toLowerCase();
+  if (/claude/.test(n)) return 'claude';
+  if (/codex/.test(n)) return 'codex';
+  if (/antigravity|\bagy\b|jetski/.test(n)) return 'antigravity';
+  if (/gemini/.test(n)) return 'gemini';
+  if (/cursor/.test(n)) return 'cursor';
+  if (/windsurf|cascade/.test(n)) return 'windsurf';
+  if (/copilot|vscode|visual studio code/.test(n)) return 'copilot';
+  return n.replace(/[^a-z0-9_-]+/g, '-').replace(/^-|-$/g, '') || 'agent';
 }
 
+const session = { agent: process.env.BATON_AGENT || null };
+const root = () => process.env.BATON_ROOT || process.cwd();
+const me = () => session.agent || 'agent';
 const text = (t) => ({ content: [{ type: 'text', text: t }] });
 
-export function callTool(name, args = {}, cwd = root()) {
+function fmtRun(r) {
+  const head = `## ${r.agent} — ${r.ok ? 'done' : 'FAILED'} (${Math.round(r.durationMs / 1000)}s)`;
+  return r.ok ? `${head}\n\n${r.output || '(no output)'}` : `${head}\n\n${r.error}${r.output ? `\n\n${r.output}` : ''}`;
+}
+
+function checkMode(mode) {
+  if (mode === 'yolo' && process.env.BATON_ALLOW_YOLO !== '1') {
+    throw new Error('mode "yolo" is disabled. The user can enable it by setting BATON_ALLOW_YOLO=1 for the baton MCP server. Use "write" instead.');
+  }
+  return mode || 'read';
+}
+
+function fmtTask(t) {
+  const who = t.claimedBy ? ` · ${t.claimedBy}` : t.assignee ? ` · for ${t.assignee}` : '';
+  const deps = t.dependsOn?.length ? ` · after ${t.dependsOn.join(', ')}` : '';
+  return `- **${t.id}** [${t.status}] ${t.title}${who}${deps}${t.result ? `\n  ↳ ${t.result.split('\n')[0].slice(0, 200)}` : ''}`;
+}
+
+export async function callTool(name, args = {}, ctx = {}) {
+  const cwd = ctx.cwd || root();
   switch (name) {
     case 'baton_get_context': {
       if (!hasBundle(cwd)) return text('No .baton/ bundle in this repo yet (the user can run `baton init`). Fall back to AGENTS.md / CLAUDE.md if present.');
       return text(renderUnified(loadBundle(cwd), { filePath: args.path }));
     }
     case 'baton_remember': {
-      const r = appendMemory(cwd, args.fact, args.agent || 'agent');
+      const r = appendMemory(cwd, args.fact, me());
       return text(r.added ? `Remembered: ${r.text}` : `Already known: ${r.text}`);
     }
     case 'baton_latest_handoff': {
@@ -96,19 +221,18 @@ export function callTool(name, args = {}, cwd = root()) {
     }
     case 'baton_write_handoff': {
       const snap = gitSnapshot(cwd);
-      const plan = [
-        ...(args.done || []).map((t) => ({ text: t, status: 'completed' })),
-        ...(args.in_progress || []).map((t) => ({ text: t, status: 'in_progress' })),
-      ];
       const h = {
-        from: args.agent || 'agent',
+        from: me(),
         title: args.title,
         created: new Date().toISOString(),
         branch: snap?.branch || null,
         status: (args.in_progress?.length || args.next?.length) ? 'in_progress' : 'done',
         goal: args.goal,
         requests: [],
-        plan,
+        plan: [
+          ...(args.done || []).map((t) => ({ text: t, status: 'completed' })),
+          ...(args.in_progress || []).map((t) => ({ text: t, status: 'in_progress' })),
+        ],
         next: args.next || [],
         files: (args.files || []).map((f) => ({ file: f, edits: null, uncommitted: snap ? snap.dirty.has(f) : null })),
         commands: [],
@@ -116,7 +240,57 @@ export function callTool(name, args = {}, cwd = root()) {
         notes: args.notes || '',
       };
       const path = saveHandoff(cwd, renderHandoff(h), h);
+      send(cwd, { from: me(), to: '*', kind: 'status', text: `Handoff written: ${h.title}` });
       return text(`Handoff saved to ${path}. The next agent can load it with baton_latest_handoff or \`baton resume\`.`);
+    }
+    case 'baton_agents': {
+      const team = listAgents(cwd);
+      const cli = installedAgents(manifestOf(cwd));
+      const lines = [`You are **${me()}** on the baton bus.`, '', '**Active on this repo:**'];
+      lines.push(...(team.length ? team.map((a) => `- ${a.name}${a.name === me() ? ' (you)' : ''} — ${a.online ? 'online' : 'idle'}, last seen ${a.lastSeen}`) : ['- (nobody yet)']));
+      lines.push('', '**Can be delegated to (CLI on PATH):**');
+      lines.push(...cli.map((a) => `- ${a.id} (${a.label}) — ${a.installed ? 'installed' : `not installed (\`${a.bin}\`)`}`));
+      return text(lines.join('\n'));
+    }
+    case 'baton_send': {
+      const m = send(cwd, { from: me(), to: args.to || '*', text: args.text, thread: args.thread });
+      return text(`Sent #${m.seq} to ${m.to}.`);
+    }
+    case 'baton_inbox': {
+      const msgs = await waitInbox(cwd, me(), Number(args.wait_seconds) || 0, { peek: Boolean(args.peek), signal: ctx.signal });
+      if (!msgs.length) return text('No new messages.');
+      return text(msgs.map((m) => `**#${m.seq} ${m.from} → ${m.to}** (${m.kind}, ${m.ts})${m.thread ? ` [${m.thread}]` : ''}\n${m.text}`).join('\n\n'));
+    }
+    case 'baton_task_create': {
+      const t = createTask(cwd, { title: args.title, description: args.description, assignee: args.assignee, dependsOn: args.depends_on || [], mode: args.mode ? checkMode(args.mode) : undefined, from: me() });
+      return text(`Created ${t.id}${t.assignee ? ` for ${t.assignee}` : ''}. A worker can run it with \`baton work --as ${t.assignee || '<agent>'}\`, or an agent can claim it with baton_task_claim.`);
+    }
+    case 'baton_task_list': {
+      const ts = listTasks(cwd, { status: args.status });
+      return text(ts.length ? ts.map(fmtTask).join('\n') : 'No tasks.');
+    }
+    case 'baton_task_claim': {
+      const t = claimTask(cwd, me(), args.id);
+      if (!t) return text('Nothing to claim right now.');
+      return text(`You claimed **${t.id}: ${t.title}**\n\n${t.description || ''}\n\nWhen finished, call baton_task_complete with id "${t.id}".`);
+    }
+    case 'baton_task_complete': {
+      const t = completeTask(cwd, me(), args.id, { result: args.result, failed: Boolean(args.failed) });
+      return text(`${t.id} marked ${t.status}. ${t.createdBy} has been notified.`);
+    }
+    case 'baton_delegate': {
+      const mode = checkMode(args.mode);
+      const r = await delegate(cwd, {
+        agent: args.agent, task: args.task, mode, from: me(),
+        timeoutMs: (Number(args.timeout_seconds) || 900) * 1000,
+        onStart: (child) => ctx.signal?.addEventListener('abort', () => child.kill('SIGTERM'), { once: true }),
+      });
+      return { ...text(fmtRun(r)), isError: !r.ok };
+    }
+    case 'baton_fanout': {
+      const mode = checkMode(args.mode);
+      const rs = await fanout(cwd, { agents: args.agents || [], task: args.task, mode, from: me(), timeoutMs: (Number(args.timeout_seconds) || 900) * 1000 });
+      return text(rs.map(fmtRun).join('\n\n---\n\n'));
     }
     default:
       throw Object.assign(new Error(`Unknown tool: ${name}`), { code: -32602 });
@@ -126,35 +300,50 @@ export function callTool(name, args = {}, cwd = root()) {
 const RESOURCES = [
   { uri: 'baton://context', name: 'Project context', mimeType: 'text/markdown', description: 'Shared instructions, rules and memory.' },
   { uri: 'baton://handoff/latest', name: 'Latest handoff', mimeType: 'text/markdown', description: 'Where the last agent session left off.' },
+  { uri: 'baton://tasks', name: 'Task board', mimeType: 'text/markdown', description: 'Shared multi-agent task board.' },
 ];
 
 function readResource(uri, cwd = root()) {
   if (uri === 'baton://context') return hasBundle(cwd) ? renderUnified(loadBundle(cwd)) : 'No .baton/ bundle.';
   if (uri === 'baton://handoff/latest') return readHandoff(cwd)?.markdown || 'No handoffs yet.';
+  if (uri === 'baton://tasks') return listTasks(cwd).map(fmtTask).join('\n') || 'No tasks.';
   throw Object.assign(new Error(`Unknown resource: ${uri}`), { code: -32002 });
 }
 
-export function handle(msg) {
+const INSTRUCTIONS = `baton connects you with the other coding agents on this repo (Claude Code, Codex, Antigravity, Gemini, Cursor…).
+- Session start: call baton_latest_handoff and baton_inbox; call baton_get_context if you lack project instructions.
+- Save durable learnings with baton_remember.
+- Need help or a second opinion? baton_delegate (one agent, waits for the answer) or baton_fanout (several in parallel).
+- Big job? Split it with baton_task_create (assign to agents), then follow progress with baton_task_list / baton_inbox.
+- Before stopping with unfinished work, call baton_write_handoff.`;
+
+export async function handle(msg, ctx = {}) {
   const { id, method, params = {} } = msg;
   switch (method) {
-    case 'initialize':
+    case 'initialize': {
+      if (!session.agent) session.agent = canonicalAgent(params.clientInfo?.name);
+      try { heartbeat(root(), me(), { client: params.clientInfo?.name || null, via: 'mcp', pid: process.pid }); } catch { /* read-only fs etc. */ }
       return {
         protocolVersion: SUPPORTED.includes(params.protocolVersion) ? params.protocolVersion : SUPPORTED[0],
         capabilities: { tools: {}, resources: {} },
         serverInfo: { name: 'baton', version: VERSION },
-        instructions: 'baton shares context between coding agents. At session start call baton_latest_handoff (and baton_get_context if you lack project instructions). Save durable learnings with baton_remember. Before stopping with unfinished work, call baton_write_handoff.',
+        instructions: INSTRUCTIONS,
       };
+    }
     case 'ping': return {};
     case 'tools/list': return { tools: TOOLS };
     case 'tools/call':
-      try { return callTool(params.name, params.arguments || {}); }
-      catch (e) {
+      try {
+        try { heartbeat(root(), me()); } catch { /* ignore */ }
+        return await callTool(params.name, params.arguments || {}, ctx);
+      } catch (e) {
         if (e.code === -32602) throw e;
         return { ...text(`Error: ${e.message}`), isError: true };
       }
     case 'resources/list': return { resources: RESOURCES };
     case 'resources/read': return { contents: [{ uri: params.uri, mimeType: 'text/markdown', text: readResource(params.uri) }] };
     case 'prompts/list': return { prompts: [] };
+    case 'notifications/cancelled': ctx.cancel?.(params.requestId); return undefined;
     default:
       if (id === undefined) return undefined; // notification
       throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 });
@@ -163,20 +352,40 @@ export function handle(msg) {
 
 export function serve({ input = process.stdin, output = process.stdout } = {}) {
   const rl = createInterface({ input, crlfDelay: Infinity });
-  const send = (o) => output.write(JSON.stringify(o) + '\n');
+  const send_ = (o) => output.write(JSON.stringify(o) + '\n');
+  const inflight = new Map();
+  const pending = new Set();
+  const cancel = (reqId) => inflight.get(reqId)?.abort();
+
+  const run = async (m) => {
+    const ac = new AbortController();
+    if (m.id !== undefined) inflight.set(m.id, ac);
+    // Keep long tool calls (delegation, inbox waits) alive on clients that reset timeouts on progress.
+    const token = m.params?._meta?.progressToken;
+    let n = 0;
+    const ticker = token !== undefined
+      ? setInterval(() => send_({ jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: token, progress: ++n, message: 'working…' } }), 10_000)
+      : null;
+    try {
+      const result = await handle(m, { signal: ac.signal, cancel });
+      if (m.id !== undefined && result !== undefined && !ac.signal.aborted) send_({ jsonrpc: '2.0', id: m.id, result });
+    } catch (e) {
+      if (m.id !== undefined) send_({ jsonrpc: '2.0', id: m.id, error: { code: e.code || -32603, message: e.message } });
+    } finally {
+      if (ticker) clearInterval(ticker);
+      inflight.delete(m.id);
+    }
+  };
+
   rl.on('line', (line) => {
     if (!line.trim()) return;
     let msg;
-    try { msg = JSON.parse(line); } catch { send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); return; }
-    const batch = Array.isArray(msg) ? msg : [msg];
-    for (const m of batch) {
-      try {
-        const result = handle(m);
-        if (m.id !== undefined && result !== undefined) send({ jsonrpc: '2.0', id: m.id, result });
-      } catch (e) {
-        if (m.id !== undefined) send({ jsonrpc: '2.0', id: m.id, error: { code: e.code || -32603, message: e.message } });
-      }
+    try { msg = JSON.parse(line); } catch { send_({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); return; }
+    for (const m of Array.isArray(msg) ? msg : [msg]) {
+      const p = run(m);
+      pending.add(p);
+      p.finally(() => pending.delete(p));
     }
   });
-  return new Promise((resolve) => rl.on('close', resolve));
+  return new Promise((resolve) => rl.on('close', async () => { await Promise.allSettled([...pending]); resolve(); }));
 }

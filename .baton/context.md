@@ -1,6 +1,6 @@
 # baton
 
-Pass the baton between coding agents: one portable context (`.baton/`) rendered into every agent's native instruction files, plus session handoffs read from Claude Code / Codex transcripts, plus an MCP server.
+The team layer for AI coding agents: one portable context (`.baton/`) rendered into every agent's native instruction files, session handoffs (Claude Code / Codex transcripts, Antigravity brain artifacts), a file-based agent bus (messages + task board), headless orchestration across vendors (delegate / fanout / relay / work), and an MCP server exposing all of it.
 
 ## Commands
 
@@ -15,7 +15,10 @@ Pass the baton between coding agents: one portable context (`.baton/`) rendered 
 - `src/ops.js` — init / sync / check / import
 - `src/sessions/` — transcript readers (normalized event model in `common.js`)
 - `src/handoff.js` — build/render/store handoffs; `src/redact.js` — secret redaction
-- `src/mcp.js` — dependency-free MCP stdio server; `src/cli.js` — CLI
+- `src/bus.js` — agent bus: lock, messages, cursors, presence, task board
+- `src/runners.js` — headless runners per CLI (flags per mode), custom runners, depth guard
+- `src/orchestrate.js` — delegate / fanout / relay (roles, verdict loop) / work
+- `src/mcp.js` — dependency-free async MCP stdio server; `src/cli.js` — CLI
 - `spec/` — the bundle format spec + JSON schema
 
 ## Conventions
@@ -24,3 +27,5 @@ Pass the baton between coding agents: one portable context (`.baton/`) rendered 
 - Never overwrite a file a human wrote or edited; back up before replacing.
 - Anything derived from transcripts must go through `redact()` before it is written.
 - Test fixtures must be synthetic — never commit real transcripts.
+- Orchestration tests use `test/fixtures/fake-agent.js` via custom runners; never call real agent CLIs in tests.
+- Every bus state change goes through `transact()` (lock held).

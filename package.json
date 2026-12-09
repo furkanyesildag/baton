@@ -1,7 +1,7 @@
 {
   "name": "baton-ctx",
-  "version": "0.1.0",
-  "description": "Pass the baton between coding agents: one portable context for Claude Code, Codex, Cursor, Gemini CLI & Copilot, plus session handoffs when you switch tools.",
+  "version": "0.2.0",
+  "description": "The team layer for AI coding agents: Claude Code, Codex, Antigravity and Gemini CLI share one context, message each other, split tasks, delegate and review each other headlessly, and hand off sessions. Zero dependencies, MCP server included.",
   "type": "module",
   "bin": {
     "baton": "bin/baton.js"
@@ -10,6 +10,7 @@
     "bin",
     "src",
     "spec",
+    "llms.txt",
     "README.md",
     "LICENSE"
   ],
@@ -17,7 +18,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "node --test test/bundle.test.js test/mcp.test.js test/sessions.test.js test/orchestrate.test.js test/antigravity.test.js",
     "check": "node bin/baton.js --version"
   },
   "keywords": [
@@ -32,7 +33,15 @@
     "claude-md",
     "mcp",
     "context",
-    "handoff"
+    "handoff",
+    "antigravity",
+    "agy",
+    "multi-agent",
+    "orchestration",
+    "agent-to-agent",
+    "subagents",
+    "code-review",
+    "model-context-protocol"
   ],
   "repository": {
     "type": "git",

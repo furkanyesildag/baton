@@ -14,7 +14,7 @@ import { matchAny } from './util/glob.js';
 
 export const SPEC_VERSION = '0.1';
 export const BATON_DIR = '.baton';
-export const DEFAULT_TARGETS = ['claude', 'agents', 'cursor', 'gemini', 'copilot'];
+export const DEFAULT_TARGETS = ['claude', 'agents', 'cursor', 'gemini', 'copilot', 'antigravity'];
 
 export const bundlePath = (root, ...p) => join(root, BATON_DIR, ...p);
 
@@ -66,10 +66,25 @@ export function saveBundle(root, { manifest, context, rules = [], memory }) {
 
 export function writeRule(root, r) {
   const fm = { description: r.description || undefined, globs: r.globs?.length ? r.globs : undefined };
-  if (r.globs?.length) fm.always = Boolean(r.always);
+  if (r.globs?.length || !r.always) fm.always = Boolean(r.always);
   const body = r.body.trim() + '\n';
   const text = Object.values(fm).some((v) => v !== undefined) ? withFrontmatter(fm, body) : body;
   writeText(bundlePath(root, 'rules', `${r.name}.md`), text);
+}
+
+const IGNORED = ['handoffs/', 'backup/', 'bus/', 'runs/'];
+
+/** Keep private/runtime state (handoffs, bus, run reports, backups) out of git. Idempotent. */
+export function ensureIgnored(root) {
+  const p = bundlePath(root, '.gitignore');
+  const cur = readText(p);
+  if (cur == null) {
+    writeText(p, '# Runtime state: handoffs may contain prompts, the bus holds agent messages.\n# Remove a line to commit that folder.\n' + IGNORED.join('\n') + '\n');
+    return;
+  }
+  const lines = new Set(cur.split(/\r?\n/).map((l) => l.trim()));
+  const missing = IGNORED.filter((l) => !lines.has(l));
+  if (missing.length) writeText(p, cur.replace(/\s*$/, '\n') + missing.join('\n') + '\n');
 }
 
 export function newManifest(targets = DEFAULT_TARGETS) {
@@ -131,9 +146,11 @@ export function renderUnified(bundle, { scoped = true, memory = true, filePath }
   if (bundle.context) parts.push(bundle.context);
   const rules = filePath ? rulesFor(bundle, filePath) : bundle.rules;
   for (const r of rules) {
-    if (!r.always && !scoped) continue;
+    if (!r.always && r.globs.length && !scoped) continue;
     const title = r.description || titleCase(r.name);
-    const scope = r.always ? '' : `\n\n_Applies to: ${r.globs.map((g) => `\`${g}\``).join(', ')}_`;
+    const scope = r.always ? ''
+      : r.globs.length ? `\n\n_Applies to: ${r.globs.map((g) => `\`${g}\``).join(', ')}_`
+        : '\n\n_Apply when relevant to the task._';
     parts.push(`## ${title}${scope}\n\n${demoteHeadings(r.body)}`);
   }
   if (memory && bundle.memory.length) {

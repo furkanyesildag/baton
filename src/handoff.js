@@ -3,7 +3,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { isAbsolute, join } from 'node:path';
-import { BATON_DIR, SPEC_VERSION } from './bundle.js';
+import { BATON_DIR, SPEC_VERSION, ensureIgnored } from './bundle.js';
 import { redact } from './redact.js';
 import { agentLabel } from './sessions/index.js';
 import { parseFrontmatter, withFrontmatter } from './util/frontmatter.js';
@@ -101,7 +101,7 @@ export function buildHandoff(session, opts = {}) {
     commands: dedup,
     lastWords: lastAssistant?.text || '',
     git: snapshot ? { head: snapshot.head, status: snapshot.status, diffStat: snapshot.diffStat } : null,
-    notes: opts.notes || '',
+    notes: [opts.notes, session.notes].filter(Boolean).join('\n\n'),
     stats: {
       prompts: users.length,
       edits: ev.filter((e) => e.kind === 'edit').length,
@@ -181,7 +181,7 @@ export function resumePrompt(handoffMarkdown) {
 
 export function saveHandoff(root, markdown, h) {
   const dir = handoffDir(root);
-  ensureBatonIgnore(root);
+  ensureIgnored(root);
   const stamp = (h.created || new Date().toISOString()).replace(/[:.]/g, '-').replace(/-\d{3}Z$/, 'Z');
   let file = `${stamp}-${h.from}-${slugify(h.title, 40)}.md`;
   for (let i = 2; exists(join(dir, file)); i++) file = file.replace(/(-\d+)?\.md$/, `-${i}.md`);
@@ -207,8 +207,4 @@ export function readHandoff(root, ref) {
   return h ? { ...h, markdown: readText(h.path) } : null;
 }
 
-/** Handoffs can contain prompts; keep them out of git unless the user opts in. */
-export function ensureBatonIgnore(root) {
-  const p = join(root, BATON_DIR, '.gitignore');
-  if (!exists(p)) writeText(p, '# Session handoffs may contain prompts and paths. Remove "handoffs/" to commit them.\nhandoffs/\nbackup/\n');
-}
+export { ensureIgnored as ensureBatonIgnore } from './bundle.js';

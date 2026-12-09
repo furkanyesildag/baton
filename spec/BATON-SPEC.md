@@ -111,3 +111,47 @@ Renderers SHOULD stamp every generated file with a marker comment containing a h
 ```
 
 placed after any frontmatter. A renderer MUST NOT overwrite a file that lacks the marker, or whose content no longer matches its hash (i.e. was edited by hand), without explicit user consent.
+
+## 8. Agent bus — `bus/` (runtime, not committed)
+
+A local, file-based channel that lets agents from different vendors coordinate on the same repository without a daemon.
+
+```
+.baton/bus/
+  messages.jsonl   append-only log
+  state.json       { "seq": 12, "cursors": {"codex": 9}, "agents": {…}, "tasks": […] }
+  .lock/           mutex directory (created with atomic mkdir; stale after 10 s)
+```
+
+**Messages** — one JSON object per line:
+
+```json
+{ "seq": 7, "ts": "2026-12-09T14:02:11Z", "from": "claude", "to": "codex", "kind": "message", "text": "Can you take the API?", "thread": "checkout" }
+```
+
+- `seq` is a strictly increasing integer assigned under the lock.
+- `to` is an agent name or `"*"` (everyone).
+- `kind` is one of `message`, `task`, `status`, `result`.
+- A reader's unread messages are those with `seq` greater than its cursor, addressed to it or to `"*"`, and not sent by it.
+
+**Agent names** are lower-case identifiers. Implementations SHOULD use `claude`, `codex`, `antigravity`, `gemini`, `cursor`, `copilot` and `windsurf` for those products, so that messages are routed consistently across tools. A human acting from the CLI is `human` unless they say otherwise.
+
+**Tasks** live in `state.json`:
+
+```json
+{ "id": "T2", "title": "Implement API", "description": "…", "assignee": "codex", "createdBy": "claude",
+  "dependsOn": ["T1"], "mode": "write", "status": "open", "claimedBy": null, "result": null, "created": "…", "updated": "…" }
+```
+
+`status` moves `open → claimed → done | failed`, and a claimed task can go back to `open` if it is released. An agent may claim a task only if the task is open, is assigned to that agent or to nobody, and all of its `dependsOn` tasks are `done`. Creating, claiming, completing and releasing a task each append a bus message. Completion messages are addressed to the task's creator.
+
+All state changes MUST happen while holding the lock, and readers MUST tolerate partial trailing lines in `messages.jsonl`.
+
+## 9. Delegation
+
+A tool that runs another agent on behalf of an agent ("delegation") SHOULD:
+
+- pass the run's permission level as one of `read`, `write` or `yolo`, and never escalate past what the requesting user allowed;
+- set `BATON_DEPTH` in the child's environment to the parent's depth plus one, and refuse to run once a maximum depth is reached (default 2);
+- set `BATON_AGENT` to the child's agent name, so the child's own baton server identifies it correctly on the bus;
+- record the request and the result as bus messages.

@@ -2,7 +2,10 @@ import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { appendMemory, hasBundle, loadBundle, renderUnified } from './bundle.js';
 import { buildHandoff, listHandoffs, readHandoff, renderHandoff, resumePrompt, saveHandoff } from './handoff.js';
+import { completeTask, createTask, inbox, listAgents, listTasks, readLog, send, sleep, waitInbox } from './bus.js';
 import { serve } from './mcp.js';
+import { ROLES, defaultChain, delegate, fanout, manifestOf, parseChain, relay, work } from './orchestrate.js';
+import { installedAgents } from './runners.js';
 import { checkBundle, importFiles, initBundle, syncBundle } from './ops.js';
 import { agentLabel, listSessions, resolveSession } from './sessions/index.js';
 import { TARGETS, TARGET_IDS } from './targets.js';
@@ -12,37 +15,52 @@ const tty = process.stdout.isTTY && !process.env.NO_COLOR;
 const c = (code) => (s) => (tty ? `\x1b[${code}m${s}\x1b[0m` : String(s));
 const bold = c(1); const dim = c(2); const green = c(32); const yellow = c(33); const red = c(31); const cyan = c(36);
 
-const HELP = `${bold('baton')} ${dim(VERSION)} — pass the baton between coding agents
+const HELP = `${bold('baton')} ${dim(VERSION)} — context, handoffs and orchestration for coding agents
 
-${bold('Context')} (one source of truth → every agent's native file)
-  baton init                 Import CLAUDE.md, AGENTS.md, Cursor/Copilot/Windsurf rules… into .baton/
-  baton sync                 Regenerate all agent files from .baton/  ${dim('[--force] [--dry-run]')}
-  baton check                Exit 1 if agent files drifted from .baton/ (for CI / pre-commit)
-  baton import <file…>       Pull hand edits from an agent file back into .baton/
-  baton remember "<fact>"    Append a fact to shared memory (all agents see it after sync)
-  baton context [--path f]   Print the merged context (optionally only rules for file f)
-  baton targets              List supported agents
+${bold('Orchestrate')} (agents working together — Claude Code · Codex · Antigravity · Gemini)
+  baton relay "<goal>"            Plan → implement → cross-review ⟲ fix, each step by a different agent
+                                  ${dim('[--chain claude:plan,codex:implement,antigravity:review] [--rounds 2]')}
+  baton delegate <agent> "<task>" Run one agent headlessly and print its answer   ${dim('[--mode read|write|yolo]')}
+  baton fanout "<task>" --to a,b  Same task to several agents in parallel (second opinions, best-of-N)
+  baton work --as <agent>         Run tasks assigned to <agent> on the board with its CLI   ${dim('[--loop]')}
+  baton agents                    Who is on the bus + which agent CLIs are installed
+
+${bold('Talk')} (the agent bus — shared by every agent's MCP server)
+  baton send <to> "<message>"     Message an agent (or "*" for everyone)   ${dim('[--as <name>]')}
+  baton inbox                     Read your messages   ${dim('[--as <name>] [--wait <sec>] [--peek]')}
+  baton tasks                     Show the task board
+  baton task add "<title>"        Post a task   ${dim('[--to <agent>] [--desc "..."] [--after T1,T2] [--mode write]')}
+  baton task done <id> "<result>" Complete a task   ${dim('[--failed]')}
+  baton log                       Show the bus log   ${dim('[-f / --follow] [--limit N]')}
 
 ${bold('Handoff')} (move unfinished work between agents)
-  baton switch <agent>       Hand off your latest session and launch claude|codex|gemini|cursor with it
-  baton handoff              Summarize the latest agent session into .baton/handoffs/
-                             ${dim('[--from claude|codex] [--session id|path] [--note "..."] [--short] [--stdout]')}
-  baton resume [ref]         Print a ready-to-paste prompt from the latest (or given) handoff
-                             ${dim('e.g.  codex "$(baton resume)"')}
-  baton sessions             List Claude Code / Codex sessions for this directory  ${dim('[--all]')}
-  baton handoffs             List saved handoffs
+  baton switch <agent>            Hand off your latest session and launch claude|codex|antigravity|gemini|cursor|opencode
+  baton handoff                   Summarize the latest session into .baton/handoffs/
+                                  ${dim('[--from claude|codex|antigravity] [--session id|path] [--note "..."] [--short] [--stdout]')}
+  baton resume [ref]              Print a ready-to-paste continuation prompt   ${dim('e.g.  codex "$(baton resume)"')}
+  baton sessions                  List agent sessions for this directory   ${dim('[--all]')}
+  baton handoffs                  List saved handoffs
+
+${bold('Context')} (one source of truth → every agent's native file)
+  baton init                      Import CLAUDE.md, AGENTS.md, Cursor/Copilot/Windsurf/Antigravity rules… into .baton/
+  baton sync                      Regenerate all agent files from .baton/   ${dim('[--force] [--dry-run]')}
+  baton check                     Exit 1 if agent files drifted (CI / pre-commit)
+  baton import <file…>            Pull hand edits back into .baton/
+  baton remember "<fact>"         Append to shared memory
+  baton context [--path f]        Print merged context
+  baton targets                   List supported agents
 
 ${bold('MCP')}
-  baton mcp                  Run the MCP server (stdio) so agents can share context & handoffs live
-  baton mcp --setup          Show how to add it to Claude Code, Codex, Cursor, Gemini CLI
+  baton mcp                       Run the MCP server (stdio)
+  baton mcp --setup               How to add it to Claude Code, Codex, Antigravity, Gemini CLI, Cursor
 
-Options: --cwd <dir>  run as if in <dir>   ·   -h, --help   ·   -v, --version
+Options: --cwd <dir>   -h, --help   -v, --version
 `;
 
 function parseArgs(argv) {
   const args = { _: [] };
-  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch']);
-  const alias = { h: 'help', v: 'version', f: 'force', n: 'dry-run' };
+  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed']);
+  const alias = { h: 'help', v: 'version', n: 'dry-run', f: 'follow' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--') { args._.push(...argv.slice(i + 1)); break; }
@@ -75,10 +93,24 @@ function printSync(results) {
 const LAUNCHERS = {
   claude: (p) => ['claude', [p]],
   codex: (p) => ['codex', [p]],
+  antigravity: (p) => ['agy', ['-i', p]],
   gemini: (p) => ['gemini', ['-i', p]],
   cursor: (p) => ['cursor-agent', [p]],
   opencode: (p) => ['opencode', ['--prompt', p]],
 };
+
+const timeout = (args) => (args.timeout ? Number(args.timeout) * 1000 : undefined);
+
+function printRun(r) {
+  const head = `${r.ok ? green('✓') : red('✗')} ${bold(r.agent)} ${dim(`${Math.round(r.durationMs / 1000)}s`)}`;
+  console.log(`\n${head}\n${r.ok ? r.output : red(r.error || 'failed')}${!r.ok && r.output ? `\n${r.output}` : ''}`);
+}
+
+function printMsg(m) {
+  const kind = { task: cyan('task'), result: green('result'), status: dim('status'), message: '' }[m.kind] ?? m.kind;
+  console.log(`${dim(`#${m.seq} ${new Date(m.ts).toLocaleTimeString()}`)} ${bold(m.from)} → ${m.to} ${kind}`);
+  console.log(`  ${m.text.split('\n').join('\n  ')}`);
+}
 
 function makeHandoff(cwd, args) {
   const session = resolveSession(cwd, { agent: args.from || 'auto', session: args.session });
@@ -202,13 +234,144 @@ const COMMANDS = {
     process.exitCode = r.status ?? 0;
   },
 
+
+  // ---------------------------------------------------------------- orchestration
+  agents(args, cwd) {
+    const team = listAgents(cwd);
+    console.log(bold('Agent CLIs (delegation targets)'));
+    for (const a of installedAgents(manifestOf(cwd))) {
+      console.log(`  ${a.installed ? green('●') : dim('○')} ${a.id.padEnd(12)} ${a.label} ${a.installed ? '' : dim(`— \`${a.bin}\` not on PATH`)}`);
+    }
+    console.log(`\n${bold('On the bus')}`);
+    if (!team.length) console.log(dim('  nobody yet — agents join when they start the baton MCP server'));
+    for (const a of team) console.log(`  ${a.online ? green('●') : dim('○')} ${a.name.padEnd(12)} ${dim(`last seen ${new Date(a.lastSeen).toLocaleString()}${a.client ? ` · ${a.client}` : ''}`)}`);
+  },
+
+  async delegate(args, cwd) {
+    const [agent, ...rest] = args._;
+    const task = rest.join(' ');
+    if (!agent || !task) throw new Error('Usage: baton delegate <agent> "<task>" [--mode read|write|yolo] [--timeout <sec>]');
+    const mode = args.mode || 'read';
+    console.error(`${cyan('→')} ${bold(agent)} ${dim(`(${mode})`)} ${task.length > 80 ? task.slice(0, 79) + '…' : task}`);
+    const r = await delegate(cwd, { agent, task, mode, from: args.as || 'human', timeoutMs: timeout(args) });
+    printRun(r);
+    if (!r.ok) process.exitCode = 1;
+  },
+
+  async fanout(args, cwd) {
+    const task = args._.join(' ');
+    const agents = String(args.to || '').split(',').map((s) => s.trim()).filter(Boolean);
+    if (!task || !agents.length) throw new Error('Usage: baton fanout "<task>" --to claude,codex,antigravity [--mode read]');
+    console.error(`${cyan('⇉')} ${agents.map(bold).join(', ')} ${dim(`(${args.mode || 'read'})`)}`);
+    const rs = await fanout(cwd, { agents, task, mode: args.mode || 'read', from: args.as || 'human', timeoutMs: timeout(args) });
+    rs.forEach(printRun);
+    if (rs.some((r) => !r.ok)) process.exitCode = 1;
+  },
+
+  async relay(args, cwd) {
+    const goal = args._.join(' ');
+    if (!goal) throw new Error('Usage: baton relay "<goal>" [--chain claude:plan,codex:implement,antigravity:review] [--rounds 2]');
+    const chain = args.chain ? parseChain(args.chain) : defaultChain(cwd);
+    const rounds = args.rounds === undefined ? 1 : Number(args.rounds);
+    console.log(`${bold('Relay')} ${dim('·')} ${chain.map((s) => `${s.agent}:${s.role}`).join(dim(' → '))}${rounds ? dim(`  (⟲ up to ${rounds} fix round${rounds > 1 ? 's' : ''})`) : ''}\n`);
+    const res = await relay(cwd, {
+      goal, chain, rounds, from: args.as || 'human', timeoutMs: timeout(args),
+      onStep(e) {
+        const tag = `${String(e.index + 1).padStart(2)}. ${e.agent}:${e.role}`;
+        if (e.phase === 'start') console.log(`${cyan('▶')} ${tag} ${dim(`(${ROLES[e.role].mode})`)}`);
+        else {
+          const v = e.verdict ? `  ${e.verdict === 'APPROVE' ? green('APPROVE') : yellow('CHANGES')}` : '';
+          console.log(`${e.ok ? green('✓') : red('✗')} ${tag} ${dim(`${Math.round(e.durationMs / 1000)}s`)}${v}`);
+          const preview = (e.ok ? e.output : e.error || '').trim().split('\n').slice(0, 6).map((l) => dim(`     ${l.slice(0, 120)}`)).join('\n');
+          if (preview) console.log(preview);
+        }
+      },
+    });
+    const color = { approved: green, done: green, 'changes-requested': yellow, failed: red }[res.status] || String;
+    console.log(`\n${bold('Result:')} ${color(res.status)}${res.report ? dim(`  · full log: ${res.report.replace(cwd + '/', '')}`) : ''}`);
+    if (res.status === 'failed') process.exitCode = 1;
+  },
+
+  async work(args, cwd) {
+    const agent = args.as || args._[0];
+    if (!agent) throw new Error('Usage: baton work --as <agent> [--loop] [--mode write]');
+    console.error(`${cyan('⚙')} worker ${bold(agent)} ${args.loop ? dim('(waiting for tasks — Ctrl+C to stop)') : ''}`);
+    const ac = new AbortController();
+    process.once('SIGINT', () => { console.error(dim('\nstopping after the current task…')); ac.abort(); });
+    const done = await work(cwd, {
+      agent, loop: args.loop, mode: args.mode, timeoutMs: timeout(args), signal: ac.signal,
+      onTask(e) {
+        if (e.phase === 'start') console.log(`${cyan('▶')} ${e.task.id} ${e.task.title}`);
+        else console.log(`${e.run.ok ? green('✓') : red('✗')} ${e.task.id} ${dim(`${Math.round(e.run.durationMs / 1000)}s`)}`);
+      },
+    });
+    if (!args.loop) console.log(done.length ? `${green('✓')} ${done.length} task(s) processed.` : dim(`No open tasks for ${agent}.`));
+  },
+
+  // ---------------------------------------------------------------- bus
+  send(args, cwd) {
+    const [to, ...rest] = args._;
+    if (!to || !rest.length) throw new Error('Usage: baton send <agent|*> "<message>" [--as <name>]');
+    const m = send(cwd, { from: args.as || 'human', to, text: rest.join(' ') });
+    console.log(`${green('✓')} #${m.seq} → ${to}`);
+  },
+
+  async inbox(args, cwd) {
+    const who = args.as || 'human';
+    const msgs = args.wait ? await waitInbox(cwd, who, Number(args.wait), { peek: args.peek }) : inbox(cwd, who, { peek: args.peek });
+    if (!msgs.length) { console.log(dim('No new messages.')); return; }
+    for (const m of msgs) printMsg(m);
+  },
+
+  tasks(args, cwd) {
+    const ts = listTasks(cwd, { status: args.status });
+    if (!ts.length) { console.log(dim('No tasks. Post one with `baton task add "<title>" --to <agent>`.')); return; }
+    const color = { open: cyan, claimed: yellow, done: green, failed: red };
+    for (const t of ts) {
+      const who = t.claimedBy || (t.assignee ? `→ ${t.assignee}` : 'anyone');
+      console.log(`  ${bold(t.id.padEnd(4))} ${(color[t.status] || String)(t.status.padEnd(8))} ${t.title} ${dim(`· ${who}${t.dependsOn?.length ? ` · after ${t.dependsOn.join(',')}` : ''}`)}`);
+      if (t.result) console.log(dim(`       ↳ ${t.result.split('\n')[0].slice(0, 110)}`));
+    }
+  },
+
+  task(args, cwd) {
+    const [sub, ...rest] = args._;
+    if (sub === 'add') {
+      const t = createTask(cwd, {
+        title: rest.join(' '), description: args.desc || '', assignee: args.to, from: args.as || 'human',
+        dependsOn: args.after ? String(args.after).split(',').map((s) => s.trim()) : [], mode: args.mode,
+      });
+      console.log(`${green('✓')} ${t.id} posted${t.assignee ? ` for ${t.assignee}` : ''}. Run it with ${cyan(`baton work --as ${t.assignee || '<agent>'}`)}`);
+    } else if (sub === 'done') {
+      const [id, ...res] = rest;
+      const t = completeTask(cwd, args.as || 'human', id, { result: res.join(' '), failed: args.failed });
+      console.log(`${green('✓')} ${t.id} ${t.status}`);
+    } else throw new Error('Usage: baton task add "<title>" [--to agent] | baton task done <id> "<result>"');
+  },
+
+  async log(args, cwd) {
+    const limit = Number(args.limit || 30);
+    let msgs = readLog(cwd, { limit });
+    msgs.forEach(printMsg);
+    if (!args.follow && !args.f) return;
+    let last = msgs.at(-1)?.seq || readLog(cwd).at(-1)?.seq || 0;
+    for (;;) {
+      await sleep(500);
+      msgs = readLog(cwd, { since: last });
+      msgs.forEach(printMsg);
+      if (msgs.length) last = msgs.at(-1).seq;
+    }
+  },
+
   async mcp(args) {
     if (args.setup) {
+      const npx = '"command": "npx", "args": ["-y", "github:furkanyesildag/baton", "mcp"]';
       console.log(`${bold('Claude Code')}\n  claude mcp add baton -- npx -y github:furkanyesildag/baton mcp\n`);
-      console.log(`${bold('Codex')}  ${dim('(~/.codex/config.toml)')}\n  [mcp_servers.baton]\n  command = "npx"\n  args = ["-y", "github:furkanyesildag/baton", "mcp"]\n`);
-      console.log(`${bold('Cursor')}  ${dim('(.cursor/mcp.json)')}\n  { "mcpServers": { "baton": { "command": "npx", "args": ["-y", "github:furkanyesildag/baton", "mcp"] } } }\n`);
-      console.log(`${bold('Gemini CLI')}  ${dim('(~/.gemini/settings.json)')}\n  { "mcpServers": { "baton": { "command": "npx", "args": ["-y", "github:furkanyesildag/baton", "mcp"] } } }`);
-      console.log(dim('\nIf baton is installed globally, use command "baton" with args ["mcp"] instead of npx.'));
+      console.log(`${bold('Codex')}  ${dim('(~/.codex/config.toml — raise the tool timeout so delegation can run)')}\n  [mcp_servers.baton]\n  command = "npx"\n  args = ["-y", "github:furkanyesildag/baton", "mcp"]\n  tool_timeout_sec = 1800\n`);
+      console.log(`${bold('Antigravity')}  ${dim('(~/.gemini/config/mcp_config.json, or .agents/mcp_config.json in the repo)')}\n  { "mcpServers": { "baton": { ${npx} } } }\n`);
+      console.log(`${bold('Gemini CLI')}  ${dim('(~/.gemini/settings.json)')}\n  { "mcpServers": { "baton": { ${npx}, "timeout": 1800000 } } }\n`);
+      console.log(`${bold('Cursor')}  ${dim('(.cursor/mcp.json)')}\n  { "mcpServers": { "baton": { ${npx} } } }`);
+      console.log(dim('\nInstalled globally? Use command "baton" with args ["mcp"]. Each agent gets its own name on the bus automatically (from its MCP client info); override with env BATON_AGENT=<name>.'));
       return;
     }
     await serve();

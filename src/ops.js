@@ -3,7 +3,7 @@
 import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
-  BATON_DIR, DEFAULT_TARGETS, hasBundle, loadBundle, newManifest, renderUnified, saveBundle, writeRule,
+  BATON_DIR, DEFAULT_TARGETS, ensureIgnored, hasBundle, loadBundle, newManifest, renderUnified, saveBundle, writeRule,
 } from './bundle.js';
 import {
   TARGETS, detectSources, inspectGenerated, mergeDocs, parseRuleFile, renderTargets, splitSections, staleGenerated,
@@ -59,8 +59,7 @@ export function initBundle(root, { targets, force = false, dryRun = false } = {}
   };
   if (!dryRun) {
     saveBundle(root, bundle);
-    const ig = join(root, BATON_DIR, '.gitignore');
-    if (!exists(ig)) writeText(ig, '# Session handoffs may contain prompts and paths. Remove "handoffs/" to commit them.\nhandoffs/\nbackup/\n');
+    ensureIgnored(root);
   }
   return { sources, bundle, starter: !merged.text };
 }
