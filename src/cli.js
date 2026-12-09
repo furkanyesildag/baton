@@ -6,6 +6,10 @@ import { completeTask, createTask, inbox, listAgents, listTasks, readLog, send, 
 import { serve } from './mcp.js';
 import { ROLES, defaultChain, delegate, fanout, manifestOf, parseChain, relay, work } from './orchestrate.js';
 import { installedAgents } from './runners.js';
+import { parseAgentSpec } from './spec.js';
+import { orgChart, resolveTeam, runTeam } from './team.js';
+import { demoRun, liveDashboard, loadTimeline, renderDashboard, snapshot } from './tui.js';
+import { claimFiles, listLeases, releaseFiles } from './bus.js';
 import { doctor, setup } from './setup.js';
 import { checkBundle, importFiles, initBundle, syncBundle } from './ops.js';
 import { agentLabel, listSessions, resolveSession } from './sessions/index.js';
@@ -19,9 +23,13 @@ const bold = c(1); const dim = c(2); const green = c(32); const yellow = c(33); 
 const HELP = `${bold('baton')} ${dim(VERSION)} — context, handoffs and orchestration for coding agents
 
 ${bold('Orchestrate')} (agents working together — Claude Code · Codex · Antigravity · Gemini)
+  baton team "<goal>"             A lead agent plans, assigns tasks to its team, reviews ⟲ follow-ups — live org chart
+                                  ${dim('[--lead claude@claude-fable-5-2] [--members codex@gpt-5.5:backend,gemini@gemini-3-pro:tests]')}
+                                  ${dim('[--team <name from baton.json>] [--rounds 1] [--dry-run] [--no-ui] [--demo]')}
+  baton top                       Live dashboard: org chart, who does what, tasks, messages, cost   ${dim('[--once] [--replay <run>] [--demo]')}
   baton relay "<goal>"            Plan → implement → cross-review ⟲ fix, each step by a different agent
                                   ${dim('[--chain claude:plan,codex:implement,antigravity:review] [--rounds 2]')}
-  baton delegate <agent> "<task>" Run one agent headlessly and print its answer   ${dim('[--mode read|write|yolo]')}
+  baton delegate <agent> "<task>" Run one agent headlessly and print its answer   ${dim('[--mode read|write|yolo] [--model m]')}
   baton fanout "<task>" --to a,b  Same task to several agents in parallel (second opinions, best-of-N)
   baton work --as <agent>         Run tasks assigned to <agent> on the board with its CLI   ${dim('[--loop]')}
   baton agents                    Who is on the bus + which agent CLIs are installed
@@ -33,6 +41,7 @@ ${bold('Talk')} (the agent bus — shared by every agent's MCP server)
   baton task add "<title>"        Post a task   ${dim('[--to <agent>] [--desc "..."] [--after T1,T2] [--mode write]')}
   baton task done <id> "<result>" Complete a task   ${dim('[--failed]')}
   baton log                       Show the bus log   ${dim('[-f / --follow] [--limit N]')}
+  baton locks                     Files agents are editing right now   ${dim('· baton lock <file…> / baton unlock [file…] [--as name]')}
 
 ${bold('Handoff')} (move unfinished work between agents)
   baton switch <agent>            Hand off your latest session and launch claude|codex|antigravity|gemini|cursor|opencode
@@ -61,7 +70,7 @@ Options: --cwd <dir>   -h, --help   -v, --version
 
 function parseArgs(argv) {
   const args = { _: [] };
-  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed']);
+  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once']);
   const alias = { h: 'help', v: 'version', n: 'dry-run', f: 'follow' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -259,12 +268,14 @@ const COMMANDS = {
   },
 
   async delegate(args, cwd) {
-    const [agent, ...rest] = args._;
+    const [spec, ...rest] = args._;
     const task = rest.join(' ');
-    if (!agent || !task) throw new Error('Usage: baton delegate <agent> "<task>" [--mode read|write|yolo] [--timeout <sec>]');
+    if (!spec || !task) throw new Error('Usage: baton delegate <agent[@model]> "<task>" [--mode read|write|yolo] [--model m] [--timeout <sec>]');
+    const { agent, model: specModel } = parseAgentSpec(spec);
+    const model = args.model || specModel;
     const mode = args.mode || 'read';
-    console.error(`${cyan('→')} ${bold(agent)} ${dim(`(${mode})`)} ${task.length > 80 ? task.slice(0, 79) + '…' : task}`);
-    const r = await delegate(cwd, { agent, task, mode, from: args.as || 'human', timeoutMs: timeout(args) });
+    console.error(`${cyan('→')} ${bold(agent)}${model ? dim(` · ${model}`) : ''} ${dim(`(${mode})`)} ${task.length > 80 ? task.slice(0, 79) + '…' : task}`);
+    const r = await delegate(cwd, { agent, model, task, mode, from: args.as || 'human', timeoutMs: timeout(args) });
     printRun(r);
     if (!r.ok) process.exitCode = 1;
   },
@@ -284,7 +295,7 @@ const COMMANDS = {
     if (!goal) throw new Error('Usage: baton relay "<goal>" [--chain claude:plan,codex:implement,antigravity:review] [--rounds 2]');
     const chain = args.chain ? parseChain(args.chain) : defaultChain(cwd);
     const rounds = args.rounds === undefined ? 1 : Number(args.rounds);
-    console.log(`${bold('Relay')} ${dim('·')} ${chain.map((s) => `${s.agent}:${s.role}`).join(dim(' → '))}${rounds ? dim(`  (⟲ up to ${rounds} fix round${rounds > 1 ? 's' : ''})`) : ''}\n`);
+    console.log(`${bold('Relay')} ${dim('·')} ${chain.map((s) => `${s.agent}${s.model ? `@${s.model}` : ''}:${s.role}`).join(dim(' → '))}${rounds ? dim(`  (⟲ up to ${rounds} fix round${rounds > 1 ? 's' : ''})`) : ''}\n`);
     const res = await relay(cwd, {
       goal, chain, rounds, from: args.as || 'human', timeoutMs: timeout(args),
       onStep(e) {
@@ -317,6 +328,84 @@ const COMMANDS = {
       },
     });
     if (!args.loop) console.log(done.length ? `${green('✓')} ${done.length} task(s) processed.` : dim(`No open tasks for ${agent}.`));
+  },
+
+  async team(args, cwd) {
+    if (args.demo) return runDemo();
+    const goal = args._.join(' ');
+    const team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members });
+    const manifest = manifestOf(cwd);
+    if (args['dry-run'] || !goal) {
+      console.log(`${bold('Team')}\n${orgChart(team, manifest)}`);
+      if (!goal) console.log(`\n${dim('Run it:')} ${cyan('baton team "<goal>"')}  ${dim('· watch from another terminal with')} ${cyan('baton top')}`);
+      return;
+    }
+    const rounds = args.rounds === undefined ? 1 : Number(args.rounds);
+    const ui = process.stdout.isTTY && !args['no-ui'] && !process.env.CI;
+    let plain = !ui;
+    const lines = (e) => {
+      if (!plain) return;
+      if (e.type === 'start') console.log(`${bold('Team')} ${dim(e.runId)}\n${orgChart(team, manifest)}\n`);
+      if (e.type === 'lead') console.log(`${cyan('◆')} ${bold(e.lead)} ${e.status}`);
+      if (e.type === 'task' && e.phase === 'start') console.log(`${cyan('▶')} ${e.task.busId} ${bold(e.member)} ${dim(`(${e.task.mode})`)} ${e.task.title}`);
+      if (e.type === 'task' && e.phase === 'end') {
+        console.log(`${e.task.status === 'done' ? green('✓') : red('✗')} ${e.task.busId} ${bold(e.member)} ${dim(`${Math.round((e.task.durationMs || 0) / 1000)}s`)}`);
+        const preview = previewLines(e.task.result || '', 2).map((l) => dim(`     ${l}`)).join('\n');
+        if (preview) console.log(preview);
+      }
+    };
+    let finished = false;
+    let runId = null;
+    const job = runTeam(cwd, { goal, team, rounds, timeoutMs: timeout(args), from: args.as || 'human', onEvent: (e) => { if (e.type === 'start') runId = e.runId; lines(e); } })
+      .finally(() => { finished = true; });
+    if (ui) {
+      while (!runId && !finished) await sleep(50);
+      const { frame, quit } = await liveDashboard(() => snapshot(cwd, { runId }), { done: () => finished, holdMs: 1200 });
+      if (quit && !finished) { plain = true; console.log(dim('Dashboard closed — the team keeps working. Watch again with `baton top`.')); }
+      else console.log(frame);
+    }
+    const res = await job;
+    const color = { approved: green, done: green, 'changes-requested': yellow, failed: red }[res.status] || String;
+    console.log(`\n${bold('Result:')} ${color(res.status)}${res.costUsd ? dim(` · $${res.costUsd.toFixed(2)}`) : ''}${res.report ? dim(`  · report: ${res.report.replace(cwd + '/', '')}`) : ''}`);
+    const summary = previewLines(String(res.review || '').replace(/^VERDICT:.*\n?/, ''), 6, 110);
+    if (summary.length) console.log(summary.map((l) => `  ${l}`).join('\n'));
+    if (res.status === 'failed') process.exitCode = 1;
+  },
+
+  async top(args, cwd) {
+    if (args.demo) return runDemo();
+    const width = process.stdout.columns || 110;
+    if (args.replay) {
+      const frames = loadTimeline(cwd, args.replay);
+      const speed = Number(args.speed || 6);
+      let v = 0; const at = frames.map((f, i) => (i ? (v += Math.min((f.t - frames[i - 1].t) / speed, 1500)) : 0));
+      const t0 = Date.now();
+      const idx = () => { const e = Date.now() - t0; let i = 0; while (i + 1 < at.length && at[i + 1] <= e) i++; return i; };
+      if (!process.stdout.isTTY || args.once) { console.log(renderDashboard(frames.at(-1).snap, { width, color: Boolean(tty), now: frames.at(-1).t })); return; }
+      await liveDashboard(() => frames[idx()].snap, { done: () => idx() === frames.length - 1, holdMs: 4000, now: () => frames[idx()].t + 0 });
+      return;
+    }
+    if (!process.stdout.isTTY || args.once) { console.log(renderDashboard(snapshot(cwd, { runId: args.run }), { width, color: Boolean(tty) })); return; }
+    await liveDashboard(() => snapshot(cwd, { runId: args.run }), {});
+  },
+
+  locks(args, cwd) {
+    const ls = listLeases(cwd);
+    if (!ls.length) { console.log(dim('No files are leased. Agents lease files with the baton_claim_files MCP tool (or `baton lock <file…>`).')); return; }
+    for (const l of ls) console.log(`  ${yellow(l.path)}  ${dim('←')} ${bold(l.agent)} ${dim(`until ${new Date(l.until).toLocaleTimeString()}${l.note ? ` · ${l.note}` : ''}`)}`);
+  },
+
+  lock(args, cwd) {
+    if (!args._.length) throw new Error('Usage: baton lock <file…> [--as name] [--ttl seconds]');
+    const r = claimFiles(cwd, args.as || 'human', args._, { ttlSec: Number(args.ttl || 1800), note: args.note || '' });
+    for (const p of r.granted) console.log(`  ${green('✓')} ${p}`);
+    for (const c of r.conflicts) console.log(`  ${red('✗')} ${c.path} ${dim(`held by ${c.holder}`)}`);
+    if (r.conflicts.length) process.exitCode = 1;
+  },
+
+  unlock(args, cwd) {
+    const r = releaseFiles(cwd, args.as || 'human', args._);
+    console.log(r.length ? `${green('✓')} released ${r.join(', ')}` : dim('Nothing to release.'));
   },
 
   // ---------------------------------------------------------------- bus
@@ -419,6 +508,16 @@ const COMMANDS = {
     await serve();
   },
 };
+
+async function runDemo() {
+  const demo = demoRun();
+  const t0 = Date.now();
+  const width = process.stdout.columns || 110;
+  if (!process.stdout.isTTY) { console.log(renderDashboard(demo.at(demo.length * 1000), { width, color: false, now: t0 + demo.length * 1000 })); return; }
+  const { frame } = await liveDashboard(() => demo.at(Date.now() - t0), { done: (s) => Boolean(s.run.ended), holdMs: 3000 });
+  console.log(frame);
+  console.log(`\n${dim('That was a simulated run (no agents were called).')} Try it for real: ${cyan('baton team "<goal>"')}`);
+}
 
 export async function main(argv) {
   const args = parseArgs(argv);

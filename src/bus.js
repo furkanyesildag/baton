@@ -5,9 +5,11 @@
 // daemon, a port, or an account. Writes are serialized with a lock directory.
 //
 //   .baton/bus/messages.jsonl   append-only log of messages, task events and results
-//   .baton/bus/state.json       { seq, cursors: {agent: lastReadSeq}, agents: {name: presence}, tasks: [...] }
+//   .baton/bus/state.json       { seq, cursors, agents: {name: presence}, tasks: [...], runs: {id: live team run}, leases: {path: lease} }
+//   .baton/runs/<id>.timeline.jsonl   every state change of a team run (for `baton top --replay`)
 
 import { mkdirSync, rmSync, statSync, appendFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { join } from 'node:path';
 import { BATON_DIR, ensureIgnored } from './bundle.js';
 import { readText, writeText } from './util/fs.js';
@@ -39,8 +41,11 @@ export function withLock(root, fn) {
 function loadState(root) {
   const raw = readText(statePath(root));
   const s = raw ? JSON.parse(raw) : {};
-  return { seq: s.seq || 0, cursors: s.cursors || {}, agents: s.agents || {}, tasks: s.tasks || [] };
+  return { seq: s.seq || 0, cursors: s.cursors || {}, agents: s.agents || {}, tasks: s.tasks || [], runs: s.runs || {}, leases: s.leases || {} };
 }
+
+/** Read-only snapshot of the whole bus state (for dashboards). */
+export const readState = (root) => loadState(root);
 
 const saveState = (root, s) => writeText(statePath(root), JSON.stringify(s, null, 2) + '\n');
 
@@ -190,4 +195,75 @@ export function releaseTask(root, agent, id, reason = '') {
     emit({ from: agent, to: t.createdBy, kind: 'status', text: `${agent} released ${t.id}${reason ? `: ${reason}` : ''}`, data: { task: t.id } });
     return { ...t };
   });
+}
+
+// ------------------------------------------------------------------ live runs (team orchestration)
+
+const KEEP_RUNS = 8;
+export const timelinePath = (root, id) => join(root, BATON_DIR, 'runs', `${id}.timeline.jsonl`);
+
+/** Create or update a live run record; `fn(run)` mutates it. Also appends a frame to the run's timeline. */
+export function updateRun(root, id, fn) {
+  return transact(root, (s) => {
+    const run = s.runs[id] || { id };
+    fn(run);
+    run.updated = new Date().toISOString();
+    s.runs[id] = run;
+    const ids = Object.keys(s.runs).sort((a, b) => Date.parse(s.runs[a].started || 0) - Date.parse(s.runs[b].started || 0));
+    for (const old of ids.slice(0, Math.max(0, ids.length - KEEP_RUNS))) delete s.runs[old];
+    try {
+      const tl = timelinePath(root, id);
+      mkdirSync(dirname(tl), { recursive: true });
+      appendFileSync(tl, JSON.stringify({ t: Date.now(), seq: s.seq, run }) + '\n');
+    } catch { /* timeline is best-effort */ }
+    return JSON.parse(JSON.stringify(run));
+  });
+}
+
+/** The active run if there is one, else the most recently updated. */
+export function latestRun(root) {
+  const runs = Object.values(loadState(root).runs);
+  const active = runs.filter((r) => !r.ended);
+  const pool = active.length ? active : runs;
+  return pool.sort((a, b) => Date.parse(b.updated || 0) - Date.parse(a.updated || 0))[0] || null;
+}
+
+// ------------------------------------------------------------------ file leases
+
+const norm = (p) => String(p).replace(/\\/g, '/').replace(/^\.\//, '');
+
+/**
+ * Lease files before editing so two agents never change the same file at once.
+ * Returns { granted, conflicts: [{ path, holder, until }] }. Leases expire after ttl seconds.
+ */
+export function claimFiles(root, agent, paths, { ttlSec = 1800, note = '' } = {}) {
+  return transact(root, (s, emit) => {
+    const now = Date.now();
+    const granted = [];
+    const conflicts = [];
+    for (const raw of paths) {
+      const p = norm(raw);
+      const l = s.leases[p];
+      if (l && l.agent !== agent && Date.parse(l.until) > now) conflicts.push({ path: p, holder: l.agent, until: l.until, note: l.note });
+      else { s.leases[p] = { agent, until: new Date(now + ttlSec * 1000).toISOString(), note }; granted.push(p); }
+    }
+    if (granted.length) emit({ from: agent, kind: 'lease', text: `${agent} is editing ${granted.join(', ')}${note ? ` (${note})` : ''}`, data: { paths: granted } });
+    return { granted, conflicts };
+  });
+}
+
+export function releaseFiles(root, agent, paths) {
+  return transact(root, (s, emit) => {
+    const mine = Object.keys(s.leases).filter((p) => s.leases[p].agent === agent && (!paths?.length || paths.map(norm).includes(p)));
+    for (const p of mine) delete s.leases[p];
+    if (mine.length) emit({ from: agent, kind: 'lease', text: `${agent} released ${mine.join(', ')}`, data: { paths: mine, released: true } });
+    return mine;
+  });
+}
+
+export function listLeases(root) {
+  const now = Date.now();
+  return Object.entries(loadState(root).leases)
+    .filter(([, l]) => Date.parse(l.until) > now)
+    .map(([path, l]) => ({ path, ...l }));
 }

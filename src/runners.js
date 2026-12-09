@@ -34,11 +34,32 @@ function lastJson(stdout) {
 
 // In write mode Claude may edit files and run the usual verify commands (tests, linters,
 // read-only git) — parity with Codex's sandboxed workspace-write, without arbitrary shell.
+// Read mode may still look at history and the diff it is asked to review.
+const CLAUDE_GIT_READ = ['git status', 'git diff', 'git log', 'git show'].map((c) => `Bash(${c}:*)`).join(',');
 const CLAUDE_VERIFY_TOOLS = [
   'npm test', 'npm run test', 'npm run lint', 'npm run build', 'npx tsc', 'pnpm test', 'pnpm run', 'yarn test', 'yarn run', 'bun test',
   'node --test', 'pytest', 'python -m pytest', 'go test', 'go vet', 'cargo test', 'cargo check', 'cargo clippy', 'make test',
   'git status', 'git diff', 'git log', 'git show',
 ].map((c) => `Bash(${c}:*)`).join(',');
+
+const modelFlag = (flag, model) => (model ? [flag, model] : []);
+
+/** Cost and token counts from a CLI's JSON result, when it reports them (Claude Code, Gemini CLI). */
+export function usageOf(j) {
+  if (!j || typeof j !== 'object') return undefined;
+  const u = { costUsd: undefined, inputTokens: 0, outputTokens: 0 };
+  if (typeof j.total_cost_usd === 'number') u.costUsd = j.total_cost_usd;
+  else if (typeof j.cost_usd === 'number') u.costUsd = j.cost_usd;
+  if (j.usage) {
+    u.inputTokens = (j.usage.input_tokens || 0) + (j.usage.cache_creation_input_tokens || 0) + (j.usage.cache_read_input_tokens || 0);
+    u.outputTokens = j.usage.output_tokens || 0;
+  }
+  for (const m of Object.values(j.stats?.models || {})) { // Gemini CLI
+    u.inputTokens += m.tokens?.prompt || 0;
+    u.outputTokens += m.tokens?.candidates || 0;
+  }
+  return u.costUsd === undefined && !u.inputTokens && !u.outputTokens ? undefined : u;
+}
 
 export const RUNNERS = {
   claude: {
@@ -46,15 +67,15 @@ export const RUNNERS = {
     bin: 'claude',
     // read: normal permissions with every editing tool removed (anything needing approval is
     // denied in -p mode). Verified against Claude Code 2.1: edits and shell writes are refused.
-    args: (prompt, mode) => ['-p', prompt, '--output-format', 'json', ...{
-      read: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit'],
+    args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'json', ...modelFlag('--model', ctx.model), ...{
+      read: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_GIT_READ],
       write: ['--permission-mode', 'acceptEdits', '--allowedTools', CLAUDE_VERIFY_TOOLS],
       yolo: ['--permission-mode', 'bypassPermissions'],
     }[mode]],
     parse(stdout) {
       const j = lastJson(stdout);
       if (!j) return { output: stdout.trim() };
-      return { output: pick(j, 'result', 'text') ?? stdout.trim(), isError: Boolean(j.is_error), session: j.session_id };
+      return { output: pick(j, 'result', 'text') ?? stdout.trim(), isError: Boolean(j.is_error), session: j.session_id, usage: usageOf(j) };
     },
   },
   codex: {
@@ -65,7 +86,7 @@ export const RUNNERS = {
       const perms = mode === 'yolo'
         ? ['--dangerously-bypass-approvals-and-sandbox']
         : ['--sandbox', mode === 'write' ? 'workspace-write' : 'read-only'];
-      return ['exec', '--skip-git-repo-check', ...perms, '--output-last-message', ctx.outFile, prompt];
+      return ['exec', '--skip-git-repo-check', ...perms, ...modelFlag('--model', ctx.model), '--output-last-message', ctx.outFile, prompt];
     },
     parse(stdout, ctx) {
       const last = ctx.outFile && existsSync(ctx.outFile) ? readFileSync(ctx.outFile, 'utf8').trim() : '';
@@ -75,23 +96,23 @@ export const RUNNERS = {
   antigravity: {
     label: 'Antigravity CLI (agy)',
     bin: 'agy',
-    args: (prompt, mode) => ['-p', prompt, '--output-format', 'json',
+    args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'json', ...modelFlag('--model', ctx.model),
       '--mode', { read: 'plan', write: 'accept-edits', yolo: 'auto' }[mode]],
     parse(stdout) {
       const j = lastJson(stdout);
       if (!j) return { output: stdout.trim() };
-      return { output: pick(j, 'result', 'response', 'output', 'text', 'message', 'content') ?? stdout.trim(), isError: Boolean(j.is_error || j.error) };
+      return { output: pick(j, 'result', 'response', 'output', 'text', 'message', 'content') ?? stdout.trim(), isError: Boolean(j.is_error || j.error), usage: usageOf(j) };
     },
   },
   gemini: {
     label: 'Gemini CLI',
     bin: 'gemini',
-    args: (prompt, mode) => ['-p', prompt, '--output-format', 'json',
+    args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'json', ...modelFlag('--model', ctx.model),
       '--approval-mode', { read: 'default', write: 'auto_edit', yolo: 'yolo' }[mode]],
     parse(stdout) {
       const j = lastJson(stdout);
       if (!j) return { output: stdout.trim() };
-      return { output: pick(j, 'response', 'result', 'text') ?? stdout.trim(), isError: Boolean(j.error) };
+      return { output: pick(j, 'response', 'result', 'text') ?? stdout.trim(), isError: Boolean(j.error), usage: usageOf(j) };
     },
   },
 };
@@ -159,13 +180,16 @@ export function getRunner(agent, manifest = {}) {
     id: agent,
     label: ov.label || base?.label || agent,
     bin,
-    args: (prompt, mode) => tmpl.map((a) => a.replace('{prompt}', prompt).replace('{mode}', mode)),
+    args: (prompt, mode, ctx = {}) => tmpl.flatMap((a) => {
+      if (a.includes('{model}') && !ctx.model) return []; // e.g. "--model={model}" disappears when no model is set
+      return [a.replace('{prompt}', prompt).replace('{mode}', mode).replace('{model}', ctx.model || '')];
+    }),
     parse(stdout) {
       const out = ov.output || 'text';
       if (out.startsWith('json:')) {
         const j = lastJson(stdout);
         const v = out.slice(5).split('.').reduce((o, k) => (o == null ? o : o[k]), j);
-        return { output: typeof v === 'string' ? v : stdout.trim() };
+        return { output: typeof v === 'string' ? v : stdout.trim(), usage: usageOf(j) };
       }
       return { output: stdout.trim() };
     },
@@ -205,7 +229,7 @@ export function delegatePrompt({ task, agent, from, mode = 'read', role, context
  * Run one agent to completion.
  * @returns {Promise<{agent, ok, output, exitCode, durationMs, stderr, error?}>}
  */
-export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart } = {}) {
+export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name } = {}) {
   const started = Date.now();
   const depth = currentDepth();
   const fail = (error) => Promise.resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error });
@@ -214,12 +238,12 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
   let runner;
   try { runner = getRunner(agent, manifest); } catch (e) { return fail(e.message); }
 
-  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'baton-run-')) };
+  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'baton-run-')), model };
   const args = runner.args(prompt, mode, ctx);
   const env = {
     ...process.env,
     BATON_DEPTH: String(depth + 1),
-    BATON_AGENT: agent,
+    BATON_AGENT: name || agent,
     BATON_ROOT: cwd,
     ...(from ? { BATON_PARENT: from } : {}),
   };
@@ -265,7 +289,7 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
       const ok = code === 0 && !timedOut && !parsed.isError;
       resolve({
         agent, ok, output: parsed.output || '', exitCode: code, durationMs: Date.now() - started,
-        stderr: stderr.trim().slice(-4000), session: parsed.session,
+        stderr: stderr.trim().slice(-4000), session: parsed.session, usage: parsed.usage, model,
         error: timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : ok ? undefined : (stderr.trim().split('\n').slice(-5).join('\n') || `exit code ${code}`),
       });
     });

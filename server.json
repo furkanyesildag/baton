@@ -2,19 +2,37 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
   "name": "io.github.furkanyesildag/baton",
   "title": "baton",
-  "description": "Team layer for coding agents: shared context, agent messaging, task board, cross-vendor delegation and handoffs.",
-  "repository": { "url": "https://github.com/furkanyesildag/baton", "source": "github" },
-  "version": "0.3.0",
+  "description": "Agent teams for Claude Code, Codex, Gemini & Antigravity: lead, tasks, messaging, review, handoffs",
+  "repository": {
+    "url": "https://github.com/furkanyesildag/baton",
+    "source": "github"
+  },
+  "version": "0.4.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "baton-ctx",
-      "version": "0.3.0",
-      "transport": { "type": "stdio" },
-      "packageArguments": [{ "type": "positional", "value": "mcp" }],
+      "version": "0.4.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ],
       "environmentVariables": [
-        { "name": "BATON_AGENT", "description": "Override this agent's name on the bus (auto-detected from the MCP client).", "isRequired": false },
-        { "name": "BATON_ALLOW_YOLO", "description": "Set to 1 to let agents request unrestricted delegated runs.", "isRequired": false }
+        {
+          "name": "BATON_AGENT",
+          "description": "Override this agent's name on the bus (auto-detected from the MCP client).",
+          "isRequired": false
+        },
+        {
+          "name": "BATON_ALLOW_YOLO",
+          "description": "Set to 1 to let agents request unrestricted delegated runs.",
+          "isRequired": false
+        }
       ]
     }
   ]

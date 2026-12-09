@@ -9,6 +9,7 @@ import { ensureIgnored, hasBundle, loadBundle } from './bundle.js';
 import { claimTask, completeTask, listTasks, send, sleep } from './bus.js';
 import { delegatePrompt, installedAgents, runAgent } from './runners.js';
 import { slugify, truncate, writeText } from './util/fs.js';
+import { parseAgentSpec } from './spec.js';
 
 export function manifestOf(root) {
   return hasBundle(root) ? loadBundle(root).manifest : {};
@@ -18,16 +19,19 @@ function log(root, msg) {
   try { send(root, msg); } catch { /* the bus is best-effort for orchestration logs */ }
 }
 
-export async function delegate(root, { agent, task, mode = 'read', from = 'human', timeoutMs, role, context, onStart }) {
-  log(root, { from, to: agent, kind: 'task', text: `Delegated (${mode}): ${truncate(task, 300)}` });
+export async function delegate(root, { agent, model, task, mode = 'read', from = 'human', timeoutMs, role, context, onStart }) {
+  log(root, { from, to: agent, kind: 'task', text: `Delegated (${mode}${model ? `, ${model}` : ''}): ${truncate(task, 300)}` });
   const prompt = delegatePrompt({ task, agent, from, mode, role, context });
-  const r = await runAgent(agent, prompt, { cwd: root, mode, timeoutMs, manifest: manifestOf(root), from, onStart });
+  const r = await runAgent(agent, prompt, { cwd: root, mode, timeoutMs, manifest: manifestOf(root), from, onStart, model });
   log(root, { from: agent, to: from, kind: 'result', text: r.ok ? truncate(r.output, 4000) : `FAILED: ${r.error}`, data: { ok: r.ok, ms: r.durationMs } });
   return r;
 }
 
 export async function fanout(root, { agents, task, mode = 'read', from = 'human', timeoutMs }) {
-  return Promise.all(agents.map((agent) => delegate(root, { agent, task, mode, from, timeoutMs })));
+  return Promise.all(agents.map((spec) => {
+    const { agent, model } = typeof spec === 'string' ? parseAgentSpec(spec) : spec;
+    return delegate(root, { agent, model, task, mode, from, timeoutMs });
+  }));
 }
 
 // ------------------------------------------------------------------ relay
@@ -67,9 +71,9 @@ export const ROLES = {
 
 export function parseChain(spec) {
   return String(spec).split(',').map((s) => s.trim()).filter(Boolean).map((s) => {
-    const [agent, role = 'implement'] = s.split(':').map((x) => x.trim());
+    const { agent, model, role = 'implement' } = parseAgentSpec(s);
     if (!ROLES[role]) throw new Error(`Unknown role "${role}" in "${s}". Roles: ${Object.keys(ROLES).join(', ')}`);
-    return { agent, role };
+    return model ? { agent, model, role } : { agent, role };
   });
 }
 
@@ -100,13 +104,13 @@ function relayLog(steps) {
  */
 export async function relay(root, { goal, chain, rounds = 1, from = 'human', timeoutMs, onStep } = {}) {
   const steps = [];
-  const runStep = async ({ agent, role }) => {
+  const runStep = async ({ agent, model, role }) => {
     const R = ROLES[role];
     onStep?.({ phase: 'start', agent, role, index: steps.length });
     const context = steps.length ? `Relay log so far:\n\n${relayLog(steps)}` : '';
     const task = `Goal: ${goal}\n\nYour job in this relay: ${R.brief}`;
-    const r = await delegate(root, { agent, task, mode: R.mode, from, timeoutMs, role: R.role, context });
-    const step = { agent, role, ok: r.ok, output: r.output, error: r.error, durationMs: r.durationMs, verdict: role === 'review' ? verdictOf(r.output) : undefined };
+    const r = await delegate(root, { agent, model, task, mode: R.mode, from, timeoutMs, role: R.role, context });
+    const step = { agent, model, role, ok: r.ok, output: r.output, error: r.error, durationMs: r.durationMs, verdict: role === 'review' ? verdictOf(r.output) : undefined };
     steps.push(step);
     onStep?.({ phase: 'end', ...step, index: steps.length - 1 });
     return step;
@@ -116,12 +120,12 @@ export async function relay(root, { goal, chain, rounds = 1, from = 'human', tim
     const step = await runStep(s);
     if (!step.ok) return finish(root, goal, steps, 'failed');
   }
-  const implementer = [...chain].reverse().find((s) => ['implement', 'fix', 'test'].includes(s.role))?.agent;
+  const implementer = [...chain].reverse().find((s) => ['implement', 'fix', 'test'].includes(s.role));
   let last = steps.at(-1);
   for (let i = 0; i < rounds && last.role === 'review' && last.verdict === 'CHANGES' && implementer; i++) {
-    const fix = await runStep({ agent: implementer, role: 'fix' });
+    const fix = await runStep({ agent: implementer.agent, model: implementer.model, role: 'fix' });
     if (!fix.ok) return finish(root, goal, steps, 'failed');
-    last = await runStep({ agent: last.agent, role: 'review' });
+    last = await runStep({ agent: last.agent, model: last.model, role: 'review' });
     if (!last.ok) return finish(root, goal, steps, 'failed');
   }
   const status = last.role !== 'review' ? 'done' : last.verdict === 'APPROVE' ? 'approved' : last.verdict === 'CHANGES' ? 'changes-requested' : 'done';

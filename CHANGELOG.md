@@ -2,6 +2,20 @@
 
 All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses [Semantic Versioning](https://semver.org/).
 
+## [0.4.0] - 2026-12-09
+
+### Added
+- `baton team`: hierarchical teams across vendors and models. A lead agent (any CLI, any model, e.g. `claude@claude-fable-5-2`) plans the goal, assigns tasks to its members (e.g. `codex@gpt-5.5`, `gemini@gemini-3-pro`) or to sub-teams with their own lead, runs them in dependency waves over the bus, reviews the real diff and orders follow-up rounds. Teams can be defined in `baton.json` under `teams`, or on the command line with `--lead` and `--members`.
+- `baton top`: a live terminal dashboard showing the org chart with vendor, model, status, current task and cost per agent, plus task progress, file leases and the message stream. Also `--once`, `--replay <run>` (from the new `runs/<id>.timeline.jsonl`) and `--demo` (a simulated mixed-vendor run that makes no API calls).
+- Per-agent models everywhere: `agent@model` in `--chain`, `delegate`, `fanout` and teams; `--model` for `delegate`; and `{model}` in custom runner templates.
+- Cost and token capture from Claude Code and Gemini CLI JSON results, summed per agent and per run.
+- File leases on the bus (`baton lock`, `baton unlock`, `baton locks`, and MCP `baton_claim_files` and `baton_release_files`), so agents working in parallel don't edit the same files.
+- MCP `baton_team`, so an agent you're chatting with can run a whole team. `baton_delegate` gained a `model` argument.
+- Spec §10 (teams, runs, timelines) and file leases in §8.
+
+### Changed
+- Claude Code `read` mode may run read-only git commands (`git status`, `git diff`, `git log`, `git show`), so reviewers can see the actual diff.
+
 ## [0.3.0] - 2026-12-09
 
 ### Added

@@ -1,17 +1,39 @@
 #!/usr/bin/env node
 // A stand-in for a coding-agent CLI, used by the orchestration tests.
-// Usage: fake-agent.js <name> <prompt>   (prints JSON like `claude -p --output-format json`)
+// Usage: fake-agent.js <name> [--model=<m>] <prompt>   (prints JSON like `claude -p --output-format json`)
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const [name, prompt = ''] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+const name = argv[0];
+const model = (argv.find((a) => a.startsWith('--model=')) || '').slice(8) || '-';
+const prompt = argv.filter((a, i) => i > 0 && !a.startsWith('--model=')).at(-1) || '';
 const state = process.env.FAKE_STATE;
-const reviews = state && existsSync(join(state, 'reviews')) ? Number(readFileSync(join(state, 'reviews'), 'utf8')) : 0;
-if (state) appendFileSync(join(state, 'calls.log'), `${name}|${process.env.BATON_AGENT}|${process.env.BATON_DEPTH}|${(prompt.match(/Your role: ([^.]+)\./) || [])[1] || '-'}\n`);
+const read = (f, d) => (state && existsSync(join(state, f)) ? readFileSync(join(state, f), 'utf8') : d);
+const reviews = Number(read('reviews', '0'));
+const role = (prompt.match(/Your role: ([^.]+)\./) || [])[1] || '-';
+const started = Date.now();
+if (state) appendFileSync(join(state, 'calls.log'), `${name}|${process.env.BATON_AGENT}|${process.env.BATON_DEPTH}|${role}|${model}\n`);
+
+function out(result, extra = {}) {
+  const sleep = Number(process.env.FAKE_SLEEP || 0);
+  setTimeout(() => {
+    if (state) appendFileSync(join(state, 'spans.log'), `${process.env.BATON_AGENT}|${started}|${Date.now()}\n`);
+    process.stdout.write(JSON.stringify({ type: 'result', result, is_error: false, total_cost_usd: 0.01, usage: { input_tokens: 100, output_tokens: 20 }, ...extra }) + '\n');
+  }, sleep);
+}
 
 if (prompt.includes('PLEASE_FAIL')) { process.stderr.write('boom\n'); process.exit(3); }
 if (prompt.includes('PLEASE_HANG')) setTimeout(() => {}, 60_000);
-else {
+else if (prompt.includes('split the goal into tasks for your team')) {
+  // Team lead, planning.
+  out(`Here is my plan.\n\n\`\`\`json\n${read('plan.json', '{"tasks":[]}')}\n\`\`\``);
+} else if (/Round \d+ of your team's work is finished/.test(prompt)) {
+  // Team lead, reviewing: first review asks for one follow-up (if configured), then approves.
+  if (state) writeFileSync(join(state, 'reviews'), String(reviews + 1));
+  const follow = read('followup.json', '');
+  out(reviews === 0 && follow ? `VERDICT: CHANGES\nOne thing left.\n\n\`\`\`json\n${follow}\n\`\`\`` : 'VERDICT: APPROVE\nAll good.');
+} else {
   let result = `${name} did it (depth ${process.env.BATON_DEPTH})`;
   if (/Your role: reviewer/.test(prompt)) {
     // First review asks for changes, the second approves.
@@ -19,5 +41,6 @@ else {
     result = reviews === 0 ? 'VERDICT: CHANGES\n1. Handle the empty case.' : 'VERDICT: APPROVE\nLooks good.';
   }
   if (/Relay log so far/.test(prompt)) result += ' [saw relay log]';
-  process.stdout.write(JSON.stringify({ type: 'result', result, is_error: false }) + '\n');
+  if (/Results from the tasks yours depends on/.test(prompt)) result += ' [saw deps]';
+  out(result);
 }

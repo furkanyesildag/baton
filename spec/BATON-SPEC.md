@@ -30,7 +30,9 @@ All text files are UTF-8 Markdown. Frontmatter, where used, is YAML between `---
 ```
 
 - `version` (string, required): spec version the bundle follows.
-- `targets` (string[], required): which native files a renderer should produce. Known ids: `claude`, `agents`, `gemini`, `cursor`, `copilot`, `windsurf`, `cline`. Renderers MUST ignore unknown ids with a warning rather than fail, so bundles stay forward compatible.
+- `targets` (string[], required): which native files a renderer should produce. Known ids: `claude`, `agents`, `gemini`, `cursor`, `copilot`, `windsurf`, `cline`, `antigravity`. Renderers MUST ignore unknown ids with a warning rather than fail, so bundles stay forward compatible.
+- `agents` (object, optional): runner overrides and custom runners (§9).
+- `teams` (object, optional): named team definitions (§10).
 
 ## 3. Context — `context.md`
 
@@ -119,7 +121,7 @@ A local, file-based channel that lets agents from different vendors coordinate o
 ```
 .baton/bus/
   messages.jsonl   append-only log
-  state.json       { "seq": 12, "cursors": {"codex": 9}, "agents": {…}, "tasks": […] }
+  state.json       { "seq": 12, "cursors": {"codex": 9}, "agents": {…}, "tasks": […], "runs": {…}, "leases": {…} }
   .lock/           mutex directory (created with atomic mkdir; stale after 10 s)
 ```
 
@@ -131,7 +133,7 @@ A local, file-based channel that lets agents from different vendors coordinate o
 
 - `seq` is a strictly increasing integer assigned under the lock.
 - `to` is an agent name or `"*"` (everyone).
-- `kind` is one of `message`, `task`, `status`, `result`.
+- `kind` is one of `message`, `task`, `status`, `result`, `plan`, `review`, `lease`. Readers MUST accept unknown kinds.
 - A reader's unread messages are those with `seq` greater than its cursor, addressed to it or to `"*"`, and not sent by it.
 
 **Agent names** are lower-case identifiers. Implementations SHOULD use `claude`, `codex`, `antigravity`, `gemini`, `cursor`, `copilot` and `windsurf` for those products, so that messages are routed consistently across tools. A human acting from the CLI is `human` unless they say otherwise.
@@ -145,6 +147,14 @@ A local, file-based channel that lets agents from different vendors coordinate o
 
 `status` moves `open → claimed → done | failed`, and a claimed task can go back to `open` if it is released. An agent may claim a task only if the task is open, is assigned to that agent or to nobody, and all of its `dependsOn` tasks are `done`. Creating, claiming, completing and releasing a task each append a bus message. Completion messages are addressed to the task's creator.
 
+**File leases** live in `state.json` under `leases`, keyed by repo-relative path with forward slashes:
+
+```json
+{ "src/auth.ts": { "agent": "backend", "until": "2026-12-09T15:00:00Z", "note": "T2 rate limiter" } }
+```
+
+A lease whose `until` is in the past is void. An agent SHOULD lease the files it is about to edit when others may be working in parallel, SHOULD NOT edit a file someone else holds, and SHOULD release its leases when it is done. Granting and releasing leases each append a `lease` message.
+
 All state changes MUST happen while holding the lock, and readers MUST tolerate partial trailing lines in `messages.jsonl`.
 
 ## 9. Delegation
@@ -153,5 +163,25 @@ A tool that runs another agent on behalf of an agent ("delegation") SHOULD:
 
 - pass the run's permission level as one of `read`, `write` or `yolo`, and never escalate past what the requesting user allowed;
 - set `BATON_DEPTH` in the child's environment to the parent's depth plus one, and refuse to run once a maximum depth is reached (default 2);
-- set `BATON_AGENT` to the child's agent name, so the child's own baton server identifies it correctly on the bus;
+- set `BATON_AGENT` to the child's name on the bus (its agent id, or its team member name), so the child's own baton server identifies it correctly;
+- pass a requested model to the agent's CLI unchanged (`claude --model`, `codex exec --model`, `gemini --model`, `agy --model`, or `{model}` in a custom runner template);
 - record the request and the result as bus messages.
+
+## 10. Teams
+
+An **agent spec** is `[name=]agent[@model][:role]`, e.g. `backend=codex@gpt-5.5:API work`. A team is a tree:
+
+```json
+{ "teams": { "default": {
+    "lead": "claude@claude-fable-5-2",
+    "members": [
+      "backend=codex@gpt-5.5",
+      { "name": "frontend", "agent": "gemini", "model": "gemini-3-pro", "members": ["ui=antigravity"] },
+      "review=claude@claude-sonnet-5-5:review"
+] } } }
+```
+
+- Member names are unique across the whole tree. A member's `mode` (`read` or `write`) caps the tasks it can get. Roles such as review, audit, research or plan default to `read`.
+- A member with `members` is a sub-team: it plans and reviews its own part like the top lead.
+- A run is: the lead plans (read-only) and returns `{"tasks":[{"id","title","assignee","mode","dependsOn","prompt"}]}` in a fenced JSON block. Each task becomes a bus task created by the lead and assigned to the member. Tasks run when their dependencies are done; independent tasks MAY run in parallel, but at most one `write` task runs at a time. A task whose dependency failed is skipped. The lead then reviews and answers `VERDICT: APPROVE` or `VERDICT: CHANGES`, optionally with follow-up tasks in the same format.
+- The live state of a run is kept in `state.json` under `runs[<id>]` (`goal`, `status`, `round`, `nodes` with each member's status, current task and cost, `order`, `tasks`) so any tool can draw it. Each change is also appended to `runs/<id>.timeline.jsonl` for replay.

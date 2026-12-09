@@ -3,7 +3,7 @@
 <a href="https://furkanyesildag.github.io/baton/"><img src="docs/assets/banner.svg" alt="baton: the team layer for AI coding agents" width="100%"></a>
 
 **Make Claude Code, Codex, Antigravity and Gemini CLI work as one team.**<br>
-They share one context, message each other, split work on a shared task board, delegate to and review each other headlessly, and hand off unfinished sessions.<br>
+Put any model in charge: a lead (say Claude Fable 5.2) plans the work and assigns it to GPT, Gemini or other Claude models. They message each other, share a task board, review each other's work and hand off unfinished sessions. You watch the whole team live in your terminal.<br>
 Local-first · zero dependencies · MCP server included · MIT
 
 [![CI](https://github.com/furkanyesildag/baton/actions/workflows/ci.yml/badge.svg)](https://github.com/furkanyesildag/baton/actions/workflows/ci.yml)
@@ -13,11 +13,11 @@ Local-first · zero dependencies · MCP server included · MIT
 ![Linux · macOS · Windows](https://img.shields.io/badge/os-linux%20%C2%B7%20macos%20%C2%B7%20windows-informational)
 ![license: MIT](https://img.shields.io/badge/license-MIT-black)
 
-[Quick start](#-quick-start) · [Orchestration](#-orchestration-agents-working-together) · [Agent bus](#-the-agent-bus) · [Handoffs](#-handoffs) · [Shared context](#-one-context-every-agent) · [MCP](#-mcp-server) · [Safety](#-safety-model) · [Examples](examples/) · [Spec](spec/BATON-SPEC.md) · [Website](https://furkanyesildag.github.io/baton/)
+[Quick start](#-quick-start) · [Teams](#-teams-one-lead-any-models) · [Orchestration](#-orchestration-agents-working-together) · [Agent bus](#-the-agent-bus) · [Handoffs](#-handoffs) · [Shared context](#-one-context-every-agent) · [MCP](#-mcp-server) · [Safety](#-safety-model) · [Examples](examples/) · [Spec](spec/BATON-SPEC.md) · [Website](https://furkanyesildag.github.io/baton/)
 
-<img src="docs/assets/demo.svg" alt="Terminal recording of baton relay: Claude Code plans, implements and reviews a change; the review approves" width="100%">
+<img src="docs/assets/team-demo.svg" alt="baton top: live org chart of an AI team. Lead Claude Fable 5.2 assigns tasks to Codex (gpt-5.5), a Gemini sub-team with Antigravity and Claude Haiku, and a Claude Sonnet reviewer; tasks, file leases and messages update live" width="100%">
 
-<sub>A real <code>baton relay</code> run, sped up: Claude Code wrote the plan (20s), implemented it and ran the 11 tests (29s), and reviewed the result (17s, APPROVE).<br>Use <code>--chain claude:plan,codex:implement,antigravity:review</code> to put a different vendor in each role.</sub>
+<sub><code>baton team --demo</code>: the live dashboard with a mixed-vendor team. This one is <b>simulated</b> (no API calls), so you can try it without installing anything.<br>The same view during a real run is in <a href="#-verified-with-real-agents">Verified with real agents</a>.</sub>
 
 </div>
 
@@ -29,6 +29,7 @@ You already pay for more than one coding agent. Each is better at something — 
 
 - 🏝 **Separate context.** `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules`, `.agents/rules`, Copilot instructions… the same rules copy-pasted into files that slowly drift apart.
 - 🧱 **No way to talk.** Claude can't ask Codex to implement something. Antigravity can't review Claude's diff. Nobody knows who's editing `auth.ts`.
+- 👑 **Nobody is in charge.** Each vendor's sub-agents are that vendor's models only. You can't put Claude in charge of GPT and Gemini, and you can't see who is doing what.
 - 🕳 **Work dies with the session.** Rate limit at 80%? Context compacted? The plan, the half-done todo list and the failing test live in a transcript only one tool can read.
 
 Vendors have promised interoperable agent context, but there's no spec yet. **baton is the small, boring, working layer you can use today** — and its format is an [open draft spec](spec/BATON-SPEC.md).
@@ -37,8 +38,9 @@ Vendors have promised interoperable agent context, but there's no spec yet. **ba
 
 | | | |
 |---|---|---|
+| 👥 **Teams** | `team` · `top` | A lead agent on any model splits the goal, assigns tasks to members on other vendors and models (sub-teams too), reviews the result and orders follow-ups. You watch it live. |
 | 🎼 **Orchestrate** | `relay` · `delegate` · `fanout` · `work` | Plan with one agent, build with another, review with a third. Fan a question out to all of them. Turn any CLI into a worker. |
-| 📨 **Talk** | the agent bus | Agents message each other and share a task board with assignments and dependencies — over MCP, from inside their normal sessions. |
+| 📨 **Talk** | the agent bus | Agents message each other, share a task board with assignments and dependencies, and lease files so parallel edits never collide. All over MCP, from inside their normal sessions. |
 | 🔁 **Hand off** | `switch` · `handoff` · `resume` | Move an unfinished session to another agent with goal, plan, files, failing commands and git state. |
 | 🗂 **Share context** | `init` · `sync` · `remember` | One `.baton/` folder → every agent's *native* rule format, with shared memory. |
 
@@ -53,6 +55,12 @@ baton doctor                     # what's installed, what's connected, what to f
 cd your-repo
 baton init                       # import CLAUDE.md, AGENTS.md, Cursor/Copilot/Windsurf/Antigravity rules → .baton/
 
+baton team "Add rate limiting with tests and docs" \
+  --lead claude@claude-fable-5-2 \
+  --members backend=codex@gpt-5.5,tests=gemini@gemini-3-pro,review=claude@claude-sonnet-5-5:review
+baton top                        # live org chart, tasks, messages and cost (in any terminal)
+baton team --demo                # see the dashboard with a simulated team, no agents needed
+
 baton relay "Add a /health endpoint with tests"          # plan → implement → cross-review
 baton fanout "Is there a race in src/queue.ts?" --to claude,codex,antigravity
 baton switch codex               # hit your Claude limit? continue in Codex, with full context
@@ -62,15 +70,20 @@ After `baton setup`, every agent is on the bus, so you can simply ask one to coo
 
 ### ✅ Verified with real agents
 
-This isn't a mock-up. Each of these was run end to end against **real Claude Code 2.1.340** before v0.3.0:
+This isn't a mock-up. Each of these was run end to end against **real Claude Code 2.1.340**:
 
 | Scenario | Result |
 |---|---|
+| `baton team` with lead **claude-fable-5-2**, members **claude-sonnet-5-5** (builder) and **claude-haiku-5-5** (tester, reviewer) | lead planned 3 tasks, members built + tested + documented, lead asked for 1 fix, then **approved** · 2 rounds · 2 min 37 s · $1.50 · 16/16 tests pass |
 | `baton delegate claude "...is there a bug?"` (read) | found the bug; no files changed |
 | `baton delegate claude "fix it + add tests"` (write) | fixed it, wrote tests, ran `node --test` |
 | `baton work --as claude` on a board task | claimed it, did it, reported back to the creator's inbox |
 | `baton relay` plan → implement → review | **approved** in 66 s (the demo at the top) |
 | Claude Code using baton **over MCP** | joined the bus as `claude` automatically, messaged Codex, created a task for it |
+
+<img src="docs/assets/team-real.svg" alt="baton top replaying the real team run: Claude Fable 5.2 lead, Sonnet builder, Haiku tester; tasks complete, round 1 review asks for changes, round 2 approves" width="100%">
+
+<sub>That team run, replayed with <code>baton top --replay</code> from its recorded timeline. Every agent here is Claude, because that's the CLI we had in the test machine. Swap any member to <code>codex@…</code>, <code>gemini@…</code> or <code>antigravity</code>.</sub>
 
 The Codex and Gemini runners follow those CLIs' official headless docs. The Antigravity (`agy`) runner follows its CLI reference and community guides. All three are unit-tested but haven't yet been run against the real CLIs by us. If your version behaves differently, override them ([custom runners](#custom-runners)) and please [open an issue](https://github.com/furkanyesildag/baton/issues/new?template=agent_support.yml).
 
@@ -87,6 +100,55 @@ The Codex and Gemini runners follow those CLIs' official headless docs. The Anti
 | **Windsurf** | `.windsurf/rules/*.md` | ✅ `trigger` | — | — | ✅ |
 | **Cline**, Amp, Jules, OpenCode, Zed… | `.clinerules/`, `AGENTS.md` | inlined | — | via [custom runner](#custom-runners) | ✅ |
 
+## 👥 Teams: one lead, any models
+
+`baton team` builds an org. **One lead agent on any model plans the goal.** It splits the goal into tasks and assigns each one to the member best suited for it. Members can be other vendors, other models, or a sub-team with its own lead.
+
+```bash
+baton team "Add rate limiting to the public API and a retry banner in the web app" \
+  --lead claude@claude-fable-5-2 \
+  --members backend=codex@gpt-5.5,frontend=gemini@gemini-3-pro,review=claude@claude-sonnet-5-5:review
+```
+
+Members are written as `[name=]agent[@model][:role]`. Roles like `review`, `audit`, `research` or `plan` make a member read-only. Models go straight to each CLI's own `--model` flag, so anything that CLI accepts works. Leave a model out to use the CLI's default.
+
+How a run goes:
+
+1. **Plan.** The lead studies the repo (read-only) and returns a task plan: who does what, in which mode, and after which other tasks.
+2. **Execute.** Tasks run in waves on the shared bus. Independent tasks run in parallel, only one task edits files at a time, and each member gets the results of the tasks it depends on. Members can message each other and lease files while they work.
+3. **Review.** The lead reads the results and the real `git diff`, then answers `VERDICT: APPROVE` or `CHANGES` with follow-up tasks. Follow-ups run for up to `--rounds` extra rounds (default 1).
+4. **Report.** You get a full report in `.baton/runs/`, with cost per agent wherever the CLI reports it (Claude Code, Gemini CLI).
+
+Keep your org in `.baton/baton.json` and run it with `baton team "<goal>"` (or `--team <name>`):
+
+```json
+{
+  "teams": {
+    "default": {
+      "lead": "claude@claude-fable-5-2",
+      "members": [
+        "backend=codex@gpt-5.5:API and database",
+        { "name": "frontend", "agent": "gemini", "model": "gemini-3-pro", "role": "leads the UI sub-team",
+          "members": ["ui=antigravity", "a11y=claude@claude-haiku-5-5:accessibility audit"] },
+        "review=claude@claude-sonnet-5-5:security review"
+      ]
+    }
+  }
+}
+```
+
+A member with its own `members` is a **sub-team**. It plans and reviews its part exactly the way the top lead does.
+
+### `baton top`: watch the org work
+
+```bash
+baton top                 # live: org chart, status, current task, progress, file leases, messages, cost
+baton top --replay <run>  # replay a finished run from .baton/runs/<run>.timeline.jsonl
+baton top --once          # one frame, for scripts and CI logs
+```
+
+`baton team` shows the dashboard by itself when run in a terminal. Press `q` to hide it; the team keeps working. `baton top` in a second terminal shows any activity on the bus, including agents coordinating each other over MCP. The lead can also be an agent you're chatting with: ask Claude Code to *"use baton_team to have Codex build it and Gemini test it"*.
+
 ## 🎼 Orchestration: agents working together
 
 ### `baton relay` — a pipeline across vendors
@@ -97,6 +159,13 @@ baton relay "Migrate the date utils to Temporal" \
 ```
 
 Roles: `plan` (read-only), `implement`, `test`, `fix`, `docs` (write), `review` (read-only, must answer `VERDICT: APPROVE | CHANGES`). Every step sees the full relay log so far. If the last reviewer requests changes, the last implementer fixes and the reviewer re-reviews, up to `--rounds` times. Without `--chain`, baton builds one from what's installed and **always tries to have a different vendor review than the one that wrote the code**.
+
+<details><summary>A real relay run (recording)</summary>
+
+<img src="docs/assets/demo.svg" alt="Terminal recording of baton relay: Claude Code plans, implements and reviews a change; the review approves" width="100%">
+
+Claude Code wrote the plan (20 s), implemented it and ran the 11 tests (29 s), and reviewed the result (17 s, APPROVE).
+</details>
 
 ### `baton delegate` — one agent, one task, one answer
 
@@ -152,6 +221,8 @@ A tiny file-based message board and task board in `.baton/bus/` (git-ignored). N
 baton send codex "I'm refactoring src/auth — don't touch it for 20 min"
 baton inbox --as codex
 baton log -f                       # watch the team talk, live
+baton lock src/auth.ts --as claude # lease files; agents use baton_claim_files / baton_release_files
+baton locks                        # who is editing what right now
 ```
 
 Each agent appears on the bus under its own name automatically (detected from its MCP client; override with `BATON_AGENT=name`). Agents can long-poll (`baton_inbox` with `wait_seconds`) to wait for each other's replies.
@@ -182,13 +253,13 @@ Never lose a session to a limit or compaction — Claude Code hook (`.claude/set
 
 ```
 .baton/
-├── baton.json      # spec version, targets, optional custom runners
+├── baton.json      # spec version, targets, teams, optional custom runners
 ├── context.md      # instructions every agent gets
 ├── rules/*.md      # scoped rules: globs / always / "apply when relevant"
 ├── memory.md       # shared facts — `baton remember "…"` or the baton_remember tool
 ├── handoffs/       # ┐
 ├── bus/            # ├ runtime state, git-ignored
-└── runs/           # ┘ relay reports
+└── runs/           # ┘ relay/team reports + run timelines
 ```
 
 `baton sync` renders native formats — Cursor gets real `globs`, Copilot real `applyTo`, Antigravity and Windsurf real `trigger:` rules — and **never overwrites a file you wrote or hand-edited** (it tells you; `baton import` pulls your edits back; originals go to `.baton/backup/`). Antigravity already reads `AGENTS.md`, so baton doesn't duplicate your context into `.agents/rules/`. Put `baton check` in CI to fail on drift.
@@ -230,8 +301,10 @@ tool_timeout_sec = 1800   # delegation can take minutes
 
 | Tool | Use it to |
 |---|---|
-| `baton_delegate` | run another agent headlessly on a subtask and get its answer |
-| `baton_fanout` | ask several agents the same thing in parallel |
+| `baton_team` | run a whole team: lead + members on any vendors and models, plan → execute → review |
+| `baton_delegate` | run another agent (optionally on a specific `model`) on a subtask and get its answer |
+| `baton_fanout` | ask several agents the same thing in parallel (`"codex@gpt-5.5"` works too) |
+| `baton_claim_files` · `baton_release_files` | lease files before editing so parallel agents never collide |
 | `baton_task_create` · `_list` · `_claim` · `_complete` | split work on the shared board, with assignees and dependencies |
 | `baton_send` · `baton_inbox` | message teammates; long-poll for replies |
 | `baton_agents` | see who's online and which CLIs can be delegated to |
@@ -251,6 +324,7 @@ Resources: `baton://context`, `baton://handoff/latest`, `baton://tasks`.
 - `yolo` **cannot be requested by an agent over MCP** unless you start the server with `BATON_ALLOW_YOLO=1`.
 - **No infinite agent loops:** delegation depth is tracked across processes (`BATON_DEPTH`, max 2 by default, `BATON_MAX_DEPTH` to change).
 - Timeouts on every run (`--timeout`, default 15 min); runs are logged on the bus and in `.baton/runs/`.
+- In a team, the lead only ever runs read-only. Read-only members only get read tasks, and only one task edits files at a time.
 - Handoffs redact API keys, tokens, DB passwords, JWTs and private keys, and stay git-ignored.
 - 100 % local: baton makes **no network calls** and uses **no LLM** of its own. Agents run with your own logins.
 
@@ -277,13 +351,17 @@ CLI flags drift. Override or add any agent in `.baton/baton.json`. This is also 
 | Cross-vendor handoff of a live session | ✅ | ❌ | ❌ | ❌ |
 | Agents message each other / shared task board | ✅ | ❌ | ❌ | same vendor only |
 | Cross-vendor delegation, review loops | ✅ | ❌ | ❌ | ❌ |
+| A lead on one vendor managing models from others | ✅ | ❌ | ❌ | ❌ |
+| Live org-chart dashboard, cost per agent | ✅ | ❌ | ❌ | partly |
 | Dependencies | 0 | 0 | varies | — |
 
 ## FAQ
 
 **Does baton need API keys?** No. It drives the CLIs you already have, with your existing logins and subscriptions.
 
-**Will two agents edit the same files at once?** Only if you ask them to. `relay` runs steps sequentially; `fanout` defaults to read-only; for parallel writes use the task board with separate areas, or separate git worktrees.
+**Will two agents edit the same files at once?** Not by default. `team` runs one writing task at a time (readers run in parallel), `relay` is sequential, and `fanout` defaults to read-only. Agents working side by side in their own terminals lease files with `baton_claim_files`, and `baton locks` shows who holds what.
+
+**Which models can I use?** Any model the agent's CLI accepts. baton passes it through to `--model`. Examples: `claude@claude-fable-5-2`, `claude@claude-sonnet-5-5`, `codex@gpt-5.5`, `gemini@gemini-3-pro`. Check `codex debug models` or Gemini's `/model` for the current names.
 
 **How stable are the transcript formats and CLI flags?** Claude Code and Codex flags follow their official headless docs; Antigravity CLI details come from its CLI reference and community guides and are newer. The formats are undocumented and change — parsers are tolerant, runners are overridable, and a broken format is a one-fixture PR. Please open an issue.
 
@@ -294,7 +372,8 @@ CLI flags drift. Override or add any agent in `.baton/baton.json`. This is also 
 - [ ] Session readers for Gemini CLI, Cursor, OpenCode
 - [ ] Git-worktree isolation for parallel `write` workers
 - [ ] `baton watch` — continuous handoff snapshots
-- [ ] Web dashboard for the bus
+- [x] Live terminal dashboard (`baton top`)
+- [x] Hierarchical cross-vendor teams with per-agent models (`baton team`)
 - [ ] Align `spec/` with the interoperable-context standard once it exists
 
 ## Contributing

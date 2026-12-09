@@ -7,7 +7,8 @@
 
 import { createInterface } from 'node:readline';
 import { appendMemory, hasBundle, loadBundle, renderUnified } from './bundle.js';
-import { claimTask, completeTask, createTask, heartbeat, listAgents, listTasks, send, waitInbox } from './bus.js';
+import { claimFiles, claimTask, completeTask, createTask, heartbeat, listAgents, listLeases, listTasks, releaseFiles, send, waitInbox } from './bus.js';
+import { orgChart, resolveTeam, runTeam } from './team.js';
 import { buildHandoff, gitSnapshot, listHandoffs, readHandoff, renderHandoff, resumePrompt, saveHandoff } from './handoff.js';
 import { delegate, fanout, manifestOf } from './orchestrate.js';
 import { RUNNER_IDS, installedAgents } from './runners.js';
@@ -141,6 +142,7 @@ export const TOOLS = [
       type: 'object',
       properties: {
         agent: AGENT_ENUM,
+        model: str('Optional model for that agent, e.g. claude-sonnet-5-5, gpt-5.5, gemini-3-pro. Default: the CLI\'s own default.'),
         task: str('Self-contained task description, with acceptance criteria.'),
         mode: MODE,
         timeout_seconds: { type: 'number', description: 'Default 900.' },
@@ -153,9 +155,40 @@ export const TOOLS = [
     description: 'Run the same task on several agents in parallel and get all answers — for second opinions, independent reviews, or best-of-N proposals across vendors.',
     inputSchema: {
       type: 'object',
-      properties: { agents: { type: 'array', items: AGENT_ENUM }, task: str('The task.'), mode: MODE, timeout_seconds: { type: 'number' } },
+      properties: { agents: { type: 'array', items: { type: 'string', description: 'agent or agent@model, e.g. "codex@gpt-5.5"' } }, task: str('The task.'), mode: MODE, timeout_seconds: { type: 'number' } },
       required: ['agents', 'task'],
     },
+  },
+  {
+    name: 'baton_team',
+    description: 'Run a whole team on a goal: a lead agent plans and assigns tasks to member agents (any vendor, any model — e.g. lead claude@claude-fable-5-2, members codex@gpt-5.5, gemini@gemini-3-pro), members work in parallel waves over the bus, the lead reviews and sends follow-ups. Blocks until done (can take many minutes); the user can watch live with `baton top`. Returns the lead\'s review and every task result.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: str('What the team should achieve, with acceptance criteria.'),
+        lead: str('Lead as agent[@model], e.g. "claude@claude-fable-5-2". Omit to use the team in .baton/baton.json or the installed CLIs.'),
+        members: strs('Members as [name=]agent[@model][:role], e.g. ["backend=codex@gpt-5.5", "gemini@gemini-3-pro:tests", "claude@claude-sonnet-5-5:review"].'),
+        team: str('Name of a team defined under "teams" in .baton/baton.json.'),
+        rounds: { type: 'number', description: 'Extra follow-up rounds the lead may order after its review (default 1).' },
+        timeout_seconds: { type: 'number', description: 'Per agent run (default 900).' },
+      },
+      required: ['goal'],
+    },
+  },
+  // ---- team: file leases
+  {
+    name: 'baton_claim_files',
+    description: 'Lease files before editing them so other agents working in parallel do not change the same files. Returns which files you got and which are held by someone else (wait, message them, or work elsewhere). Leases expire automatically.',
+    inputSchema: {
+      type: 'object',
+      properties: { paths: strs('Repo-relative file paths.'), note: str('What you are doing (shown to others).'), ttl_seconds: { type: 'number', description: 'Default 1800.' } },
+      required: ['paths'],
+    },
+  },
+  {
+    name: 'baton_release_files',
+    description: 'Release file leases you hold (all of yours if paths is omitted). Do this as soon as you finish editing.',
+    inputSchema: { type: 'object', properties: { paths: strs('Paths to release; omit for all.') } },
   },
 ];
 
@@ -250,6 +283,8 @@ export async function callTool(name, args = {}, ctx = {}) {
       lines.push(...(team.length ? team.map((a) => `- ${a.name}${a.name === me() ? ' (you)' : ''} — ${a.online ? 'online' : 'idle'}, last seen ${a.lastSeen}`) : ['- (nobody yet)']));
       lines.push('', '**Can be delegated to (CLI on PATH):**');
       lines.push(...cli.map((a) => `- ${a.id} (${a.label}) — ${a.installed ? 'installed' : `not installed (\`${a.bin}\`)`}`));
+      const leases = listLeases(cwd);
+      if (leases.length) lines.push('', '**Files being edited (leases):**', ...leases.map((l) => `- ${l.path} — ${l.agent}${l.note ? ` (${l.note})` : ''}`));
       return text(lines.join('\n'));
     }
     case 'baton_send': {
@@ -281,7 +316,7 @@ export async function callTool(name, args = {}, ctx = {}) {
     case 'baton_delegate': {
       const mode = checkMode(args.mode);
       const r = await delegate(cwd, {
-        agent: args.agent, task: args.task, mode, from: me(),
+        agent: args.agent, model: args.model || undefined, task: args.task, mode, from: me(),
         timeoutMs: (Number(args.timeout_seconds) || 900) * 1000,
         onStart: (child) => ctx.signal?.addEventListener('abort', () => child.kill('SIGTERM'), { once: true }),
       });
@@ -292,9 +327,37 @@ export async function callTool(name, args = {}, ctx = {}) {
       const rs = await fanout(cwd, { agents: args.agents || [], task: args.task, mode, from: me(), timeoutMs: (Number(args.timeout_seconds) || 900) * 1000 });
       return text(rs.map(fmtRun).join('\n\n---\n\n'));
     }
+    case 'baton_team': {
+      const team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members });
+      if (Object.values(flatModes(team)).includes('yolo')) checkMode('yolo');
+      const res = await runTeam(cwd, {
+        goal: args.goal, team, rounds: args.rounds === undefined ? 1 : Number(args.rounds), from: me(),
+        timeoutMs: (Number(args.timeout_seconds) || 900) * 1000,
+      });
+      const tasks = res.tasks.map((t) => `### ${t.busId} ${t.title} — ${t.assignee} (${t.status})\n${(t.result || t.error || '').slice(0, 3000)}`).join('\n\n');
+      return {
+        ...text(`# Team run: ${res.status}\n\n\`\`\`\n${orgChart(team, manifestOf(cwd))}\n\`\`\`\n\n## Lead review\n\n${res.review || '(none)'}\n\n## Tasks\n\n${tasks}${res.report ? `\n\nFull report: ${res.report}` : ''}`),
+        isError: res.status === 'failed',
+      };
+    }
+    case 'baton_claim_files': {
+      const r = claimFiles(cwd, me(), args.paths || [], { ttlSec: Number(args.ttl_seconds) || 1800, note: args.note || '' });
+      const lines = [r.granted.length ? `Leased: ${r.granted.join(', ')}` : null, ...r.conflicts.map((c) => `HELD by ${c.holder} until ${c.until}${c.note ? ` (${c.note})` : ''}: ${c.path}`)].filter(Boolean);
+      return { ...text(lines.join('\n') || 'Nothing to lease.'), isError: Boolean(r.conflicts.length && !r.granted.length) };
+    }
+    case 'baton_release_files': {
+      const r = releaseFiles(cwd, me(), args.paths || []);
+      return text(r.length ? `Released: ${r.join(', ')}` : 'You held no leases.');
+    }
     default:
       throw Object.assign(new Error(`Unknown tool: ${name}`), { code: -32602 });
   }
+}
+
+function flatModes(node, out = {}) {
+  out[node.name] = node.mode;
+  node.members.forEach((m) => flatModes(m, out));
+  return out;
 }
 
 const RESOURCES = [
@@ -314,7 +377,8 @@ const INSTRUCTIONS = `baton connects you with the other coding agents on this re
 - Session start: call baton_latest_handoff and baton_inbox; call baton_get_context if you lack project instructions.
 - Save durable learnings with baton_remember.
 - Need help or a second opinion? baton_delegate (one agent, waits for the answer) or baton_fanout (several in parallel).
-- Big job? Split it with baton_task_create (assign to agents), then follow progress with baton_task_list / baton_inbox.
+- Big job? baton_team runs a lead + members (any vendor/model) end to end; or split it yourself with baton_task_create and follow with baton_task_list / baton_inbox.
+- Working alongside other agents? baton_claim_files before editing, baton_release_files after.
 - Before stopping with unfinished work, call baton_write_handoff.`;
 
 export async function handle(msg, ctx = {}) {

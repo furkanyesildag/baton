@@ -1,0 +1,473 @@
+// Teams: a lead agent (any vendor, any model) plans the work, assigns tasks to its members
+// (other vendors / models, or sub-teams with their own lead), the members run in parallel
+// waves over the shared bus, and the lead reviews the result and sends follow-ups.
+//
+//   lead  claude@claude-fable-5-2
+//   ├─ backend  codex@gpt-5.5            (write)
+//   ├─ tests    gemini@gemini-3-pro      (write)
+//   └─ review   claude@claude-sonnet-5-5 (read)
+//
+// Every assignment, status change and result goes through .baton/bus/ (so `baton top`,
+// `baton log -f` and every agent's MCP tools see it), and the live org chart is kept in
+// the bus state as a "run" record.
+
+import { join } from 'node:path';
+import { ensureIgnored } from './bundle.js';
+import { claimTask, completeTask, createTask, inbox, releaseFiles, send, updateRun } from './bus.js';
+import { manifestOf, verdictOf } from './orchestrate.js';
+import { MODES, delegatePrompt, getRunner, installedAgents, runAgent } from './runners.js';
+import { slugify, truncate, writeText } from './util/fs.js';
+import { parseAgentSpec } from './spec.js';
+
+export { parseAgentSpec };
+
+// ------------------------------------------------------------------ team definitions
+
+const READ_ROLES = /\b(review|reviewer|audit|research|plan|planner|architect|analy[sz]e|explore|qa)\b/i;
+const MAX_NEST = 3;
+
+/**
+ * Normalize a team definition into a tree of nodes with unique names.
+ * Accepts { lead: spec|node, members: [spec|node] } where a member may itself have `members` (a sub-team).
+ */
+export function normalizeTeam(def) {
+  const used = new Set();
+  const uniq = (base) => {
+    let n = slugify(base || 'agent', 24);
+    for (let i = 2; used.has(n); i++) n = `${slugify(base, 21)}-${i}`;
+    used.add(n);
+    return n;
+  };
+  const toNode = (x) => (typeof x === 'string' ? parseAgentSpec(x) : { ...x });
+  const build = (raw, depth, isLead) => {
+    const n = toNode(raw);
+    if (!n.agent) throw new Error(`Team member without an agent: ${JSON.stringify(raw)}`);
+    if (depth > MAX_NEST) throw new Error(`Teams can nest at most ${MAX_NEST} levels.`);
+    const node = {
+      name: uniq(n.name || (isLead && depth === 0 ? 'lead' : n.role && !/\s/.test(n.role) ? n.role : n.agent)),
+      agent: n.agent,
+      model: n.model || undefined,
+      role: n.role || (isLead ? 'lead' : undefined),
+      mode: n.mode || (n.role && READ_ROLES.test(n.role) ? 'read' : 'write'),
+      members: [],
+    };
+    if (!MODES[node.mode]) throw new Error(`Unknown mode "${node.mode}" for ${node.name}.`);
+    node.members = (n.members || []).map((m) => build(m, depth + 1, false));
+    return node;
+  };
+  const lead = build(def.lead, 0, true);
+  lead.members = [...lead.members, ...(def.members || []).map((m) => build(m, 1, false))];
+  if (!lead.members.length) throw new Error('A team needs at least one member besides the lead.');
+  return lead;
+}
+
+/** Pick a team: --lead/--members flags, a named team from baton.json, or one built from installed CLIs. */
+export function resolveTeam(root, { team, lead, members } = {}) {
+  const manifest = manifestOf(root);
+  if (lead || members) {
+    const list = Array.isArray(members) ? members : String(members || '').split(',').map((s) => s.trim()).filter(Boolean);
+    return normalizeTeam({ lead: lead || autoLead(manifest), members: list });
+  }
+  const teams = manifest.teams || {};
+  const name = team || (teams.default ? 'default' : null);
+  if (name) {
+    if (!teams[name]) throw new Error(`No team "${name}" in .baton/baton.json. Teams: ${Object.keys(teams).join(', ') || 'none'}`);
+    return normalizeTeam(teams[name]);
+  }
+  const have = installedAgents(manifest).filter((a) => a.installed).map((a) => a.id);
+  if (!have.length) throw new Error('No agent CLIs found on PATH (claude, codex, agy, gemini). Install one, or pass --lead/--members.');
+  const leadId = autoLead(manifest, have);
+  const others = have.filter((a) => a !== leadId);
+  const auto = others.length
+    ? others.map((a) => ({ agent: a, name: a }))
+    : [{ agent: leadId, name: 'builder', role: 'implements changes' }, { agent: leadId, name: 'reviewer', role: 'reviewer', mode: 'read' }];
+  return normalizeTeam({ lead: { agent: leadId }, members: auto });
+}
+
+function autoLead(manifest, have = installedAgents(manifest).filter((a) => a.installed).map((a) => a.id)) {
+  return ['claude', 'codex', 'antigravity', 'gemini'].find((a) => have.includes(a)) || have[0] || 'claude';
+}
+
+/** Flatten a team tree in display order: [{ node, depth, parent, last, prefix }]. */
+export function flattenTeam(lead) {
+  const out = [];
+  const walk = (node, depth, parent, last, prefix) => {
+    out.push({ node, depth, parent, last, prefix });
+    node.members.forEach((m, i) => walk(m, depth + 1, node.name, i === node.members.length - 1, depth === 0 ? '' : prefix + (last ? '   ' : '│  ')));
+  };
+  walk(lead, 0, null, true, '');
+  return out;
+}
+
+export function describeNode(n, manifest = {}) {
+  let label = n.agent;
+  try { label = getRunner(n.agent, manifest).label; } catch { /* unknown agent: keep id */ }
+  return `${label}${n.model ? ` · ${n.model}` : ''}`;
+}
+
+/** Text org chart, for `baton team --dry-run` and reports. */
+export function orgChart(lead, manifest = {}) {
+  return flattenTeam(lead).map(({ node, depth, last, prefix }) => {
+    const branch = depth === 0 ? '★ ' : `${prefix}${last ? '└─ ' : '├─ '}`;
+    const mode = depth === 0 ? '' : `  [${node.mode}]`;
+    return `${branch}${node.name}  ${describeNode(node, manifest)}${node.role && node.role !== 'lead' ? `  — ${node.role}` : ''}${mode}${node.members.length && depth ? '  (sub-team lead)' : ''}`;
+  }).join('\n');
+}
+
+// ------------------------------------------------------------------ prompts & plans
+
+function rosterText(lead, manifest) {
+  return lead.members.map((m) => `- ${m.name}: ${describeNode(m, manifest)}${m.role ? ` — ${m.role}` : ''} — ${m.mode === 'read' ? 'read-only (research / review)' : 'can edit files'}${m.members.length ? ` — leads a sub-team of ${m.members.length}` : ''}`).join('\n');
+}
+
+const PLAN_FORMAT = '```json\n{"tasks":[{"id":"t1","title":"Short imperative title","assignee":"<member name>","mode":"write","dependsOn":[],"prompt":"Complete, self-contained instructions with acceptance criteria and the files involved"}]}\n```';
+
+export function planPrompt({ goal, lead, manifest }) {
+  return [
+    `You are ${lead.name}, the LEAD of a team of AI coding agents coordinated by baton.`,
+    '',
+    `<goal>\n${goal.trim()}\n</goal>`,
+    '',
+    'Your team:',
+    rosterText(lead, manifest),
+    '',
+    'Study the repository (read-only — do not modify files) and split the goal into tasks for your team.',
+    '- Assign each task to the best-suited member by name. Play to their strengths and models; spread the work.',
+    '- Every task must be self-contained: a member sees only its own prompt, the results of the tasks it depends on, and the repo.',
+    '- Use dependsOn for ordering. Independent tasks run in parallel; tasks that edit files run one at a time.',
+    '- mode is "read" for research/review/analysis and "write" for changes. Read-only members only get read tasks.',
+    '- Prefer 2–6 tasks. Do not add a final review task — you review everything at the end yourself.',
+    '',
+    'Reply with a short rationale, then exactly one JSON block in this format:',
+    PLAN_FORMAT,
+  ].join('\n');
+}
+
+/** Pull the task plan out of the lead's answer and make it valid for this roster. */
+export function parsePlan(text, lead) {
+  const names = new Set(lead.members.map((m) => m.name));
+  const json = extractJson(text);
+  const raw = Array.isArray(json?.tasks) ? json.tasks : Array.isArray(json) ? json : null;
+  if (!raw?.length) return null;
+  const writers = lead.members.filter((m) => m.mode !== 'read');
+  const seen = new Set();
+  const tasks = raw.map((t, i) => {
+    let id = slugify(String(t.id || `t${i + 1}`), 12);
+    while (seen.has(id)) id = `${id}x`;
+    seen.add(id);
+    let assignee = String(t.assignee || t.agent || t.member || '').trim();
+    const member = lead.members.find((m) => m.name === assignee) || lead.members.find((m) => m.agent === assignee);
+    let mode = t.mode === 'read' ? 'read' : 'write';
+    if (member) assignee = member.name;
+    else assignee = (mode === 'write' ? writers[0] : lead.members[0])?.name || lead.members[0].name;
+    const m = lead.members.find((x) => x.name === assignee);
+    if (m.mode === 'read') mode = 'read';
+    return {
+      key: id,
+      title: truncate(String(t.title || t.prompt || `Task ${i + 1}`), 120),
+      assignee,
+      mode,
+      dependsOn: (Array.isArray(t.dependsOn) ? t.dependsOn : Array.isArray(t.depends_on) ? t.depends_on : []).map((d) => slugify(String(d), 12)),
+      prompt: String(t.prompt || t.description || t.title || '').trim(),
+    };
+  });
+  const keys = new Set(tasks.map((t) => t.key));
+  for (const t of tasks) t.dependsOn = [...new Set(t.dependsOn.filter((d) => keys.has(d) && d !== t.key))];
+  breakCycles(tasks);
+  return tasks.filter((t) => names.has(t.assignee));
+}
+
+export function extractJson(text) {
+  const s = String(text || '');
+  const fences = [...s.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/g)].map((m) => m[1]);
+  for (const f of fences.reverse()) { try { return JSON.parse(f); } catch { /* next */ } }
+  // Last balanced {...} that parses.
+  for (let end = s.lastIndexOf('}'); end > 0; end = s.lastIndexOf('}', end - 1)) {
+    let depth = 0;
+    for (let i = end; i >= 0; i--) {
+      if (s[i] === '}') depth++;
+      else if (s[i] === '{' && --depth === 0) {
+        try { return JSON.parse(s.slice(i, end + 1)); } catch { break; }
+      }
+    }
+  }
+  return null;
+}
+
+function breakCycles(tasks) {
+  const byKey = Object.fromEntries(tasks.map((t) => [t.key, t]));
+  const state = {};
+  const visit = (t) => {
+    state[t.key] = 1;
+    t.dependsOn = t.dependsOn.filter((d) => {
+      if (state[d] === 1) return false; // back edge → drop
+      if (!state[d]) visit(byKey[d]);
+      return true;
+    });
+    state[t.key] = 2;
+  };
+  tasks.forEach((t) => { if (!state[t.key]) visit(t); });
+}
+
+function memberPrompt({ task, node, lead, depResults, messages }) {
+  const team = lead.members.filter((m) => m.name !== node.name).map((m) => `${m.name} (${m.agent}${m.model ? ` · ${m.model}` : ''})`).join(', ');
+  const context = [
+    depResults && `Results from the tasks yours depends on:\n\n${depResults}`,
+    messages && `Messages for you on the team bus:\n\n${messages}`,
+    `Team: lead ${lead.name} (${lead.agent}${lead.model ? ` · ${lead.model}` : ''}); teammates: ${team || 'none'}.`,
+    'If the baton MCP tools are available to you: use baton_claim_files before editing files (another member may be working in parallel), baton_send to tell a teammate something they need, and baton_inbox to read replies.',
+  ].filter(Boolean).join('\n\n');
+  return delegatePrompt({
+    task: `${task.title}\n\n${task.prompt}`,
+    agent: `${node.name} (${node.agent}${node.model ? `, model ${node.model}` : ''})`,
+    from: lead.name,
+    mode: task.mode,
+    role: node.role,
+    context,
+  });
+}
+
+function reviewPrompt({ goal, lead, tasks, round, rounds, manifest }) {
+  const results = tasks.map((t) => `### ${t.key} — ${t.title} (${t.assignee}, ${t.status}${t.durationMs ? `, ${Math.round(t.durationMs / 1000)}s` : ''})\n\n${truncate(t.result || t.error || '(no output)', 3500)}`).join('\n\n');
+  return [
+    `You are ${lead.name}, the LEAD of this team. Round ${round} of your team's work is finished.`,
+    '',
+    `<goal>\n${goal.trim()}\n</goal>`,
+    '',
+    'Your team:',
+    rosterText(lead, manifest),
+    '',
+    `<results>\n${results}\n</results>`,
+    '',
+    'Check the actual state of the repository (`git status`, `git diff`, read the changed files). Do NOT modify files.',
+    'The FIRST line of your reply must be exactly `VERDICT: APPROVE` or `VERDICT: CHANGES`.',
+    'Then write a short summary for the human: what was done, by whom, and anything left open.',
+    round <= rounds
+      ? `If CHANGES, end with one JSON block of follow-up tasks for your team in the same format as before:\n${PLAN_FORMAT}`
+      : 'This was the last round: if anything is still wrong, list it clearly for the human instead.',
+  ].join('\n');
+}
+
+// ------------------------------------------------------------------ running a team
+
+const nowIso = () => new Date().toISOString();
+
+export function newRunId(goal) {
+  return `${new Date().toISOString().replace(/[-:]/g, '').replace(/\..+/, '').replace('T', '-')}-${slugify(goal, 24)}`;
+}
+
+/**
+ * Run a team on a goal.
+ * @returns {Promise<{status, runId, tasks, review, report, costUsd}>}
+ */
+export async function runTeam(root, { goal, team, rounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal) } = {}) {
+  if (!goal?.trim()) throw new Error('A team needs a goal.');
+  const manifest = manifestOf(root);
+  const lead = team || resolveTeam(root);
+  const flat = flattenTeam(lead);
+  const emit = (e) => { try { onEvent?.(e); } catch { /* UI errors must not stop the team */ } };
+
+  updateRun(root, runId, (r) => {
+    Object.assign(r, {
+      kind: 'team', goal, status: 'planning', started: nowIso(), ended: null, round: 1, rounds: rounds + 1, costUsd: 0, from,
+      nodes: Object.fromEntries(flat.map(({ node, depth, parent, last, prefix }) => [node.name, {
+        name: node.name, agent: node.agent, model: node.model || null, role: node.role || null, mode: node.mode,
+        label: describeNode(node, manifest), depth, parent, last, prefix, status: 'idle', task: null, since: null, costUsd: 0, tokens: 0, runs: 0,
+      }])),
+      order: flat.map((f) => f.node.name),
+      tasks: [],
+    });
+  });
+  send(root, { from: lead.name, to: '*', kind: 'status', text: `Team run started: ${truncate(goal, 200)}\n${orgChart(lead, manifest)}`, data: { run: runId } });
+  emit({ type: 'start', runId });
+
+  const result = await leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0 });
+
+  const totals = updateRun(root, runId, (r) => {
+    r.status = result.status;
+    r.ended = nowIso();
+    for (const n of Object.values(r.nodes)) if (!['done', 'failed'].includes(n.status)) { n.status = n.runs ? 'done' : 'idle'; n.task = null; }
+  });
+  const report = writeReport(root, { runId, goal, lead, manifest, ...result, run: totals });
+  send(root, { from: lead.name, to: from, kind: 'result', text: `Team run ${result.status}: ${truncate(goal, 160)}\n\n${truncate(result.review || '', 3000)}`, data: { run: runId, status: result.status } });
+  emit({ type: 'end', runId, status: result.status, report });
+  return { ...result, runId, report, costUsd: totals.costUsd };
+}
+
+function setNode(root, runId, name, patch, usage) {
+  updateRun(root, runId, (r) => {
+    const n = r.nodes?.[name];
+    if (!n) return;
+    if (patch.status && patch.status !== n.status) n.since = nowIso();
+    Object.assign(n, patch);
+    if (usage) {
+      n.runs += 1;
+      if (usage.costUsd) { n.costUsd += usage.costUsd; r.costUsd = (r.costUsd || 0) + usage.costUsd; }
+      n.tokens += (usage.inputTokens || 0) + (usage.outputTokens || 0);
+    }
+  });
+}
+
+/** One lead with its members: plan → execute waves → review ⟲ follow-ups. Recurses for sub-teams. */
+async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth }) {
+  const top = depth === 0;
+  const runLead = async (status, task, prompt) => {
+    setNode(root, runId, lead.name, { status, task });
+    if (top) updateRun(root, runId, (r) => { r.status = status; });
+    emit({ type: 'lead', lead: lead.name, status });
+    const r = await runAgent(lead.agent, prompt, { cwd: root, mode: 'read', timeoutMs, manifest, from: 'baton', model: lead.model, name: lead.name });
+    setNode(root, runId, lead.name, { status: r.ok ? 'idle' : 'failed', task: r.ok ? null : `failed: ${truncate(r.error, 80)}` }, r.usage || { costUsd: 0 });
+    return r;
+  };
+
+  // 1. plan
+  const planned = await runLead('planning', 'splitting the goal into tasks', planPrompt({ goal, lead, manifest }));
+  if (!planned.ok) return { status: 'failed', tasks: [], review: `Lead ${lead.name} failed to plan: ${planned.error}`, plan: null };
+  let plan = parsePlan(planned.output, lead);
+  if (!plan?.length) {
+    const builder = lead.members.find((m) => m.mode !== 'read') || lead.members[0];
+    plan = [{ key: 't1', title: truncate(goal, 120), assignee: builder.name, mode: builder.mode === 'read' ? 'read' : 'write', dependsOn: [], prompt: `${goal}\n\nNotes from the lead:\n${truncate(planned.output, 3000)}` }];
+    send(root, { from: lead.name, to: '*', kind: 'status', text: `${lead.name} gave no parseable plan; assigning the whole goal to ${builder.name}.` });
+  }
+  send(root, { from: lead.name, to: '*', kind: 'plan', text: `Plan, ${plan.length} task(s): ${plan.map((t) => `${t.title} → ${t.assignee}`).join(' · ')}\n\n${plan.map((t) => `${t.key} → ${t.assignee}${t.dependsOn.length ? ` after ${t.dependsOn.join(',')}` : ''} (${t.mode}): ${t.title}`).join('\n')}`, data: { run: runId } });
+
+  if (top) updateRun(root, runId, (r) => { r.status = 'running'; });
+  const all = [];
+  let round = 1;
+  let review = '';
+  let status = 'done';
+  for (;;) {
+    const tasks = await execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, emit, rounds, depth });
+    all.push(...tasks);
+    // 3. review
+    const rv = await runLead('reviewing', `reviewing round ${round}`, reviewPrompt({ goal, lead, tasks: all, round, rounds, manifest }));
+    if (!rv.ok) { review = `Lead review failed: ${rv.error}`; status = 'failed'; break; }
+    review = rv.output;
+    const verdict = verdictOf(review);
+    send(root, { from: lead.name, to: '*', kind: 'review', text: `Round ${round} review: ${verdict || 'no verdict'}\n\n${truncate(review, 2000)}`, data: { run: runId, verdict } });
+    status = verdict === 'APPROVE' ? 'approved' : verdict === 'CHANGES' ? 'changes-requested' : all.some((t) => t.status === 'failed') ? 'failed' : 'done';
+    if (verdict !== 'CHANGES' || round > rounds) break;
+    const follow = parsePlan(review, lead);
+    if (!follow?.length) break;
+    round += 1;
+    if (top) updateRun(root, runId, (r) => { r.round = round; });
+    plan = follow.map((t) => ({ ...t, key: `r${round}${t.key}`, dependsOn: t.dependsOn.map((d) => `r${round}${d}`) }));
+  }
+  return { status, tasks: all, review, plan };
+}
+
+/** Run a plan's tasks: parallel when independent, one writer at a time, one task per member at a time. */
+async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, emit, rounds, depth }) {
+  const tasks = plan.map((t) => ({ ...t, status: 'waiting' }));
+  const byKey = Object.fromEntries(tasks.map((t) => [t.key, t]));
+  for (const t of tasks) {
+    const bus = createTask(root, {
+      title: t.title, description: t.prompt, assignee: t.assignee, from: lead.name, mode: t.mode,
+      dependsOn: t.dependsOn.map((d) => byKey[d].busId).filter(Boolean),
+    });
+    t.busId = bus.id;
+  }
+  const syncTasks = () => updateRun(root, runId, (r) => {
+    const keep = (r.tasks || []).filter((x) => !tasks.some((t) => t.busId === x.id));
+    r.tasks = [...keep, ...tasks.map((t) => ({
+      id: t.busId, key: t.key, title: t.title, assignee: t.assignee, lead: lead.name, mode: t.mode, status: t.status,
+      dependsOn: t.dependsOn.map((d) => byKey[d].busId), startedAt: t.startedAt || null, durationMs: t.durationMs || null,
+    }))];
+  });
+  syncTasks();
+  setNode(root, runId, lead.name, { status: 'supervising', task: `${tasks.length} task(s) assigned` });
+  for (const m of lead.members) {
+    const mine = tasks.filter((t) => t.assignee === m.name);
+    if (mine.length) setNode(root, runId, m.name, { status: 'waiting', task: `${mine[0].busId} ${mine[0].title}` });
+  }
+
+  const running = new Map();
+  const busy = new Set();
+  for (;;) {
+    for (const t of tasks) {
+      if (t.status === 'waiting' && t.dependsOn.some((d) => ['failed', 'skipped'].includes(byKey[d].status))) {
+        t.status = 'skipped';
+        t.error = `skipped: depends on ${t.dependsOn.filter((d) => byKey[d].status !== 'done').join(', ')}, which did not finish`;
+        try { completeTask(root, lead.name, t.busId, { result: t.error, failed: true }); } catch { /* ignore */ }
+      }
+    }
+    const writing = [...running.keys()].some((k) => byKey[k].mode !== 'read');
+    let startedWriter = false;
+    for (const t of tasks) {
+      if (t.status !== 'waiting' || busy.has(t.assignee)) continue;
+      if (!t.dependsOn.every((d) => byKey[d].status === 'done')) continue;
+      if (t.mode !== 'read' && (writing || startedWriter)) continue;
+      if (t.mode !== 'read') startedWriter = true;
+      busy.add(t.assignee);
+      t.status = 'running';
+      t.startedAt = nowIso();
+      const p = runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit, rounds, depth, sync: syncTasks })
+        .finally(() => { running.delete(t.key); busy.delete(t.assignee); syncTasks(); });
+      running.set(t.key, p);
+    }
+    syncTasks();
+    if (!running.size) break;
+    await Promise.race(running.values());
+  }
+  return tasks;
+}
+
+async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit, rounds, depth, sync }) {
+  const node = lead.members.find((m) => m.name === t.assignee);
+  try { claimTask(root, node.name, t.busId); } catch { /* already claimed */ }
+  setNode(root, runId, node.name, { status: 'working', task: `${t.busId} ${t.title}` });
+  emit({ type: 'task', phase: 'start', task: t, member: node.name });
+  const depResults = t.dependsOn.map((d) => byKey[d]).map((d) => `### ${d.busId} ${d.title} (by ${d.assignee})\n${truncate(d.result || '', 4000)}`).join('\n\n');
+  const msgs = inbox(root, node.name, { peek: true }).filter((m) => m.kind === 'message').slice(-5)
+    .map((m) => `${m.from}: ${truncate(m.text, 800)}`).join('\n');
+
+  let ok; let output; let error; let usage;
+  const started = Date.now();
+  if (node.members.length) {
+    // Sub-team: this member leads its own team on the task.
+    const sub = await leadLoop(root, { goal: `${t.title}\n\n${t.prompt}${depResults ? `\n\nContext:\n${depResults}` : ''}`, lead: node, rounds: Math.min(rounds, 1), timeoutMs, manifest, runId, emit, depth: depth + 1 });
+    ok = !['failed'].includes(sub.status);
+    output = `Sub-team ${node.name} finished: ${sub.status}\n\n${sub.review}`;
+    error = ok ? undefined : sub.review;
+  } else {
+    const r = await runAgent(node.agent, memberPrompt({ task: t, node, lead, depResults, messages: msgs }), {
+      cwd: root, mode: t.mode, timeoutMs, manifest, from: lead.name, model: node.model, name: node.name,
+    });
+    ({ ok, output, error, usage } = r);
+  }
+  t.durationMs = Date.now() - started;
+  t.status = ok ? 'done' : 'failed';
+  t.result = ok ? output : `FAILED: ${error}${output ? `\n\n${output}` : ''}`;
+  t.error = ok ? undefined : error;
+  sync?.();
+  try { releaseFiles(root, node.name); } catch { /* ignore */ }
+  try { completeTask(root, node.name, t.busId, { result: t.result, failed: !ok }); } catch { /* ignore */ }
+  setNode(root, runId, node.name, { status: ok ? 'done' : 'failed', task: `${t.busId} ${t.title}` }, node.members.length ? null : (usage || { costUsd: 0 }));
+  emit({ type: 'task', phase: 'end', task: t, member: node.name });
+  return t;
+}
+
+// ------------------------------------------------------------------ report
+
+function writeReport(root, { runId, goal, lead, manifest, status, tasks, review, run }) {
+  const secs = (ms) => `${Math.round((ms || 0) / 1000)}s`;
+  const cost = run?.costUsd ? `$${run.costUsd.toFixed(2)}` : 'n/a';
+  const md = [
+    '---', `goal: ${JSON.stringify(goal)}`, `status: ${status}`, `run: ${runId}`, `created: "${nowIso()}"`, '---',
+    `# Team run: ${goal}`, '',
+    `**Status:** ${status} · ${tasks.length} task(s) · cost ${cost}`, '',
+    '## Team', '', '```', orgChart(lead, manifest), '```', '',
+    '## Tasks', '',
+    '| Task | Member | Mode | Status | Time |', '|---|---|---|---|---|',
+    ...tasks.map((t) => `| ${t.busId} ${t.title.replace(/\|/g, '/')} | ${t.assignee} | ${t.mode} | ${t.status} | ${secs(t.durationMs)} |`), '',
+    '## Lead review', '', review || '(none)', '',
+    '## Results', '',
+    ...tasks.map((t) => `### ${t.busId} — ${t.title} (${t.assignee})\n\n${truncate(t.result || t.error || '', 6000)}\n`),
+  ].join('\n');
+  try {
+    ensureIgnored(root);
+    const path = join(root, '.baton', 'runs', `${runId}-team.md`);
+    writeText(path, md);
+    return path;
+  } catch { return null; }
+}

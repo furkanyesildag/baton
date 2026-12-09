@@ -3,18 +3,145 @@
   "$id": "https://raw.githubusercontent.com/furkanyesildag/baton/main/spec/baton.schema.json",
   "title": "Baton bundle manifest",
   "type": "object",
-  "required": ["version", "targets"],
+  "required": [
+    "version",
+    "targets"
+  ],
   "properties": {
-    "$schema": { "type": "string" },
-    "version": { "type": "string", "pattern": "^\\d+\\.\\d+$" },
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+$"
+    },
     "targets": {
       "type": "array",
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "examples": ["claude", "agents", "gemini", "cursor", "copilot", "windsurf", "cline"]
+        "examples": [
+          "claude",
+          "agents",
+          "gemini",
+          "cursor",
+          "copilot",
+          "windsurf",
+          "cline",
+          "antigravity"
+        ]
+      }
+    },
+    "agents": {
+      "type": "object",
+      "description": "Runner overrides / custom runners, keyed by agent id.",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Template; {prompt}, {mode}, {model} are substituted."
+          },
+          "output": {
+            "type": "string",
+            "description": "text | json:<path>"
+          },
+          "label": {
+            "type": "string"
+          },
+          "args": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "teams": {
+      "type": "object",
+      "description": "Named teams for `baton team`; `default` is used when no name is given.",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "lead",
+          "members"
+        ],
+        "properties": {
+          "lead": {
+            "$ref": "#/$defs/member"
+          },
+          "members": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/member"
+            }
+          }
+        }
       }
     }
   },
-  "additionalProperties": true
+  "additionalProperties": true,
+  "$defs": {
+    "member": {
+      "oneOf": [
+        {
+          "type": "string",
+          "description": "[name=]agent[@model][:role], e.g. backend=codex@gpt-5.5:API work",
+          "pattern": "^([^=@:]+=)?[^@:=]+(@[^:]+)?(:.+)?$"
+        },
+        {
+          "type": "object",
+          "required": [
+            "agent"
+          ],
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "agent": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "role": {
+              "type": "string"
+            },
+            "mode": {
+              "enum": [
+                "read",
+                "write",
+                "yolo"
+              ]
+            },
+            "members": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/member"
+              }
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
 }

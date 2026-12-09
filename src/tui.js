@@ -1,0 +1,353 @@
+// `baton top`: a live terminal dashboard of the agent team. Zero dependencies, plain ANSI.
+//
+//   ORG chart (who leads whom, vendor · model, status, current task)
+//   TASKS (progress, who is on what, what waits on what)
+//   MESSAGES (assignments, results, member-to-member chatter, file leases)
+//
+// renderDashboard() is a pure function of a snapshot, so it is unit-tested and also used to
+// render the README animation from a real run's timeline.
+
+import { latestRun, listAgents, listLeases, readLog, readState, timelinePath } from './bus.js';
+import { readText } from './util/fs.js';
+
+const ESC = '\x1b[';
+const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
+const VENDOR = { claude: '38;5;209', codex: '38;5;114', gemini: '38;5;75', antigravity: '38;5;141' };
+
+export const stripAnsi = (s) => String(s).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+const vlen = (s) => [...stripAnsi(s)].length;
+
+function cut(s, w) {
+  if (w <= 0) return '';
+  if (vlen(s) <= w) return s;
+  // Cut by visible chars, keep escape codes intact.
+  let out = ''; let n = 0;
+  const styled = String(s).includes('\x1b[');
+  for (const part of String(s).split(/(\x1b\[[0-9;?]*[A-Za-z])/)) {
+    if (part.startsWith('\x1b[')) { out += part; continue; }
+    for (const ch of part) { if (n >= w - 1) return `${out}…${styled ? `${ESC}0m` : ''}`; out += ch; n++; }
+  }
+  return out;
+}
+const pad = (s, w) => { const c = cut(s, w); return c + ' '.repeat(Math.max(0, w - vlen(c))); };
+
+function painter(color) {
+  const p = (code) => (s) => (color ? `${ESC}${code}m${s}${ESC}0m` : String(s));
+  return {
+    bold: p(1), dim: p(2), green: p(32), yellow: p(33), red: p(31), cyan: p(36), magenta: p(35), inv: p('7'),
+    vendor: (agent, s) => (color ? `${ESC}${VENDOR[agent] || '38;5;250'}m${s}${ESC}0m` : String(s)),
+  };
+}
+
+export function fmtDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  const s = Math.floor(ms / 1000);
+  const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const sec = s % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
+}
+
+const money = (n) => (n ? `$${n < 10 ? n.toFixed(2) : n.toFixed(1)}` : '');
+
+function statusCell(n, P, now, frame) {
+  const since = n.since ? fmtDuration(now - Date.parse(n.since)) : '';
+  switch (n.status) {
+    case 'planning': return P.magenta(`◆ planning ${since}`);
+    case 'reviewing': return P.magenta(`◆ reviewing ${since}`);
+    case 'supervising': return P.cyan('◇ supervising');
+    case 'working': return P.yellow(`${SPIN[frame % SPIN.length]} working ${since}`);
+    case 'waiting': return P.dim('○ waiting');
+    case 'done': return P.green('✓ done');
+    case 'failed': return P.red('✗ failed');
+    default: return P.dim('· idle');
+  }
+}
+
+const RUN_STATUS = {
+  planning: ['magenta', '◆ planning'], running: ['yellow', '● running'], supervising: ['yellow', '● running'],
+  reviewing: ['magenta', '◆ reviewing'], approved: ['green', '✓ approved'], done: ['green', '✓ done'],
+  'changes-requested': ['yellow', '! changes requested'], failed: ['red', '✗ failed'],
+};
+
+function msgLine(m, P, nodes) {
+  const who = (name) => P.vendor(nodes?.[name]?.agent, name);
+  let first = String(m.text || '').split('\n')[0];
+  if (m.kind === 'result') {
+    // "T1 done by builder: <title>\n\n<report>" → "T1 done: <first line of the report>"
+    const body = String(m.text).split('\n').slice(1).map((l) => l.replace(/^\s*#{1,6}\s+/, '').replace(/[*`]/g, '').trim()).find((l) => l && !/^[-_=]{3,}$/.test(l));
+    const head = first.match(/^(T\d+ \w+)/)?.[1];
+    if (head && body) first = `${head}: ${body}`;
+  }
+  if (m.kind === 'review') {
+    const body = String(m.text).split('\n').slice(1).map((l) => l.replace(/^\s*#{1,6}\s+/, '').replace(/[*`]/g, '').trim()).find((l) => l && !/^VERDICT:/i.test(l) && !/^[-_=]{3,}$/.test(l));
+    if (body) first = `${first} — ${body}`;
+  }
+  if (m.kind === 'plan' && first.endsWith(':')) first = `${first} ${String(m.text).split('\n').slice(1).filter(Boolean).map((l) => l.replace(/^\S+ → /, '→ ')).join(' · ')}`;
+  if (m.kind === 'task') first = first.replace(/^New task /, '').replace(/ \(for [^)]+\)$/, '');
+  const to = m.to === '*' || m.to === 'all' ? P.dim('all') : who(m.to);
+  const kind = {
+    task: P.cyan('assign'), result: m.data?.status === 'failed' || /FAILED/.test(first) ? P.red('result') : P.green('result'),
+    plan: P.magenta('plan'), review: P.magenta('review'), lease: P.yellow('lease'), status: P.dim('status'), message: P.bold('msg'),
+  }[m.kind] || P.dim(m.kind || 'msg');
+  const t = new Date(m.ts).toLocaleTimeString([], { hour12: false });
+  return `${P.dim(t)}  ${pad(`${who(m.from)} ${P.dim('→')} ${to}`, 22)} ${pad(kind, 7)} ${first}`;
+}
+
+/**
+ * Render one frame.
+ * @param {{run?, agents?, tasks?, messages?, leases?, demo?, source?}} snap
+ */
+export function renderDashboard(snap, { width = 100, height = 34, color = true, now = Date.now(), frame = 0 } = {}) {
+  const W = Math.max(60, width);
+  const P = painter(color);
+  const run = snap.run;
+  const lines = [];
+  const rule = P.dim('─'.repeat(W));
+  const section = (title, extra = '') => lines.push(`${P.bold(title)}${extra ? `  ${extra}` : ''}`);
+
+  // ---- header
+  const title = `${P.bold(P.cyan(' baton'))} ${P.dim('▸')} ${run ? P.bold('team') : P.bold('top')}${snap.demo ? ` ${P.inv(' SIMULATED ')}` : ''}${snap.source ? ` ${P.dim(snap.source)}` : ''}`;
+  let right = '';
+  if (run) {
+    const leadNode = Object.values(run.nodes || {}).find((n) => n.depth === 0);
+    const live = !run.ended && leadNode && { planning: 'planning', supervising: 'running', reviewing: 'reviewing' }[leadNode.status];
+    const [col, label] = RUN_STATUS[live || run.status] || ['dim', run.status];
+    const end = run.ended ? Date.parse(run.ended) : now;
+    right = [P[col](label), run.rounds > 1 ? `round ${run.round}/${run.rounds}` : '', fmtDuration(end - Date.parse(run.started)), money(run.costUsd)].filter(Boolean).join(P.dim(' · '));
+  } else right = P.dim(new Date(now).toLocaleTimeString([], { hour12: false }));
+  const goal = run ? `  ${P.dim('“')}${run.goal}${P.dim('”')}` : '';
+  const leftW = W - vlen(right) - 1;
+  lines.push(pad(title + cut(goal, Math.max(0, leftW - vlen(title))), leftW) + ' ' + right);
+  lines.push(rule);
+
+  // ---- org chart
+  if (run) {
+    const order = run.order || Object.keys(run.nodes || {});
+    const nameW = Math.min(26, Math.max(14, ...order.map((k) => run.nodes[k].prefix.length + k.length + 5)));
+    const labelW = Math.min(34, Math.max(18, ...order.map((k) => run.nodes[k].label.length + 2)));
+    const statW = 17;
+    const costW = 8;
+    const nowW = Math.max(10, W - nameW - labelW - statW - costW - 2);
+    section('ORGANIZATION', P.dim(`${order.length} agents · ${new Set(order.map((k) => run.nodes[k].agent)).size} vendor(s)`));
+    for (const k of order) {
+      const n = run.nodes[k];
+      const branch = n.depth === 0 ? P.yellow('★ ') : P.dim(`${n.prefix}${n.last ? '└─ ' : '├─ '}`);
+      const name = n.depth === 0 || (run.nodes[k] && order.some((o) => run.nodes[o].parent === k)) ? P.bold(k) : k;
+      const label = P.vendor(n.agent, n.label);
+      const task = n.task ? (n.status === 'working' || n.status === 'waiting' || n.depth === 0 ? n.task : P.dim(n.task)) : '';
+      const cost = n.costUsd ? P.dim(money(n.costUsd)) : n.tokens ? P.dim(`${Math.round(n.tokens / 1000)}k tok`) : '';
+      lines.push(` ${pad(branch + name, nameW)}${pad(label, labelW)}${pad(statusCell(n, P, now, frame), statW)}${pad(task, nowW)} ${pad(cost, costW - 1)}`);
+    }
+    lines.push('');
+  } else {
+    const agents = snap.agents || [];
+    section('AGENTS ON THE BUS', P.dim(`${agents.filter((a) => a.online).length} online`));
+    if (!agents.length) lines.push(P.dim('  nobody yet — start a team with `baton team "<goal>"`, or connect agents with `baton setup`'));
+    for (const a of agents.slice(0, 8)) {
+      lines.push(`  ${a.online ? P.green('●') : P.dim('○')} ${pad(P.vendor(a.name, a.name), 16)} ${P.dim(`last seen ${fmtDuration(now - Date.parse(a.lastSeen))} ago${a.client ? ` · ${a.client}` : ''}`)}`);
+    }
+    lines.push('');
+  }
+
+  // ---- tasks
+  const tasks = run ? run.tasks || [] : (snap.tasks || []).map((t) => ({ ...t, assignee: t.claimedBy || t.assignee || 'anyone', status: { open: 'waiting', claimed: 'running' }[t.status] || t.status }));
+  if (tasks.length) {
+    const done = tasks.filter((t) => t.status === 'done').length;
+    const failed = tasks.filter((t) => ['failed', 'skipped'].includes(t.status)).length;
+    const active = tasks.filter((t) => t.status === 'running').length;
+    const barW = Math.min(24, Math.max(10, Math.floor(W / 5)));
+    const fill = Math.round((done / tasks.length) * barW);
+    const failFill = Math.round((failed / tasks.length) * barW);
+    const bar = P.green('█'.repeat(fill)) + P.red('█'.repeat(Math.min(failFill, barW - fill))) + P.dim('░'.repeat(Math.max(0, barW - fill - failFill)));
+    section('TASKS', `${bar} ${done}/${tasks.length} done${active ? P.dim(` · ${active} running`) : ''}${failed ? P.red(` · ${failed} failed`) : ''}`);
+    const icon = { done: P.green('✓'), failed: P.red('✗'), skipped: P.red('–'), running: P.yellow(SPIN[frame % SPIN.length]), waiting: P.dim('○') };
+    const maxTasks = Math.max(3, Math.min(tasks.length, height - lines.length - 9));
+    const shown = tasks.length > maxTasks ? [...tasks.filter((t) => t.status === 'running'), ...tasks.filter((t) => t.status !== 'running')].slice(0, maxTasks) : tasks;
+    for (const t of shown) {
+      const who = P.vendor(run?.nodes?.[t.assignee]?.agent, t.assignee);
+      const time = t.durationMs ? P.dim(fmtDuration(t.durationMs)) : t.status === 'running' && t.startedAt ? P.yellow(fmtDuration(now - Date.parse(t.startedAt))) : '';
+      const deps = t.status === 'waiting' && t.dependsOn?.length ? P.dim(` (after ${t.dependsOn.join(', ')})`) : '';
+      const mode = t.mode === 'read' ? P.dim(' read') : '';
+      lines.push(` ${icon[t.status] || P.dim('·')} ${pad(P.bold(t.id), 5)}${pad(who, 13)}${pad(`${t.title}${deps}${mode}`, W - 30)} ${pad(time, 8)}`);
+    }
+    if (shown.length < tasks.length) lines.push(P.dim(`   … ${tasks.length - shown.length} more`));
+    lines.push('');
+  }
+
+  // ---- leases
+  const leases = snap.leases || [];
+  if (leases.length) {
+    section('FILE LEASES');
+    lines.push(' ' + cut(leases.map((l) => `${P.yellow(l.path)} ${P.dim('←')} ${P.vendor(run?.nodes?.[l.agent]?.agent || l.agent, l.agent)}`).join(P.dim('   ')), W - 1));
+    lines.push('');
+  }
+
+  // ---- messages
+  const room = Math.max(3, height - lines.length - 3);
+  const msgs = (snap.messages || []).filter((m) => !(m.kind === 'status' && / claimed T\d+/.test(m.text))).slice(-room);
+  section('MESSAGES', P.dim('the team bus — every agent reads and writes it'));
+  if (!msgs.length) lines.push(P.dim('  (quiet)'));
+  for (const m of msgs) lines.push(' ' + cut(msgLine(m, P, run?.nodes), W - 1));
+
+  lines.push(rule);
+  const foot = run?.ended
+    ? `${run.status === 'approved' ? P.green('Lead approved the result.') : `Run ${run.status}.`}  ${P.dim('Report in .baton/runs/ · q to quit')}`
+    : P.dim('q quit · baton log -f for full messages · baton tasks for results');
+  lines.push(cut(foot, W));
+  return lines.map((l) => cut(l, W)).join('\n');
+}
+
+// ------------------------------------------------------------------ snapshots
+
+export function snapshot(root, { runId } = {}) {
+  const st = readState(root);
+  const run = runId ? st.runs[runId] || null : latestRun(root);
+  let messages = readLog(root, { limit: 200 });
+  if (run) messages = messages.filter((m) => Date.parse(m.ts) >= Date.parse(run.started) - 1000);
+  return { run, agents: listAgents(root), tasks: st.tasks, messages: messages.slice(-60), leases: listLeases(root) };
+}
+
+/** Frames of a recorded run: [{ t, snap }] from .baton/runs/<id>.timeline.jsonl + the bus log. */
+export function loadTimeline(root, idOrPath) {
+  const path = idOrPath.endsWith('.jsonl') ? idOrPath : timelinePath(root, idOrPath);
+  const raw = readText(path);
+  if (!raw) throw new Error(`No timeline at ${path}.`);
+  const entries = raw.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  const log = readLog(root);
+  return entries.map((e) => ({
+    t: e.t,
+    snap: { run: e.run, messages: log.filter((m) => m.seq <= e.seq && Date.parse(m.ts) >= Date.parse(e.run.started) - 1000).slice(-60), leases: [] },
+  }));
+}
+
+// ------------------------------------------------------------------ live loop
+
+/**
+ * Redraw `getSnap()` until `done()` is true, the signal aborts, or the user presses q.
+ * Uses the alternate screen; returns the last rendered frame (without colors if !color).
+ */
+export async function liveDashboard(getSnap, { interval = 250, signal, done, out = process.stdout, input = process.stdin, now = () => Date.now(), holdMs = 0 } = {}) {
+  const color = !process.env.NO_COLOR;
+  let frame = 0;
+  let quit = false;
+  const onKey = (k) => { const s = String(k); if (s === 'q' || s === '\u0003' || s === '\u001b') quit = true; };
+  const raw = input?.isTTY && input.setRawMode;
+  if (raw) { input.setRawMode(true); input.resume(); input.on('data', onKey); }
+  out.write(`${ESC}?1049h${ESC}?25l`);
+  const restore = () => out.write(`${ESC}?25h${ESC}?1049l`);
+  process.once('exit', restore);
+  let last = '';
+  let finishedAt = null;
+  try {
+    for (;;) {
+      const snap = getSnap();
+      last = renderDashboard(snap, { width: out.columns || 100, height: out.rows || 34, color, now: now(), frame: frame++ });
+      out.write(`${ESC}H${last.split('\n').map((l) => `${l}${ESC}K`).join('\n')}${ESC}J`);
+      if (quit || signal?.aborted) break;
+      if (done?.(snap)) { finishedAt ??= Date.now(); if (Date.now() - finishedAt >= holdMs) break; }
+      await new Promise((r) => setTimeout(r, interval));
+    }
+  } finally {
+    if (raw) { input.off('data', onKey); input.setRawMode(false); input.pause(); }
+    process.off('exit', restore);
+    restore();
+  }
+  return { frame: last, quit };
+}
+
+// ------------------------------------------------------------------ demo
+
+/**
+ * A scripted, clearly-labelled simulated run of a mixed-vendor team with a sub-team, so people
+ * can see the dashboard without installing or paying for anything. Returns snapshot(tMs).
+ */
+export function demoRun({ start = Date.now() } = {}) {
+  const N = (name, agent, model, label, depth, parent, last, prefix, role, mode = 'write') =>
+    ({ name, agent, model, label, depth, parent, last, prefix, role, mode, status: 'idle', task: null, since: null, costUsd: 0, tokens: 0, runs: 0 });
+  const nodes = {
+    lead: N('lead', 'claude', 'claude-fable-5-2', 'Claude Code · claude-fable-5-2', 0, null, true, '', 'lead', 'read'),
+    backend: N('backend', 'codex', 'gpt-5.5', 'Codex CLI · gpt-5.5', 1, 'lead', false, '', 'API & middleware'),
+    frontend: N('frontend', 'gemini', 'gemini-3-pro', 'Gemini CLI · gemini-3-pro', 1, 'lead', false, '', 'leads the UI sub-team'),
+    ui: N('ui', 'antigravity', null, 'Antigravity CLI (agy)', 2, 'frontend', false, '│  ', 'components'),
+    a11y: N('a11y', 'claude', 'claude-haiku-5-5', 'Claude Code · claude-haiku-5-5', 2, 'frontend', true, '│  ', 'accessibility audit', 'read'),
+    review: N('review', 'claude', 'claude-sonnet-5-5', 'Claude Code · claude-sonnet-5-5', 1, 'lead', true, '', 'security review', 'read'),
+  };
+  const goal = 'Add rate limiting to the public API and show a friendly retry banner in the web app';
+  const iso = (s) => new Date(start + s * 1000).toISOString();
+  const T = (id, title, assignee, mode, dependsOn = []) => ({ id, title, assignee, mode, dependsOn, status: 'waiting', startedAt: null, durationMs: null });
+  // [second, mutate(run, say)]
+  const script = [
+    [0, (r, say) => { r.status = 'planning'; node(r, 'lead', 'planning', 'splitting the goal into tasks', 0); say('lead', '*', 'status', 'Team run started: ' + goal); }],
+    [5, (r, say) => {
+      node(r, 'lead', 'supervising', '3 task(s) assigned', 5, 0.21); r.status = 'running';
+      r.tasks = [
+        T('T1', 'Token-bucket limiter middleware + 429 responses', 'backend', 'write'),
+        T('T2', 'Retry banner for 429s in the web app', 'frontend', 'write', ['T1']),
+        T('T3', 'Security review of the limiter (bypass, IPv6, proxies)', 'review', 'read', ['T1']),
+      ];
+      say('lead', '*', 'plan', 'Plan (3 tasks): T1 → backend · T2 → frontend after T1 · T3 → review after T1');
+      say('lead', 'backend', 'task', 'New task T1: Token-bucket limiter middleware + 429 responses');
+      node(r, 'frontend', 'waiting', 'T2 Retry banner for 429s', 5); node(r, 'review', 'waiting', 'T3 Security review', 5);
+    }],
+    [6, (r, say) => { task(r, 'T1', 'running', 6); node(r, 'backend', 'working', 'T1 Token-bucket limiter middleware', 6); say('backend', '*', 'lease', 'backend is editing src/middleware/rateLimit.ts, src/server.ts'); r.leases = [{ path: 'src/middleware/rateLimit.ts', agent: 'backend' }, { path: 'src/server.ts', agent: 'backend' }]; }],
+    [13, (r, say) => { say('backend', 'review', 'message', 'Heads-up: keys are per API token, falling back to client IP behind trusted proxies only.'); }],
+    [19, (r, say) => {
+      task(r, 'T1', 'done', 19, 13); node(r, 'backend', 'done', 'T1 Token-bucket limiter middleware', 19, 0.34, 48_000); r.leases = [];
+      say('backend', 'lead', 'result', 'T1 done by backend: limiter + Retry-After header, 9 tests passing');
+      task(r, 'T3', 'running', 19); node(r, 'review', 'working', 'T3 Security review of the limiter', 19);
+      task(r, 'T2', 'running', 19); node(r, 'frontend', 'planning', 'T2 → splitting for the UI sub-team', 19);
+    }],
+    [23, (r, say) => {
+      node(r, 'frontend', 'supervising', '2 task(s) assigned', 23, 0.05, 21_000);
+      r.tasks.push(T('T4', 'RetryBanner component wired to 429 + Retry-After', 'ui', 'write'), T('T5', 'Audit banner: aria-live, focus, contrast', 'a11y', 'read', ['T4']));
+      say('frontend', 'ui', 'task', 'New task T4: RetryBanner component wired to 429 + Retry-After');
+      task(r, 'T4', 'running', 23); node(r, 'ui', 'working', 'T4 RetryBanner component', 23); node(r, 'a11y', 'waiting', 'T5 Audit banner', 23);
+    }],
+    [28, (r, say) => { task(r, 'T3', 'done', 28, 9); node(r, 'review', 'done', 'T3 Security review', 28, 0.09, 31_000); say('review', 'lead', 'result', 'T3 done by review: no bypass found; suggest a cap on bucket map size'); }],
+    [33, (r, say) => {
+      task(r, 'T4', 'done', 33, 10); node(r, 'ui', 'done', 'T4 RetryBanner component', 33, 0, 26_000);
+      say('ui', 'frontend', 'result', 'T4 done by ui: <RetryBanner/> with countdown from Retry-After');
+      task(r, 'T5', 'running', 33); node(r, 'a11y', 'working', 'T5 Audit banner', 33);
+    }],
+    [37, (r, say) => { say('a11y', 'ui', 'message', 'Banner needs aria-live="polite" and should not steal focus — noted for the lead.'); }],
+    [39, (r, say) => {
+      task(r, 'T5', 'done', 39, 6); node(r, 'a11y', 'done', 'T5 Audit banner', 39, 0.01, 12_000);
+      say('a11y', 'frontend', 'result', 'T5 done by a11y: 1 issue (aria-live), contrast OK');
+      node(r, 'frontend', 'reviewing', 'reviewing the sub-team round', 39);
+    }],
+    [43, (r, say) => {
+      task(r, 'T2', 'done', 43, 24); node(r, 'frontend', 'done', 'T2 Retry banner for 429s', 43, 0.04, 18_000);
+      say('frontend', 'lead', 'result', 'T2 done by frontend: banner shipped, aria-live added after a11y audit');
+      r.status = 'reviewing'; node(r, 'lead', 'reviewing', 'reviewing round 1', 43);
+    }],
+    [50, (r, say) => {
+      node(r, 'lead', 'done', null, 50, 0.38); r.status = 'approved'; r.ended = iso(50);
+      say('lead', '*', 'review', 'Round 1 review: APPROVE — limiter, banner and a11y fix verified; 14 tests pass');
+    }],
+  ];
+  function node(r, name, status, taskText, s, cost = 0, tokens = 0) {
+    const n = r.nodes[name];
+    if (n.status !== status) n.since = iso(s);
+    n.status = status; n.task = taskText; n.costUsd += cost; n.tokens += tokens; r.costUsd += cost;
+  }
+  function task(r, id, status, s, dur) {
+    const t = r.tasks.find((x) => x.id === id);
+    t.status = status;
+    if (status === 'running') t.startedAt = iso(s);
+    if (dur) t.durationMs = dur * 1000;
+  }
+  const length = 50;
+  return {
+    length,
+    at(ms) {
+      const sec = ms / 1000;
+      const run = { id: 'demo', kind: 'team', goal, status: 'planning', started: iso(0), ended: null, round: 1, rounds: 2, costUsd: 0, nodes: structuredClone(nodes), order: Object.keys(nodes), tasks: [], leases: [] };
+      const messages = [];
+      let seq = 0;
+      for (const [s, fn] of script) {
+        if (s > sec) break;
+        fn(run, (from, to, kind, text) => messages.push({ seq: ++seq, ts: iso(s), from, to, kind, text }));
+      }
+      return { run, messages, leases: run.leases, demo: true };
+    },
+  };
+}
