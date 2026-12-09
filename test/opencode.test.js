@@ -94,3 +94,16 @@ test('setup wires OpenCode in opencode.json, and leaves a commented opencode.jso
     if (prevXdg !== undefined) process.env.XDG_CONFIG_HOME = prevXdg;
   }
 });
+
+test('doctor spots a blocked Codex sandbox (bubblewrap without user namespaces)', async () => {
+  const { codexSandboxProblem } = await import('../src/setup.js');
+  assert.equal(codexSandboxProblem({ platform: 'darwin' }), null);
+  const blocked = () => ({ status: 1, stderr: 'bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\n' });
+  const fine = () => ({ status: 0, stderr: '' });
+  const r = codexSandboxProblem({ platform: 'linux', probe: blocked });
+  if (r) { // only when codex is on PATH in this environment
+    assert.match(r.detail, /RTM_NEWADDR/);
+    assert.match(r.fix, /apparmor/i);
+  }
+  assert.equal(codexSandboxProblem({ platform: 'linux', probe: fine }), null);
+});

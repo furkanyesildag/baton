@@ -493,6 +493,7 @@ const COMMANDS = {
       const mcp = a.error ? red(a.error) : a.wired ? green('MCP connected') : a.detected ? yellow('MCP not connected → headagent setup') : dim('MCP not connected');
       console.log(`  ${a.cli || a.wired ? ok(a.wired) : dim('·')} ${a.label.padEnd(12)} ${cli}  ·  ${mcp}`);
     }
+    if (d.codexSandbox) console.log(`\n${red('✗')} ${bold('Codex can\'t run commands here:')} its sandbox (bubblewrap) is blocked: ${d.codexSandbox.detail}\n  In read, check and write mode it can't even read files.\n  ${dim(d.codexSandbox.fix)}`);
     console.log(`\n${bold('This repo')}`);
     console.log(`  ${ok(d.repo.git)} git repository`);
     console.log(`  ${ok(d.repo.bundle)} .headagent/ bundle${d.repo.bundle ? '' : dim(' → headagent init')}`);

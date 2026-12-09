@@ -154,6 +154,23 @@ function version(bin) {
 
 const BINS = { claude: 'claude', codex: 'codex', antigravity: 'agy', gemini: 'gemini', opencode: 'opencode', cursor: 'cursor-agent' };
 
+/**
+ * Codex's Linux sandbox is bubblewrap. Where unprivileged user namespaces are blocked (Ubuntu 23.10+
+ * sets kernel.apparmor_restrict_unprivileged_userns=1), every shell command Codex runs fails, so it
+ * can't even read files. Try the same kind of sandbox Codex builds and report what happened.
+ */
+export function codexSandboxProblem({ platform = process.platform, probe } = {}) {
+  if (platform !== 'linux' || !onPath('codex')) return null;
+  const run = probe || (() => spawnSync('bwrap', ['--unshare-user', '--unshare-net', '--ro-bind', '/', '/', 'true'], { encoding: 'utf8', timeout: 5000 }));
+  const r = run();
+  if (r.error?.code === 'ENOENT') return null; // no bwrap: Codex falls back to its own handling
+  if (r.status === 0) return null;
+  return {
+    detail: (r.stderr || '').trim().split('\n')[0] || `bwrap exited ${r.status}`,
+    fix: 'Allow user namespaces for bubblewrap with an AppArmor profile (Ubuntu 24.04+: create /etc/apparmor.d/bwrap with `abi <abi/4.0>, include <tunables/global> profile bwrap /usr/bin/bwrap flags=(unconfined) { userns, }` and run `sudo systemctl reload apparmor`), or give Codex members yolo mode in a repo you can afford to lose.',
+  };
+}
+
 export function doctor(root) {
   const agents = CLIENTS.map((c) => {
     let wired = false;
@@ -165,5 +182,5 @@ export function doctor(root) {
   try { repo.git = execFileSync('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() === 'true'; } catch { /* not a repo */ }
   if (repo.bundle) repo.drift = checkBundle(root).length;
   const bus = { agents: listAgents(root).length, open: listTasks(root, { status: 'open' }).length, claimed: listTasks(root, { status: 'claimed' }).length };
-  return { node: process.version, server: serverCommand(), agents, repo, bus };
+  return { node: process.version, server: serverCommand(), agents, repo, bus, codexSandbox: codexSandboxProblem() };
 }

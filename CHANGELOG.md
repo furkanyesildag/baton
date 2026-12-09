@@ -9,6 +9,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - OpenCode as a built-in agent: `opencode@provider/model` works as a lead, member or auditor (`opencode run --format json`). Any model OpenCode can reach works, including its free models and local ones (Ollama, vLLM). Permissions per mode go through `OPENCODE_PERMISSION`: edits denied in `read` and `check`, the shell limited to git-read (read) or tests/linters/builds (check, write), `--auto` only in `yolo`. Cost and tokens are read from its step events.
 - `headagent setup` wires the MCP server into OpenCode (`~/.config/opencode/opencode.json`). A commented `opencode.jsonc` is left alone and the snippet is printed instead.
 
+- `headagent doctor` warns when Codex's Linux sandbox can't start. Ubuntu 23.10+ blocks unprivileged user namespaces, so bubblewrap fails and Codex can't run a single command, not even to read a file; it then answers from memory. The warning shows the AppArmor fix.
+
 ### Fixed
 - Agents now get `PWD` set to their working directory. OpenCode took the project folder from `$PWD`, so a delegated run could work in the caller's folder instead of the target repo.
 - Agent specs keep Ollama-style model tags in the model (`opencode@ollama/qwen2.5-coder:14b`), instead of reading `14b` as a role.
