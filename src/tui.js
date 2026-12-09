@@ -114,7 +114,7 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
     const [col, label] = RUN_STATUS[live || run.status] || ['dim', run.status];
     const end = run.ended ? Date.parse(run.ended) : now;
     const audit = run.audit ? (run.audit.status === 'APPROVE' ? P.green('audited ✓') : run.audit.status === 'CHANGES' ? P.yellow(`audit ✗${run.audit.round > 1 ? ` ×${run.audit.round}` : ''}`) : run.audit.status === 'reviewing' ? P.magenta('auditing') : P.dim('audit pending')) : '';
-    right = [P[col](label), audit, run.rounds > 1 ? `round ${run.round}/${run.rounds}` : '', fmtDuration(end - Date.parse(run.started)), money(run.costUsd)].filter(Boolean).join(P.dim(' · '));
+    right = [P[col](label), audit, run.worktrees ? P.dim('worktrees') : '', run.rounds > 1 ? `round ${run.round}/${run.rounds}` : '', fmtDuration(end - Date.parse(run.started)), money(run.costUsd)].filter(Boolean).join(P.dim(' · '));
   } else right = P.dim(new Date(now).toLocaleTimeString([], { hour12: false }));
   const goal = run ? `  ${P.dim('“')}${run.goal}${P.dim('”')}` : '';
   const leftW = W - vlen(right) - 1;

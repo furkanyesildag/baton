@@ -25,7 +25,7 @@ const HELP = `${bold('headagent')} ${dim(VERSION)} — context, handoffs and orc
 ${bold('Orchestrate')} (agents working together — Claude Code · Codex · Antigravity · Gemini)
   headagent team "<goal>"             A lead agent plans, assigns tasks to its team, reviews ⟲ follow-ups — live org chart
                                   ${dim('[--lead claude@claude-fable-5-2] [--members codex@gpt-5.5:backend,gemini@gemini-3-pro:tests]')}
-                                  ${dim('[--audit codex@gpt-5.5|auto] [--audit-rounds 1] [--team <name>] [--rounds 1] [--dry-run] [--no-ui] [--demo]')}
+                                  ${dim('[--audit codex@gpt-5.5|auto] [--audit-rounds 1] [--team <name>] [--rounds 1] [--worktrees] [--dry-run] [--no-ui] [--demo]')}
   headagent top                       Live dashboard: org chart, who does what, tasks, messages, cost   ${dim('[--once] [--replay <run>] [--demo]')}
   headagent relay "<goal>"            Plan → implement → cross-review ⟲ fix, each step by a different agent
                                   ${dim('[--chain claude:plan,codex:implement,antigravity:review] [--rounds 2]')}
@@ -70,7 +70,7 @@ Options: --cwd <dir>   -h, --help   -v, --version
 
 function parseArgs(argv) {
   const args = { _: [] };
-  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once']);
+  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees']);
   const alias = { h: 'help', v: 'version', n: 'dry-run', f: 'follow' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -359,7 +359,8 @@ const COMMANDS = {
     let finished = false;
     let runId = null;
     const auditRounds = args['audit-rounds'] === undefined ? 1 : Number(args['audit-rounds']);
-    const job = runTeam(cwd, { goal, team, rounds, auditRounds, timeoutMs: timeout(args), from: args.as || 'human', onEvent: (e) => { if (e.type === 'start') runId = e.runId; lines(e); } })
+    const worktrees = Boolean(args.worktrees);
+    const job = runTeam(cwd, { goal, team, rounds, auditRounds, worktrees, timeoutMs: timeout(args), from: args.as || 'human', onEvent: (e) => { if (e.type === 'start') runId = e.runId; lines(e); } })
       .finally(() => { finished = true; });
     if (ui) {
       while (!runId && !finished) await sleep(50);

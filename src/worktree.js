@@ -1,0 +1,99 @@
+// Git worktree isolation for team runs: each writing task gets its own checkout of the
+// repository as it is right now (uncommitted changes included), so several writers can work
+// in parallel without touching each other's files. When a task finishes, its changes come
+// back to the main working tree as a patch. Nothing is committed, staged or branched in the
+// user's repository: the snapshot commit is a dangling object, and the index is a temp file.
+
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const IDENTITY = { GIT_AUTHOR_NAME: 'headagent', GIT_AUTHOR_EMAIL: 'headagent@localhost', GIT_COMMITTER_NAME: 'headagent', GIT_COMMITTER_EMAIL: 'headagent@localhost' };
+
+function git(cwd, args, { env, input } = {}) {
+  return execFileSync('git', args, {
+    cwd, input, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
+    env: { ...process.env, ...IDENTITY, ...env }, stdio: ['pipe', 'pipe', 'pipe'],
+  });
+}
+
+/** Is `root` inside a git work tree? */
+export function isGitRepo(root) {
+  try { return git(root, ['rev-parse', '--is-inside-work-tree']).trim() === 'true'; } catch { return false; }
+}
+
+/**
+ * A commit holding the current working tree (tracked + untracked, minus ignored files),
+ * built with a temporary index so the user's index and branches are untouched.
+ */
+export function snapshotCommit(root) {
+  const tmp = mkdtempSync(join(tmpdir(), 'headagent-idx-'));
+  const env = { GIT_INDEX_FILE: join(tmp, 'index') };
+  try {
+    let head = null;
+    try { head = git(root, ['rev-parse', '--verify', '-q', 'HEAD']).trim(); } catch { /* no commits yet */ }
+    if (head) git(root, ['read-tree', head], { env });
+    git(root, ['add', '-A', '--', '.'], { env });
+    const tree = git(root, ['write-tree'], { env }).trim();
+    return git(root, ['commit-tree', tree, ...(head ? ['-p', head] : []), '-m', 'headagent snapshot'], { env }).trim();
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+// Ignored dependency folders a fresh checkout would lack: link them so tests still run.
+const SHARED_DIRS = ['node_modules', '.venv', 'venv'];
+
+/** Create a detached worktree at the current state of `root`. */
+export function createWorktree(root, label) {
+  const base = snapshotCommit(root);
+  const path = mkdtempSync(join(tmpdir(), `headagent-wt-${String(label).replace(/[^\w.-]+/g, '-').slice(0, 40)}-`));
+  rmSync(path, { recursive: true, force: true }); // git worktree add wants to create it
+  git(root, ['worktree', 'add', '--detach', '--quiet', path, base]);
+  for (const d of SHARED_DIRS) {
+    const src = join(root, d);
+    if (existsSync(src) && !existsSync(join(path, d))) {
+      try { symlinkSync(src, join(path, d), process.platform === 'win32' ? 'junction' : 'dir'); } catch { /* not fatal */ }
+    }
+  }
+  return { path, base };
+}
+
+/** Everything the agent changed in the worktree since `base`, as a binary patch. */
+export function worktreePatch(wt) {
+  const tmp = mkdtempSync(join(tmpdir(), 'headagent-idx-'));
+  const env = { GIT_INDEX_FILE: join(tmp, 'index') };
+  try {
+    git(wt.path, ['read-tree', wt.base], { env });
+    git(wt.path, ['add', '-A', '--', '.', ...SHARED_DIRS.map((d) => `:(exclude)${d}`)], { env });
+    const patch = git(wt.path, ['diff', '--cached', '--binary', '--no-color', '--no-ext-diff', wt.base], { env });
+    const files = git(wt.path, ['diff', '--cached', '--name-only', wt.base], { env }).split('\n').filter(Boolean);
+    return { patch, files };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Apply a task's patch to the main working tree (not the index). On a conflict nothing is
+ * applied: the patch is saved to `savePath` so the lead (or you) can deal with it.
+ */
+export function applyPatch(root, { patch, files }, savePath) {
+  if (!patch.trim()) return { ok: true, files: [] };
+  try {
+    git(root, ['apply', '--check', '--binary', '--whitespace=nowarn', '-'], { input: patch });
+    git(root, ['apply', '--binary', '--whitespace=nowarn', '-'], { input: patch });
+    return { ok: true, files };
+  } catch (e) {
+    try { writeFileSync(savePath, patch); } catch { /* best effort */ }
+    const why = String(e.stderr || e.message).trim().split('\n').slice(0, 4).join(' · ');
+    return { ok: false, files, error: why, patchPath: savePath };
+  }
+}
+
+export function removeWorktree(root, wt) {
+  try { git(root, ['worktree', 'remove', '--force', wt.path]); } catch { /* fall back below */ }
+  rmSync(wt.path, { recursive: true, force: true });
+  try { git(root, ['worktree', 'prune']); } catch { /* ignore */ }
+}

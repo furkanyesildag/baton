@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- `headagent team --worktrees` (MCP: `worktrees: true`): every writing member works in its own git worktree, a private checkout of the repo as it is right now (uncommitted and untracked files included, `node_modules` and virtualenvs linked in), so writers run in parallel. Each task's changes are merged back into the working tree as a patch when it ends. Nothing is committed, staged or branched. A change that clashes with another task's is not merged: the patch is saved to `.headagent/runs/` and the lead sees the conflict. Outside a git repo, writers fall back to one at a time.
 - OpenCode as a built-in agent: `opencode@provider/model` works as a lead, member or auditor (`opencode run --format json`). Any model OpenCode can reach works, including its free models and local ones (Ollama, vLLM). Permissions per mode go through `OPENCODE_PERMISSION`: edits denied in `read` and `check`, the shell limited to git-read (read) or tests/linters/builds (check, write), `--auto` only in `yolo`. Cost and tokens are read from its step events.
 - `headagent setup` wires the MCP server into OpenCode (`~/.config/opencode/opencode.json`). A commented `opencode.jsonc` is left alone and the snippet is printed instead.
 

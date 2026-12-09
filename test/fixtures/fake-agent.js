@@ -14,6 +14,9 @@ const reviews = Number(read('reviews', '0'));
 const role = (prompt.match(/Your role: ([^.]+)\./) || [])[1] || '-';
 const started = Date.now();
 if (state) appendFileSync(join(state, 'calls.log'), `${name}|${process.env.HEADAGENT_AGENT}|${process.env.HEADAGENT_DEPTH}|${role}|${model}\n`);
+if (state) appendFileSync(join(state, 'cwd.log'), `${process.env.HEADAGENT_AGENT}|${process.cwd()}|${process.env.HEADAGENT_ROOT}\n`);
+// "FAKE_WRITE path content" in the prompt: write that file in the current directory (like an agent editing).
+for (const [, f, c] of prompt.matchAll(/FAKE_WRITE (\S+) (\S+)/g)) writeFileSync(join(process.cwd(), f), `${c}\n`);
 
 function out(result, extra = {}) {
   const sleep = Number(process.env.FAKE_SLEEP || 0);

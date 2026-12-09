@@ -149,7 +149,7 @@
 
   <ol class="steps">
     <li><b>The lead plans.</b> It reads the repository (it can't edit anything) and returns a plan: which member does what, in which order, and whether the task may edit files.</li>
-    <li><b>The members work.</b> Tasks with no dependency between them run in parallel, but only one task edits files at a time. Each member gets the results of the tasks it waits on. Members can message each other and lease files on a shared bus while they work.</li>
+    <li><b>The members work.</b> Tasks with no dependency between them run in parallel. By default only one task edits files at a time; with <code>--worktrees</code> each writer gets its own git worktree and they all work at once, and their changes are merged back when each one finishes. Each member gets the results of the tasks it waits on. Members can message each other and lease files on a shared bus while they work.</li>
     <li><b>The lead reviews.</b> It reads the members' reports and the real <code>git diff</code>, then approves or sends follow-up tasks for another round.</li>
     <li><b>The auditor checks the lead</b> (optional). A different model, ideally from a different vendor, looks at the goal, the reports, the diff and the lead's sign-off. If it finds problems, they go back to the lead for another round.</li>
   </ol>

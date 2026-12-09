@@ -171,6 +171,7 @@ export const TOOLS = [
         team: str('Name of a team defined under "teams" in .headagent/headagent.json.'),
         audit: str('Optional independent auditor as agent[@model] (or "auto": a different vendor than the lead). It reviews the lead\'s signed-off result; if it finds problems, the lead gets them back for another round.'),
         rounds: { type: 'number', description: 'Extra follow-up rounds the lead may order after its review (default 1).' },
+        worktrees: { type: 'boolean', description: 'Give each writing member its own git worktree so writers run in parallel; changes merge back into the working tree when each task ends (default false: one writer at a time).' },
         timeout_seconds: { type: 'number', description: 'Per agent run (default 900).' },
       },
       required: ['goal'],
@@ -333,7 +334,7 @@ export async function callTool(name, args = {}, ctx = {}) {
       const team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members, audit: args.audit });
       if (Object.values(flatModes(team)).includes('yolo')) checkMode('yolo');
       const res = await runTeam(cwd, {
-        goal: args.goal, team, rounds: args.rounds === undefined ? 1 : Number(args.rounds), from: me(),
+        goal: args.goal, team, rounds: args.rounds === undefined ? 1 : Number(args.rounds), from: me(), worktrees: Boolean(args.worktrees),
         timeoutMs: (Number(args.timeout_seconds) || 900) * 1000,
       });
       const auditText = res.audit ? `\n\n## Independent audit (${res.audit.auditor}: ${res.audit.verdict || 'none'})\n\n${res.audit.output || ''}` : '';

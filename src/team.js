@@ -17,6 +17,7 @@ import { claimTask, completeTask, createTask, inbox, releaseFiles, send, updateR
 import { manifestOf, verdictOf } from './orchestrate.js';
 import { MODES, delegatePrompt, getRunner, installedAgents, runAgent } from './runners.js';
 import { slugify, truncate, writeText } from './util/fs.js';
+import { applyPatch, createWorktree, isGitRepo, removeWorktree, worktreePatch } from './worktree.js';
 import { parseAgentSpec } from './spec.js';
 
 export { parseAgentSpec };
@@ -146,7 +147,7 @@ function rosterText(lead, manifest) {
 
 const PLAN_FORMAT = '```json\n{"tasks":[{"id":"t1","title":"Short imperative title","assignee":"<member name>","mode":"write","dependsOn":[],"prompt":"Complete, self-contained instructions with acceptance criteria and the files involved"}]}\n```';
 
-export function planPrompt({ goal, lead, manifest }) {
+export function planPrompt({ goal, lead, manifest, iso }) {
   return [
     `You are ${lead.name}, the LEAD of a team of AI coding agents coordinated by headagent.`,
     '',
@@ -158,7 +159,9 @@ export function planPrompt({ goal, lead, manifest }) {
     'Study the repository (read-only — do not modify files) and split the goal into tasks for your team.',
     '- Assign each task to the best-suited member by name. Play to their strengths and models; spread the work.',
     '- Every task must be self-contained: a member sees only its own prompt, the results of the tasks it depends on, and the repo.',
-    '- Use dependsOn for ordering. Independent tasks run in parallel; tasks that edit files run one at a time.',
+    iso
+      ? '- Use dependsOn for ordering. Independent tasks run in parallel, writers too: each writer works in its own git worktree and its changes are merged back when it finishes. Give parallel write tasks different files; if one task needs another\'s changes, make it depend on it.'
+      : '- Use dependsOn for ordering. Independent tasks run in parallel; tasks that edit files run one at a time.',
     '- mode is "read" for research/review/analysis and "write" for changes. Read-only members only get read tasks.',
     '- Prefer 2–6 tasks. Do not add a final review task — you review everything at the end yourself.',
     '',
@@ -233,12 +236,13 @@ function breakCycles(tasks) {
   tasks.forEach((t) => { if (!state[t.key]) visit(t); });
 }
 
-function memberPrompt({ task, node, lead, depResults, messages }) {
+function memberPrompt({ task, node, lead, depResults, messages, isolated }) {
   const team = lead.members.filter((m) => m.name !== node.name).map((m) => `${m.name} (${m.agent}${m.model ? ` · ${m.model}` : ''})`).join(', ');
   const context = [
     depResults && `Results from the tasks yours depends on:\n\n${depResults}`,
     messages && `Messages for you on the team bus:\n\n${messages}`,
     `Team: lead ${lead.name} (${lead.agent}${lead.model ? ` · ${lead.model}` : ''}); teammates: ${team || 'none'}.`,
+    isolated && 'You work in your own git worktree (a private copy of the repository as it is now). Edit files and run tests there as usual. Do not commit, branch or push: when you finish, headagent merges your changes into the main working tree.',
     'If the headagent MCP tools are available to you: use headagent_claim_files before editing files (another member may be working in parallel), headagent_send to tell a teammate something they need, and headagent_inbox to read replies.',
   ].filter(Boolean).join('\n\n');
   return delegatePrompt({
@@ -307,7 +311,7 @@ export function newRunId(goal) {
  * Run a team on a goal.
  * @returns {Promise<{status, runId, tasks, review, report, costUsd}>}
  */
-export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal) } = {}) {
+export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false } = {}) {
   if (!goal?.trim()) throw new Error('A team needs a goal.');
   const manifest = manifestOf(root);
   const lead = team || resolveTeam(root);
@@ -328,8 +332,11 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
   });
   send(root, { from: lead.name, to: '*', kind: 'status', text: `Team run started: ${truncate(goal, 200)}\n${orgChart(lead, manifest)}`, data: { run: runId } });
   emit({ type: 'start', runId });
+  const iso = Boolean(worktrees) && isGitRepo(root);
+  if (worktrees && !iso) send(root, { from: 'headagent', to: '*', kind: 'status', text: 'Worktrees were requested, but this folder is not a git repository: writers will run one at a time.', data: { run: runId } });
+  if (iso) updateRun(root, runId, (r) => { r.worktrees = true; });
 
-  let result = await leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0 });
+  let result = await leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso });
   let audit = null;
   if (lead.auditor && result.status !== 'failed') {
     const allTasks = [...result.tasks];
@@ -341,7 +348,7 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
       // Back to the lead: plan and run follow-ups for the auditor's points, then audit again.
       const followGoal = `${goal}\n\nThe team already worked on this goal (see the repository and its uncommitted changes). An independent auditor (${lead.auditor.name}) rejected the result:\n\n<auditor-findings>\n${truncate(audit.output, 4000)}\n</auditor-findings>\n\nPlan ONLY the follow-up tasks needed to address every finding.`;
       send(root, { from: lead.auditor.name, to: lead.name, kind: 'audit', text: `Sending the result back to ${lead.name} with ${audit.findings} finding(s).` });
-      const again = await leadLoop(root, { goal: followGoal, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `a${i + 1}` });
+      const again = await leadLoop(root, { goal: followGoal, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `a${i + 1}`, iso });
       allTasks.push(...again.tasks);
       result = { ...again, tasks: allTasks, review: again.review };
       if (again.status === 'failed') break;
@@ -401,7 +408,7 @@ function setNode(root, runId, name, patch, usage) {
 }
 
 /** One lead with its members: plan → execute waves → review ⟲ follow-ups. Recurses for sub-teams. */
-async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth, keyPrefix = '' }) {
+async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth, keyPrefix = '', iso = false }) {
   const top = depth === 0;
   const runLead = async (status, task, prompt, mode = 'read') => {
     setNode(root, runId, lead.name, { status, task });
@@ -413,7 +420,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
   };
 
   // 1. plan
-  const planned = await runLead('planning', 'splitting the goal into tasks', planPrompt({ goal, lead, manifest }));
+  const planned = await runLead('planning', 'splitting the goal into tasks', planPrompt({ goal, lead, manifest, iso }));
   if (!planned.ok) return { status: 'failed', tasks: [], review: `Lead ${lead.name} failed to plan: ${planned.error}`, plan: null };
   let plan = parsePlan(planned.output, lead);
   if (plan && keyPrefix) plan = plan.map((t) => ({ ...t, key: `${keyPrefix}${t.key}`, dependsOn: t.dependsOn.map((d) => `${keyPrefix}${d}`) }));
@@ -430,7 +437,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
   let review = '';
   let status = 'done';
   for (;;) {
-    const tasks = await execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, emit, rounds, depth });
+    const tasks = await execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, emit, rounds, depth, iso });
     all.push(...tasks);
     // 3. review
     const rv = await runLead('reviewing', `reviewing round ${round}`, reviewPrompt({ goal, lead, tasks: all, round, rounds, manifest }), 'check');
@@ -449,8 +456,12 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
   return { status, tasks: all, review, plan };
 }
 
-/** Run a plan's tasks: parallel when independent, one writer at a time, one task per member at a time. */
-async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, emit, rounds, depth }) {
+/**
+ * Run a plan's tasks: parallel when independent, one task per member at a time. Writers run one
+ * at a time, unless worktrees are on: then each leaf writer gets its own worktree and writers run
+ * in parallel. A sub-team's write task still works in the main tree, so it runs alone.
+ */
+async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, emit, rounds, depth, iso = false }) {
   const tasks = plan.map((t) => ({ ...t, status: 'waiting' }));
   const byKey = Object.fromEntries(tasks.map((t) => [t.key, t]));
   for (const t of tasks) {
@@ -484,17 +495,20 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
         try { completeTask(root, lead.name, t.busId, { result: t.error, failed: true }); } catch { /* ignore */ }
       }
     }
-    const writing = [...running.keys()].some((k) => byKey[k].mode !== 'read');
-    let startedWriter = false;
+    const kindOf = (t) => (t.mode === 'read' ? 'read' : iso && !lead.members.find((m) => m.name === t.assignee)?.members.length ? 'isolated' : 'main');
+    const active = [...running.keys()].map((k) => kindOf(byKey[k]));
     for (const t of tasks) {
       if (t.status !== 'waiting' || busy.has(t.assignee)) continue;
       if (!t.dependsOn.every((d) => byKey[d].status === 'done')) continue;
-      if (t.mode !== 'read' && (writing || startedWriter)) continue;
-      if (t.mode !== 'read') startedWriter = true;
+      const kind = kindOf(t);
+      if (kind === 'main' && active.some((k) => k !== 'read')) continue; // a main-tree writer runs alone
+      if (kind === 'isolated' && active.includes('main')) continue;
+      active.push(kind);
+      t.isolated = kind === 'isolated';
       busy.add(t.assignee);
       t.status = 'running';
       t.startedAt = nowIso();
-      const p = runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit, rounds, depth, sync: syncTasks })
+      const p = runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit, rounds, depth, sync: syncTasks, iso })
         .finally(() => { running.delete(t.key); busy.delete(t.assignee); syncTasks(); });
       running.set(t.key, p);
     }
@@ -505,7 +519,7 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
   return tasks;
 }
 
-async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit, rounds, depth, sync }) {
+async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit, rounds, depth, sync, iso = false }) {
   const node = lead.members.find((m) => m.name === t.assignee);
   try { claimTask(root, node.name, t.busId); } catch { /* already claimed */ }
   setNode(root, runId, node.name, { status: 'working', task: `${t.busId} ${t.title}` });
@@ -518,15 +532,27 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
   const started = Date.now();
   if (node.members.length) {
     // Sub-team: this member leads its own team on the task.
-    const sub = await leadLoop(root, { goal: `${t.title}\n\n${t.prompt}${depResults ? `\n\nContext:\n${depResults}` : ''}`, lead: node, rounds: Math.min(rounds, 1), timeoutMs, manifest, runId, emit, depth: depth + 1 });
+    const sub = await leadLoop(root, { goal: `${t.title}\n\n${t.prompt}${depResults ? `\n\nContext:\n${depResults}` : ''}`, lead: node, rounds: Math.min(rounds, 1), timeoutMs, manifest, runId, emit, depth: depth + 1, iso });
     ok = !['failed'].includes(sub.status);
     output = `Sub-team ${node.name} finished: ${sub.status}\n\n${sub.review}`;
     error = ok ? undefined : sub.review;
   } else {
-    const r = await runAgent(node.agent, memberPrompt({ task: t, node, lead, depResults, messages: msgs }), {
-      cwd: root, mode: t.mode, timeoutMs, manifest, from: lead.name, model: node.model, name: node.name,
+    let wt = null;
+    if (t.isolated) {
+      try { wt = createWorktree(root, `${runId.slice(-24)}-${t.key}`); } catch (e) {
+        send(root, { from: 'headagent', to: lead.name, kind: 'status', text: `Could not create a worktree for ${t.busId} (${truncate(e.message, 160)}); it runs in the main tree.`, data: { run: runId } });
+      }
+    }
+    const r = await runAgent(node.agent, memberPrompt({ task: t, node, lead, depResults, messages: msgs, isolated: Boolean(wt) }), {
+      cwd: wt ? wt.path : root, busRoot: root, mode: t.mode, timeoutMs, manifest, from: lead.name, model: node.model, name: node.name,
     });
     ({ ok, output, error, usage } = r);
+    if (wt) {
+      const merged = mergeWorktree(root, wt, { ok, runId, t });
+      if (merged.note) output = `${output || ''}\n\n[headagent] ${merged.note}`;
+      if (!merged.ok) { ok = false; error = merged.note; }
+      t.merge = merged;
+    }
   }
   t.durationMs = Date.now() - started;
   t.status = ok ? 'done' : 'failed';
@@ -538,6 +564,26 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
   setNode(root, runId, node.name, { status: ok ? 'done' : 'failed', task: `${t.busId} ${t.title}` }, node.members.length ? null : (usage || { costUsd: 0 }));
   emit({ type: 'task', phase: 'end', task: t, member: node.name });
   return t;
+}
+
+/** Bring a finished worktree task's changes into the main tree, then remove the worktree. */
+function mergeWorktree(root, wt, { ok, runId, t }) {
+  try {
+    const diff = worktreePatch(wt);
+    if (!diff.files.length) return { ok: true, files: [], note: 'worked in its own worktree; no file changes to merge' };
+    const save = join(root, '.headagent', 'runs', `${runId}-${t.key}.patch`);
+    if (!ok) {
+      writeText(save, diff.patch);
+      return { ok: true, files: diff.files, kept: save, note: `the task failed, so its changes (${diff.files.length} file(s)) were NOT merged; patch saved to ${save}` };
+    }
+    const applied = applyPatch(root, diff, save);
+    if (applied.ok) return { ok: true, files: diff.files, note: `merged from its worktree: ${diff.files.join(', ')}` };
+    return { ok: false, files: diff.files, kept: save, note: `merge conflict: its changes to ${diff.files.join(', ')} clash with another task's, so nothing was merged. Patch saved to ${save} (${applied.error})` };
+  } catch (e) {
+    return { ok: false, files: [], note: `could not merge its worktree: ${truncate(e.message, 200)}` };
+  } finally {
+    removeWorktree(root, wt);
+  }
 }
 
 // ------------------------------------------------------------------ report

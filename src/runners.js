@@ -276,7 +276,7 @@ export function delegatePrompt({ task, agent, from, mode = 'read', role, context
  * Run one agent to completion.
  * @returns {Promise<{agent, ok, output, exitCode, durationMs, stderr, error?}>}
  */
-export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name } = {}) {
+export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name, busRoot } = {}) {
   const started = Date.now();
   const depth = currentDepth();
   const fail = (error) => Promise.resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error });
@@ -293,7 +293,7 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
     PWD: resolvePath(cwd),
     HEADAGENT_DEPTH: String(depth + 1),
     HEADAGENT_AGENT: name || agent,
-    HEADAGENT_ROOT: cwd,
+    HEADAGENT_ROOT: busRoot || cwd, // a worktree member still talks to the main repo's bus
     ...(from ? { HEADAGENT_PARENT: from } : {}),
     ...(runner.env?.(mode, ctx) || {}),
   };

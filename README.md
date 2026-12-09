@@ -78,6 +78,7 @@ This isn't a mock-up. Each of these was run end to end against **real Claude Cod
 | `headagent team --audit claude@claude-fable-5-2` (lead sonnet, builder haiku) | auditor approved, but flagged that nobody except the builder had run the tests, and that `wordCount(null)` returned 1 · $0.46. That led to the `check` mode. |
 | the next run, on that `null` finding, with `check` mode | the auditor ran `npm test` itself (28/28), confirmed the new tests would have failed before the fix, and approved · $0.34 |
 | **Mixed team:** lead **claude-fable-5-2**, builder and auditor on **OpenCode** with a free local model (`inkling/inkling-2-mini` on vLLM), tester **claude-haiku-5-5** | the local builder got stuck in a loop and said so in its report; the lead caught it in review, gave the implementation to the Haiku tester, which wrote it (9/9 tests pass); the OpenCode builder wrote the README; the OpenCode auditor ran the tests itself and approved · $1.29, of which $1.27 the lead, $0.01 Haiku, $0 the local model |
+| `headagent team --worktrees`, lead **claude-sonnet-5-5**, two **claude-haiku-5-5** writers | both writers started at once, each in its own git worktree (new helper + tests each); their changes merged back cleanly, then a third task wired them together · lead approved · 26/26 tests · $0.21 · no worktree left behind, nothing committed |
 | OpenCode alone, `read` mode, asked to create a file | answered the question; the file was not created (edits denied, shell limited to git-read) |
 | `headagent delegate claude "...is there a bug?"` (read) | found the bug; no files changed |
 | `headagent delegate claude "fix it + add tests"` (write) | fixed it, wrote tests, ran `node --test` |
@@ -124,7 +125,7 @@ Members are written as `[name=]agent[@model][:role]`. Roles like `review`, `audi
 How a run goes:
 
 1. **Plan.** The lead studies the repo (read-only) and returns a task plan: who does what, in which mode, and after which other tasks.
-2. **Execute.** Tasks run in waves on the shared bus. Independent tasks run in parallel, only one task edits files at a time, and each member gets the results of the tasks it depends on. Members can message each other and lease files while they work.
+2. **Execute.** Tasks run in waves on the shared bus. Independent tasks run in parallel and each member gets the results of the tasks it depends on. By default only one task edits files at a time. With `--worktrees`, every writing member gets its own git worktree (a private checkout of the repo as it is right now, uncommitted changes included), so writers run in parallel too; when a task finishes, its changes are merged back into your working tree. Nothing is committed or staged. If two tasks change the same lines, the second one is not merged: its patch is saved under `.headagent/runs/` and the lead sees the conflict in its review. Members can message each other and lease files while they work.
 3. **Review.** The lead reads the results and the real `git diff`, then answers `VERDICT: APPROVE` or `CHANGES` with follow-up tasks. Follow-ups run for up to `--rounds` extra rounds (default 1).
 4. **Audit (optional).** With `--audit codex@gpt-5.5` (or `--audit auto`, which picks a different vendor than the lead), an independent auditor reviews the goal, the members' reports, the real diff and the lead's sign-off. If it answers `CHANGES`, its findings go back to the lead, which plans and runs follow-ups. Then the auditor checks again, up to `--audit-rounds` times (default 1). If it still disagrees, the run ends as `audit-rejected` and the findings are in the report.
 5. **Report.** You get a full report in `.headagent/runs/`, with cost per agent wherever the CLI reports it (Claude Code, Gemini CLI).
@@ -400,7 +401,7 @@ headagent isn't the only way to get agents working together. Here is how it rela
 
 - [ ] Session readers for Gemini CLI, Cursor, OpenCode
 - [x] OpenCode runner (free and local models as team members)
-- [ ] Git-worktree isolation for parallel `write` workers
+- [x] Git-worktree isolation for parallel `write` workers (`--worktrees`)
 - [ ] `headagent watch` — continuous handoff snapshots
 - [x] Live terminal dashboard (`headagent top`)
 - [x] Hierarchical cross-vendor teams with per-agent models (`headagent team`)
