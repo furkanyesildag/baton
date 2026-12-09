@@ -11,6 +11,7 @@
 // `headagent log -f` and every agent's MCP tools see it), and the live org chart is kept in
 // the bus state as a "run" record.
 
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ensureIgnored } from './bundle.js';
 import { claimTask, completeTask, createTask, inbox, releaseFiles, send, updateRun } from './bus.js';
@@ -391,8 +392,10 @@ async function runAudit(root, { goal, lead, tasks, review, manifest, runId, emit
   setNode(root, runId, a.name, { status: 'reviewing', task: `auditing ${lead.name}'s result${round > 1 ? ` (again)` : ''}` });
   updateRun(root, runId, (r) => { r.status = 'auditing'; if (r.audit) { r.audit.status = 'reviewing'; r.audit.round = round; } });
   emit({ type: 'audit', phase: 'start', auditor: a.name, round });
+  const sink = logSink(root, runId, `${a.name}-audit-${round}`);
+  setNode(root, runId, a.name, { log: sink.name });
   const r = await runAgent(a.agent, auditPrompt({ goal, lead, tasks, review, manifest, auditor: a }), {
-    cwd: root, mode: 'check', timeoutMs, manifest, from: 'headagent', model: a.model, name: a.name,
+    cwd: root, mode: 'check', timeoutMs, manifest, from: 'headagent', model: a.model, name: a.name, onOutput: sink.write,
   });
   const verdict = r.ok ? verdictOf(r.output) : null;
   const findings = (String(r.output || '').match(/^\s*\d+[.)]\s/gm) || []).length;
@@ -401,6 +404,14 @@ async function runAudit(root, { goal, lead, tasks, review, manifest, runId, emit
   send(root, { from: a.name, to: '*', kind: 'audit', text: `Audit ${round}: ${verdict || (r.ok ? 'no verdict' : 'FAILED')}\n\n${truncate(r.ok ? r.output : r.error, 2000)}`, data: { run: runId, verdict } });
   emit({ type: 'audit', phase: 'end', auditor: a.name, verdict, ok: r.ok });
   return { ok: r.ok, verdict, findings, output: r.ok ? r.output : r.error, auditor: a.name };
+}
+
+/** Where an agent's raw output streams to, so `headagent top` can show what it is doing right now. */
+function logSink(root, runId, key) {
+  const name = `${slugify(key, 48)}.log`;
+  const file = join(root, '.headagent', 'runs', runId, name);
+  try { mkdirSync(join(root, '.headagent', 'runs', runId), { recursive: true }); writeFileSync(file, ''); } catch { /* best effort */ }
+  return { name, write: (chunk) => { try { appendFileSync(file, chunk); } catch { /* best effort */ } } };
 }
 
 function setNode(root, runId, name, patch, usage) {
@@ -420,11 +431,13 @@ function setNode(root, runId, name, patch, usage) {
 /** One lead with its members: plan → execute waves → review ⟲ follow-ups. Recurses for sub-teams. */
 async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth, keyPrefix = '', iso = false }) {
   const top = depth === 0;
+  let leadRuns = 0;
   const runLead = async (status, task, prompt, mode = 'read') => {
-    setNode(root, runId, lead.name, { status, task });
+    const sink = logSink(root, runId, `${keyPrefix || ''}${lead.name}-${status}-${++leadRuns}`);
+    setNode(root, runId, lead.name, { status, task, log: sink.name });
     if (top) updateRun(root, runId, (r) => { r.status = status; });
     emit({ type: 'lead', lead: lead.name, status });
-    const r = await runAgent(lead.agent, prompt, { cwd: root, mode, timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name });
+    const r = await runAgent(lead.agent, prompt, { cwd: root, mode, timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name, onOutput: sink.write });
     setNode(root, runId, lead.name, { status: r.ok ? 'idle' : 'failed', task: r.ok ? null : `failed: ${truncate(r.error, 80)}` }, r.usage || { costUsd: 0 });
     return r;
   };
@@ -486,6 +499,7 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
     r.tasks = [...keep, ...tasks.map((t) => ({
       id: t.busId, key: t.key, title: t.title, assignee: t.assignee, lead: lead.name, mode: t.mode, status: t.status,
       dependsOn: t.dependsOn.map((d) => byKey[d].busId), startedAt: t.startedAt || null, durationMs: t.durationMs || null,
+      prompt: truncate(t.prompt || '', 4000), result: t.result ? truncate(t.result, 4000) : null, log: t.log || null, merge: t.merge?.note || null,
     }))];
   });
   syncTasks();
@@ -553,7 +567,12 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
         send(root, { from: 'headagent', to: lead.name, kind: 'status', text: `Could not create a worktree for ${t.busId} (${truncate(e.message, 160)}); it runs in the main tree.`, data: { run: runId } });
       }
     }
+    const sink = logSink(root, runId, `${t.busId}-${node.name}`);
+    t.log = sink.name;
+    setNode(root, runId, node.name, { log: sink.name });
+    sync?.();
     const r = await runAgent(node.agent, memberPrompt({ task: t, node, lead, depResults, messages: msgs, isolated: Boolean(wt) }), {
+      onOutput: sink.write,
       // A read task may still run the tests to verify (check mode), but never edits.
       cwd: wt ? wt.path : root, busRoot: root, mode: t.mode === 'read' ? 'check' : t.mode, timeoutMs, manifest, from: lead.name, model: node.model, name: node.name,
     });

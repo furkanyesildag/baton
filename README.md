@@ -169,6 +169,8 @@ headagent top --replay <run>  # replay a finished run from .headagent/runs/<run>
 headagent top --once          # one frame, for scripts and CI logs
 ```
 
+**Look inside.** Use ↑↓ to pick an agent or a task and press Enter: you see the exact instructions the lead gave it, what it is doing right now (files read and edited, commands run), its report and how its worktree merged. `b` shows the brief you agreed on with the lead. `Esc` goes back.
+
 `headagent team` shows the dashboard by itself when run in a terminal. Press `q` to hide it; the team keeps working. `headagent top` in a second terminal shows any activity on the bus, including agents coordinating each other over MCP. The lead can also be an agent you're chatting with: ask Claude Code to *"use headagent_team to have Codex build it and Gemini test it"*.
 
 ## 🎼 Orchestration: agents working together

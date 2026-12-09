@@ -27,11 +27,11 @@ function team(names = ['alpha', 'beta', 'gamma']) {
 
 test('built-in runners use each CLI\'s headless flags', () => {
   const ctx = { tmp: join('/tmp', 'x') };
-  assert.deepEqual(getRunner('claude').args('P', 'write', ctx).slice(0, 6), ['-p', 'P', '--output-format', 'json', '--permission-mode', 'acceptEdits']);
-  assert.match(getRunner('claude').args('P', 'write', ctx)[7], /Bash\(npm test:\*\),.*Bash\(git diff:\*\)/);
-  assert.ok(!getRunner('claude').args('P', 'write', ctx)[7].includes('Bash(rm'));
-  assert.deepEqual(getRunner('claude').args('P', 'read', ctx).slice(4, 8), ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit']);
-  assert.equal(getRunner('claude').args('P', 'read', ctx)[9], 'Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)');
+  assert.deepEqual(getRunner('claude').args('P', 'write', ctx).slice(0, 7), ['-p', 'P', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'acceptEdits']);
+  assert.match(getRunner('claude').args('P', 'write', ctx)[8], /Bash\(npm test:\*\),.*Bash\(git diff:\*\)/);
+  assert.ok(!getRunner('claude').args('P', 'write', ctx)[8].includes('Bash(rm'));
+  assert.deepEqual(getRunner('claude').args('P', 'read', ctx).slice(5, 9), ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit']);
+  assert.equal(getRunner('claude').args('P', 'read', ctx)[10], 'Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)');
   const extra = { agents: { claude: { args: { write: ['--allowedTools', 'Bash(npm test:*)'] } }, codex: { args: ['-m', 'o4'] } } };
   assert.deepEqual(getRunner('claude', extra).args('P', 'write', ctx).slice(-2), ['--allowedTools', 'Bash(npm test:*)']);
   assert.match(getRunner('claude', extra).args('P', 'read', ctx).at(-1), /git show/);
@@ -40,7 +40,7 @@ test('built-in runners use each CLI\'s headless flags', () => {
   assert.ok(getRunner('codex').args('P', 'write', ctx).includes('workspace-write'));
   assert.ok(getRunner('codex').args('P', 'yolo', ctx).includes('--dangerously-bypass-approvals-and-sandbox'));
   const agy = getRunner('antigravity').args('P', 'write', ctx);
-  assert.deepEqual(agy.slice(0, 6), ['-p', 'P', '--output-format', 'json', '--mode', 'accept-edits']);
+  assert.deepEqual(agy.slice(0, 6), ['-p', 'P', '--output-format', 'stream-json', '--mode', 'accept-edits']);
   assert.equal(agy[6], '--settings');
   assert.ok(JSON.parse(agy[7]).permissions.allow.includes('command(npm test)'), 'write may run tests');
   assert.ok(!JSON.parse(getRunner('antigravity').args('P', 'read', ctx)[7]).permissions.allow.includes('command(npm test)'), 'read may not');

@@ -60,6 +60,66 @@ export function opencodePermission(mode) {
   }[mode];
 }
 
+// ---- live activity: each CLI's streamed events → short human-readable steps for the dashboard
+
+const shortPath = (p) => { const s = String(p || ''); const parts = s.split(/[\\/]/).filter(Boolean); return s.startsWith('/') || /^[A-Za-z]:/.test(s) ? parts.slice(-3).join('/') : s; };
+const firstLine = (t) => String(t || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
+
+/** One tool call → "read src/x.js" · "$ npm test" · "edit README.md" · "search foo". */
+export function toolStep(name, input = {}) {
+  const n = String(name || '').toLowerCase();
+  const path = input.file_path || input.filePath || input.path || input.Path || input.AbsolutePath || input.TargetFile || input.target_file || input.notebook_path;
+  const cmd = input.command || input.CommandLine || input.cmd;
+  const pattern = input.pattern || input.Query || input.query || input.SearchPath;
+  if (cmd && /bash|command|shell|exec/.test(n)) return `$ ${firstLine(Array.isArray(cmd) ? cmd.join(' ') : cmd)}`;
+  if (/^(read|view|view_file|read_file)$/.test(n) || (n.includes('read') && path)) return `read ${shortPath(path)}`;
+  if (/edit|write|replace|patch|create_file|multiedit/.test(n)) return `edit ${shortPath(path)}`;
+  if (/glob|grep|search|find|list/.test(n)) return `search ${firstLine(pattern || path || '')}`.trim();
+  if (/todo/.test(n)) return 'update todo list';
+  if (/task|agent/.test(n)) return `sub-agent: ${firstLine(input.description || input.prompt || '')}`.trim();
+  return `${name}${path ? ` ${shortPath(path)}` : ''}`;
+}
+
+const say = (t) => { const l = firstLine(t); return l ? `› ${l}` : null; };
+
+const ACTIVITY = {
+  claude(e) {
+    if (e.type !== 'assistant') return [];
+    return (e.message?.content || []).map((c) => (c.type === 'tool_use' ? toolStep(c.name, c.input) : c.type === 'text' ? say(c.text) : null));
+  },
+  codex(e) {
+    const it = e.item || {};
+    if (e.type === 'item.started' && it.type === 'command_execution') return [`$ ${firstLine(it.command)}`];
+    if (e.type === 'item.completed' && it.type === 'file_change') return (it.changes || []).map((c) => `${c.kind === 'add' ? 'create' : c.kind === 'delete' ? 'delete' : 'edit'} ${shortPath(c.path)}`);
+    if (e.type === 'item.completed' && it.type === 'agent_message') return [say(it.text)];
+    return [];
+  },
+  opencode(e) {
+    if (e.type === 'tool_use') return [toolStep(e.part?.tool, e.part?.state?.input)];
+    if (e.type === 'text') return [say(e.part?.text)];
+    return [];
+  },
+  antigravity(e) {
+    const s = e.step_update;
+    if (s?.step_type === 'tool' && s.state === 'DONE') return [toolStep(s.tool_info?.name || s.tool_name, s.tool_info?.parameters)];
+    return [];
+  },
+};
+
+/** Readable steps from a chunk of a CLI's raw output (JSONL). Unknown agents and plain text give []. */
+export function activityOf(agent, text) {
+  const fn = ACTIVITY[agent];
+  if (!fn) return [];
+  const steps = [];
+  for (const line of String(text).split('\n')) {
+    if (!line.startsWith('{')) continue;
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    for (const s of fn(e)) if (s) steps.push(s);
+  }
+  return steps;
+}
+
 const modelFlag = (flag, model) => (model ? [flag, model] : []);
 
 /** Cost and token counts from a CLI's JSON result, when it reports them (Claude Code, Gemini CLI). */
@@ -85,7 +145,8 @@ export const RUNNERS = {
     bin: 'claude',
     // read: normal permissions with every editing tool removed (anything needing approval is
     // denied in -p mode). Verified against Claude Code 2.1: edits and shell writes are refused.
-    args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'json', ...modelFlag('--model', ctx.model), ...{
+    // stream-json (JSONL): the dashboard follows its tool calls live; the last line is the same result object as json.
+    args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'stream-json', '--verbose', ...modelFlag('--model', ctx.model), ...{
       read: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_GIT_READ],
       check: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_VERIFY_TOOLS],
       write: ['--permission-mode', 'acceptEdits', '--allowedTools', CLAUDE_VERIFY_TOOLS],
@@ -132,12 +193,13 @@ export const RUNNERS = {
     bin: 'agy',
     // Headless agy can't ask for approval: an action without an allow-rule is denied, and if the
     // model's first step is denied it stops with an empty response. Allow the verify commands.
-    args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'json', ...modelFlag('--model', ctx.model),
+    args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'stream-json', ...modelFlag('--model', ctx.model),
       '--mode', { read: 'plan', check: 'plan', write: 'accept-edits', yolo: 'auto' }[mode],
       ...(mode === 'yolo' ? [] : ['--settings', agySettings(mode)])],
     parse(stdout) {
-      const j = lastJson(stdout);
+      let j = lastJson(stdout);
       if (!j) return { output: stdout.trim() };
+      if (j.event === 'result' && j.result) j = j.result; // stream-json wraps the final envelope
       const text = pick(j, 'result', 'response', 'output', 'text', 'message', 'content');
       const denied = (j.denied_actions || []).map((d) => d.display_name || d.action).filter(Boolean);
       const failed = Boolean(j.is_error || j.error) || (j.status && j.status !== 'SUCCESS');
@@ -306,7 +368,7 @@ export function delegatePrompt({ task, agent, from, mode = 'read', role, context
  * Run one agent to completion.
  * @returns {Promise<{agent, ok, output, exitCode, durationMs, stderr, error?}>}
  */
-export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name, busRoot } = {}) {
+export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name, busRoot, onOutput } = {}) {
   const started = Date.now();
   const depth = currentDepth();
   const fail = (error) => Promise.resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error });
@@ -351,7 +413,7 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
       child.kill('SIGTERM');
       setTimeout(() => child.kill('SIGKILL'), 5000).unref();
     }, timeoutMs);
-    child.stdout.on('data', (d) => { stdout += d; });
+    child.stdout.on('data', (d) => { stdout += d; try { onOutput?.(String(d)); } catch { /* a viewer must not stop the agent */ } });
     child.stderr.on('data', (d) => { stderr += d; if (stderr.length > 200_000) stderr = stderr.slice(-100_000); });
     child.on('error', (e) => {
       clearTimeout(timer);

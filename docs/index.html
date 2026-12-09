@@ -202,7 +202,7 @@ Result: <span class="ok">approved</span> <span class="dim">· audit by auditor: 
   <h2>The rest of the toolbox</h2>
   <p>A team run is built from smaller pieces, and each piece works on its own.</p>
   <dl class="cmds">
-    <dt>headagent top</dt><dd>The live dashboard, in any terminal. It shows the org chart with each agent's vendor, model, status, current task and cost, plus task progress, file leases and the message stream. <code>--replay</code> plays back a finished run.</dd>
+    <dt>headagent top</dt><dd>The live dashboard, in any terminal. It shows the org chart with each agent's vendor, model, status, current task and cost, plus task progress, file leases and the message stream. Pick an agent or task with the arrow keys and press Enter to see the lead's exact instructions and what the agent is doing right now. <code>--replay</code> plays back a finished run.</dd>
     <dt>headagent relay "&lt;goal&gt;"</dt><dd>A fixed pipeline: plan, implement, review, with fix rounds until the reviewer approves. By default the reviewer is from a different vendor than the implementer.</dd>
     <dt>headagent delegate / fanout</dt><dd>Hand one task to one agent and get its answer, or ask several agents the same question at once.</dd>
     <dt>the bus</dt><dd>A message board, task board and file-lease table in <code>.headagent/bus/</code>. Every agent reaches it over MCP from inside its normal session, so Claude can post a task for Codex and wait for the result.</dd>
@@ -228,7 +228,7 @@ Result: <span class="ok">approved</span> <span class="dim">· audit by auditor: 
     <li><b>Run for real with OpenCode:</b> a mixed team with OpenCode members and auditor on a local model, and read mode refusing to create a file.</li>
     <li><b>Run for real with Codex and Antigravity:</b> a team where Antigravity (Gemini 4) wrote the library, Codex wrote the CLI and OpenCode the docs, each in its own worktree, with Codex as auditor; and both in read and write mode on their own. Those runs found two real bugs, now fixed: headless Antigravity stopped silently when a command was denied, and Codex's sandbox can't run tests that spawn processes.</li>
     <li><b>Not run for real:</b> Gemini CLI. It no longer signs in personal Google accounts; use Antigravity for Gemini models.</li>
-    <li>65 tests run on Linux, macOS and Windows, on Node 18, 20 and 22.</li>
+    <li>70 tests run on Linux, macOS and Windows, on Node 18, 20 and 22.</li>
   </ul>
 
   <h2>Limits on what agents can do</h2>
