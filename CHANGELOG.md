@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - `headagent doctor` warns when Codex's Linux sandbox can't start. Ubuntu 23.10+ blocks unprivileged user namespaces, so bubblewrap fails and Codex can't run a single command, not even to read a file; it then answers from memory. The warning shows the AppArmor fix.
 
 ### Fixed
+- Antigravity in headless `write`/`check` mode: actions without an allow-rule are denied, and when the model's first step (often `ls -la`) was denied it stopped with an empty answer that counted as success. The runner now passes allow-rules through `--settings` (read-only inspection, plus git-read in `read` or tests/linters/builds in `check`/`write`), reports an empty answer as a failure with the denied actions, and notes denied actions in the output.
+- Codex: answers, session ids and token usage come from `codex exec --json` events.
 - Agents now get `PWD` set to their working directory. OpenCode took the project folder from `$PWD`, so a delegated run could work in the caller's folder instead of the target repo.
 - Agent specs keep Ollama-style model tags in the model (`opencode@ollama/qwen2.5-coder:14b`), instead of reading `14b` as a role.
 

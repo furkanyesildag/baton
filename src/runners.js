@@ -36,23 +36,27 @@ function lastJson(stdout) {
 // In write mode Claude may edit files and run the usual verify commands (tests, linters,
 // read-only git) — parity with Codex's sandboxed workspace-write, without arbitrary shell.
 // Read mode may still look at history and the diff it is asked to review.
-const CLAUDE_GIT_READ = ['git status', 'git diff', 'git log', 'git show'].map((c) => `Bash(${c}:*)`).join(',');
-const CLAUDE_VERIFY_TOOLS = [
+export const GIT_READ_CMDS = ['git status', 'git diff', 'git log', 'git show'];
+export const VERIFY_CMDS = [
   'npm test', 'npm run test', 'npm run lint', 'npm run build', 'npx tsc', 'pnpm test', 'pnpm run', 'yarn test', 'yarn run', 'bun test',
   'node --test', 'pytest', 'python -m pytest', 'go test', 'go vet', 'cargo test', 'cargo check', 'cargo clippy', 'make test',
-  'git status', 'git diff', 'git log', 'git show',
-].map((c) => `Bash(${c}:*)`).join(',');
+  ...GIT_READ_CMDS,
+];
+const CLAUDE_GIT_READ = GIT_READ_CMDS.map((c) => `Bash(${c}:*)`).join(',');
+const CLAUDE_VERIFY_TOOLS = VERIFY_CMDS.map((c) => `Bash(${c}:*)`).join(',');
+
+/** Antigravity allow-rules for headless runs: `command(npm test)` also covers `npm test --silent`. */
+// Its models look around with the shell first (`ls -la && ls src`), so allow plain read-only inspection too.
+const AGY_LOOK = ['ls', 'cat', 'head', 'tail', 'grep', 'rg', 'wc', 'pwd', 'tree'];
+const agySettings = (mode) => JSON.stringify({ permissions: { allow: [...AGY_LOOK, ...(mode === 'read' ? GIT_READ_CMDS : VERIFY_CMDS)].map((c) => `command(${c})`) } });
 
 /** OpenCode permission config per mode: explicit denies, plus the shell commands each mode may run. */
 export function opencodePermission(mode) {
   const shell = (cmds) => Object.fromEntries([['*', 'deny'], ...cmds.map((c) => [`${c}*`, 'allow'])]);
-  const GIT_READ = ['git status', 'git diff', 'git log', 'git show'];
-  const VERIFY = ['npm test', 'npm run test', 'npm run lint', 'npm run build', 'npx tsc', 'pnpm test', 'pnpm run', 'yarn test', 'yarn run', 'bun test',
-    'node --test', 'pytest', 'python -m pytest', 'go test', 'go vet', 'cargo test', 'cargo check', 'cargo clippy', 'make test', ...GIT_READ];
   return {
-    read: { edit: 'deny', bash: shell(GIT_READ), webfetch: 'deny', external_directory: 'deny' },
-    check: { edit: 'deny', bash: shell(VERIFY), webfetch: 'deny', external_directory: 'deny' },
-    write: { edit: 'allow', bash: shell(VERIFY), webfetch: 'deny', external_directory: 'deny' },
+    read: { edit: 'deny', bash: shell(GIT_READ_CMDS), webfetch: 'deny', external_directory: 'deny' },
+    check: { edit: 'deny', bash: shell(VERIFY_CMDS), webfetch: 'deny', external_directory: 'deny' },
+    write: { edit: 'allow', bash: shell(VERIFY_CMDS), webfetch: 'deny', external_directory: 'deny' },
   }[mode];
 }
 
@@ -101,22 +105,48 @@ export const RUNNERS = {
       const perms = mode === 'yolo'
         ? ['--dangerously-bypass-approvals-and-sandbox']
         : ['--sandbox', mode === 'write' ? 'workspace-write' : 'read-only']; // check: commands run, the filesystem stays read-only
-      return ['exec', '--skip-git-repo-check', ...perms, ...modelFlag('--model', ctx.model), '--output-last-message', ctx.outFile, prompt];
+      return ['exec', '--skip-git-repo-check', '--json', ...perms, ...modelFlag('--model', ctx.model), '--output-last-message', ctx.outFile, prompt];
     },
     parse(stdout, ctx) {
+      // --json: JSONL events (thread.started, item.completed, turn.completed with usage, error / turn.failed)
       const last = ctx.outFile && existsSync(ctx.outFile) ? readFileSync(ctx.outFile, 'utf8').trim() : '';
-      return { output: last || stdout.trim() };
+      const usage = { costUsd: undefined, inputTokens: 0, outputTokens: 0 };
+      let session; let message = ''; let turns = 0; const errors = [];
+      for (const line of stdout.split('\n')) {
+        let e;
+        try { e = JSON.parse(line); } catch { continue; }
+        if (e.type === 'thread.started') session = e.thread_id;
+        else if (e.type === 'item.completed' && e.item?.type === 'agent_message' && e.item.text) message = e.item.text;
+        else if (e.type === 'turn.completed' && e.usage) {
+          turns++;
+          usage.inputTokens += e.usage.input_tokens || 0;
+          usage.outputTokens += (e.usage.output_tokens || 0) + (e.usage.reasoning_output_tokens || 0);
+        } else if (e.type === 'error' || e.type === 'turn.failed') errors.push(e.message || e.error?.message || 'error');
+      }
+      const output = last || message || errors.join('\n') || stdout.trim();
+      return { output, session, usage: turns ? usage : undefined, isError: !last && !message && errors.length > 0 };
     },
   },
   antigravity: {
     label: 'Antigravity CLI (agy)',
     bin: 'agy',
+    // Headless agy can't ask for approval: an action without an allow-rule is denied, and if the
+    // model's first step is denied it stops with an empty response. Allow the verify commands.
     args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'json', ...modelFlag('--model', ctx.model),
-      '--mode', { read: 'plan', check: 'plan', write: 'accept-edits', yolo: 'auto' }[mode]],
+      '--mode', { read: 'plan', check: 'plan', write: 'accept-edits', yolo: 'auto' }[mode],
+      ...(mode === 'yolo' ? [] : ['--settings', agySettings(mode)])],
     parse(stdout) {
       const j = lastJson(stdout);
       if (!j) return { output: stdout.trim() };
-      return { output: pick(j, 'result', 'response', 'output', 'text', 'message', 'content') ?? stdout.trim(), isError: Boolean(j.is_error || j.error), usage: usageOf(j) };
+      const text = pick(j, 'result', 'response', 'output', 'text', 'message', 'content');
+      const denied = (j.denied_actions || []).map((d) => d.display_name || d.action).filter(Boolean);
+      const failed = Boolean(j.is_error || j.error) || (j.status && j.status !== 'SUCCESS');
+      if (!text) {
+        const why = denied.length ? `Antigravity produced no answer: it needed ${[...new Set(denied)].join(', ')}, which headless mode denied.` : `Antigravity produced no answer (status ${j.status || 'unknown'}).`;
+        return { output: j.error?.message || j.error || why, isError: true, session: j.conversation_id, usage: usageOf(j) };
+      }
+      const note = denied.length ? `\n\n[headagent] Denied in headless mode: ${[...new Set(denied)].join(', ')}.` : '';
+      return { output: text + note, isError: failed, session: j.conversation_id, usage: usageOf(j) };
     },
   },
   opencode: {

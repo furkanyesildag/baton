@@ -107,3 +107,19 @@ test('doctor spots a blocked Codex sandbox (bubblewrap without user namespaces)'
   }
   assert.equal(codexSandboxProblem({ platform: 'linux', probe: fine }), null);
 });
+
+test('codex runner: reads --json events for the answer, session and token usage', () => {
+  const codex = RUNNERS.codex;
+  const out = [
+    { type: 'thread.started', thread_id: 'th_1' },
+    { type: 'item.completed', item: { type: 'agent_message', text: 'Added mul().' } },
+    { type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 600, output_tokens: 40, reasoning_output_tokens: 10 } },
+  ].map((e) => JSON.stringify(e)).join('\n');
+  const r = codex.parse(out, {});
+  assert.equal(r.output, 'Added mul().');
+  assert.equal(r.session, 'th_1');
+  assert.deepEqual(r.usage, { costUsd: undefined, inputTokens: 1000, outputTokens: 50 });
+  const bad = codex.parse(JSON.stringify({ type: 'turn.failed', error: { message: 'usage limit reached' } }), {});
+  assert.equal(bad.isError, true);
+  assert.match(bad.output, /usage limit/);
+});
