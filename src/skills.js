@@ -134,7 +134,8 @@ export function enableSkill(root, skill, { agents } = {}) {
 // A copy we wrote is listed in .headagent/skills/.installed; anything else in those folders is yours.
 const installedPath = (root) => join(root, '.headagent', 'skills', '.installed');
 const installed = (root) => new Set((readText(installedPath(root)) || '').split('\n').filter(Boolean));
-const isOurs = (root, dest) => installed(root).has(dest.slice(root.length + 1));
+// Recorded with forward slashes; on Windows join() gives backslashes.
+const isOurs = (root, dest) => installed(root).has(dest.slice(root.length + 1).replace(/\\/g, '/'));
 
 function recordSkills(root) {
   const names = projectSkills(root).map((s) => s.name);
