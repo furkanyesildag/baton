@@ -94,8 +94,30 @@ test('app: runs come from the bus and from older timelines; markdown and session
   const { root } = fakeApp();
   assert.deepEqual(listRuns(root).map((r) => r.id), ['r1']);
   const md = renderMarkdown(theme(false), '---\na: 1\n---\n## Hi\n| A | B |\n|---|---|\n| 1 | 2 |\n- item', 60).map(stripAnsi);
-  assert.deepEqual(md, ['Hi', 'A  B', '1  2', '• item']);
+  assert.deepEqual(md, ['Hi', 'A  B', '────', '1  2', '• item']);
   const f = join(root, 's.jsonl');
   writeFileSync(f, [JSON.stringify({ type: 'user', isMeta: true, message: { content: '<command>x</command>' } }), JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'Fix the login bug please' }] } })].join('\n'));
   assert.equal(sessionTitle(f), 'Fix the login bug please');
+});
+
+test('guide: help <topic> prints a page; <command> --help opens its page; ? in the app lists every page', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const bin = fileURLToPath(new URL('../bin/headagent.js', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [bin, ...a], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+  const models = run('help', 'models');
+  assert.equal(models.status, 0);
+  assert.match(models.stdout, /Several models for one member/);
+  assert.match(models.stdout, /press m on a member/);
+  assert.match(run('team', '--help').stdout, /How a team run works/);
+  assert.match(run('help').stdout, /headagent help <topic>[\s\S]*skills\s+Skills/);
+  assert.equal(run('help', 'nope').status, 2);
+  const { TOPICS } = await import('../src/guide.js');
+  for (const t of TOPICS) assert.doesNotMatch(t.body, /\p{Extended_Pictographic}/u, `no emoji in ${t.id}`);
+  const app = new App(mkdtempSync(join(tmpdir(), 'headagent-guide-')), { out: { columns: 130, rows: 34, write() {}, on() {}, off() {} }, input: { isTTY: false }, version: 't' });
+  app.push(homeScreen());
+  app.onKey('?');
+  assert.match(stripAnsi(app.render()), /Guide[\s\S]*Getting started[\s\S]*Skills/);
+  app.onKey('3'); // Models
+  assert.match(stripAnsi(app.render()), /Several models for one member/);
 });

@@ -12,6 +12,7 @@ import { manifestOf } from './orchestrate.js';
 import { checkBundle } from './ops.js';
 import { installedAgents } from './runners.js';
 import { agentLabel, listSessions } from './sessions/index.js';
+import { TOPICS } from './guide.js';
 import { box, columns, cut, keyBar, pad, padLeft, PALETTE, stripAnsi, theme, VENDORS, vlen } from './theme.js';
 import { inputScreen, lookScreen, newRunScreen, quickTaskScreen, relayScreen, runResultScreen, settingsScreen, skillsScreen } from './flow.js';
 import { projectSkills } from './skills.js';
@@ -309,19 +310,22 @@ export function textScreen(title, getLines) {
   };
 }
 
-export const wrap = (text, width) => {
+export const wrap = (text, width, measure = vlen) => {
   const out = [];
   for (const raw of String(text || '').split('\n')) {
     const lead = raw.match(/^\s*/)[0];
     let line = '';
     for (const word of raw.trim().split(/\s+/)) {
       if (!word) continue;
-      if (line && vlen(lead + line + ' ' + word) > width) { out.push(lead + line); line = word; } else line = line ? `${line} ${word}` : word;
+      if (line && measure(lead + line + ' ' + word) > width) { out.push(lead + line); line = word; } else line = line ? `${line} ${word}` : word;
     }
     out.push(lead + line);
   }
   return out;
 };
+
+// The width a line of markdown takes once styled: ** and ` markers are not shown.
+const mdLen = (x) => vlen(x.replace(/\*\*|`/g, ''));
 
 const mdStyle = (T, l) => {
   const h = l.match(/^(\s*)#{1,6}\s+(.*)$/);
@@ -354,15 +358,28 @@ export function renderMarkdown(T, text, width) {
       const rows = [];
       while (i < lines.length && /^\s*\|/.test(lines[i])) { rows.push(lines[i]); i++; }
       i--;
-      const cells = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r)).map((r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim()));
+      // Cells may hold \| (a literal bar), `code` and **bold**; the last column wraps instead of being cut.
+      const cells = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r))
+        .map((r) => r.trim().replace(/\\\|/g, '\u0000').replace(/^\||\|$/g, '').split('|').map((c) => c.trim().replace(/\u0000/g, '|')));
       const n = Math.max(...cells.map((c) => c.length));
-      const widths = Array.from({ length: n }, (_, k) => Math.min(40, Math.max(...cells.map((c) => vlen(c[k] || '')))));
-      cells.forEach((c, r) => out.push(cut(widths.map((w, k) => pad(r === 0 ? T.bold(c[k] || '') : c[k] || '', w)).join('  '), width)));
+      const shown = (c) => stripAnsi(mdStyle(T, c || ''));
+      const widths = Array.from({ length: n - 1 }, (_, k) => Math.min(36, Math.max(...cells.map((c) => vlen(shown(c[k]))))));
+      const lastW = Math.max(16, width - widths.reduce((x, y) => x + y, 0) - 2 * (n - 1));
+      cells.forEach((c, r) => {
+        const style = (x) => (r === 0 ? T.bold(stripAnsi(mdStyle(T, x))) : mdStyle(T, x));
+        const head = widths.map((w, k) => pad(cut(style(c[k] || ''), w), w)).join('  ');
+        const tail = wrap(c[n - 1] || '', lastW);
+        tail.forEach((t, j) => out.push(`${j ? ' '.repeat(vlen(stripAnsi(head))) : head}${n > 1 ? '  ' : ''}${style(t)}`));
+        if (r === 0 && cells.length > 1) out.push(T.faint('─'.repeat(Math.min(width, vlen(stripAnsi(head)) + 2 + Math.min(lastW, Math.max(...cells.map((x) => vlen(shown(x[n - 1])))))))));
+      });
       continue;
     }
     // List items hang: their wrapped lines line up under the text, not under the bullet.
-    const item = l.match(/^(\s*)([-*+]|\d+[.)])\s+/);
-    const parts = item ? wrap(l.slice(item[0].length), width - item[0].length).map((w, k) => (k ? ' '.repeat(item[0].length) : item[0]) + w) : wrap(l, width);
+    // **bold** and `code` spans are marked word by word first, so a span split by the wrap keeps its style.
+    const perWord = (x, m) => x.split(/(\s+)/).map((w) => (w.trim() ? `${m}${w}${m}` : w)).join('');
+    const l2 = l.replace(/\*\*([^*]+)\*\*/g, (_, x) => perWord(x, '**')).replace(/`([^`]+)`/g, (_, x) => perWord(x, '`'));
+    const item = l2.match(/^(\s*)([-*+]|\d+[.)])\s+/);
+    const parts = item ? wrap(l2.slice(item[0].length), width - item[0].length, mdLen).map((w, k) => (k ? ' '.repeat(item[0].length) : item[0]) + w) : wrap(l2, width, mdLen);
     for (const w of parts) out.push(mdStyle(T, w.replace(/^(\s*)[-*] \[ \]/, `$1${T.muted('☐')}`).replace(/^(\s*)[-*] \[x\]/i, `$1${T.green('☑')}`).replace(/^(\s*)[-*] (?!\[)/, '$1• ')));
   }
   while (out.length && !stripAnsi(out[out.length - 1]).trim()) out.pop();
@@ -391,7 +408,7 @@ export function homeScreen() {
         { key: '5', label: 'Quick task', hint: 'One task for one agent, the same question to several at once, or a plan → build → review relay.', run: (a) => a.push(quickScreen()) },
         { key: '6', label: 'Hand off a session', hint: 'Continue an unfinished Claude Code, Codex or Antigravity session in another agent.', preview: previewSessions, run: (a) => a.push(sessionsScreen()) },
         { key: '7', label: 'Rules & skills', badge: bundle ? (bundle.drift?.length ? T.yellow(`${bundle.drift.length} drifted`) : T.green('in sync')) : T.muted('not set up'), hint: 'One .headagent/ folder written out as CLAUDE.md, AGENTS.md, GEMINI.md, Cursor and Copilot rules, and the skills every agent here can use.', preview: previewRules, run: (a) => a.push(rulesScreen()) },
-        { key: '8', label: 'Settings', hint: 'Your default agents and lead, the intro animation, and checking which agents are ready again.', run: (a) => a.push(settingsScreen(a)) },
+        { key: '8', label: 'Settings', hint: 'Your look (color theme and lines), default agents and lead, default skills, the intro animation, and checking which agents are ready again.', run: (a) => a.push(settingsScreen(a)) },
         { key: '9', label: 'Try the demo', hint: 'A simulated team run on the live dashboard. No agents, no cost.', run: (a) => a.suspend(() => a.commands.team?.({ _: [], demo: true }, a.cwd), { pauseAfter: false }) },
       ];
     },
@@ -666,22 +683,17 @@ function rulesScreen() {
 // ---- Help
 
 function helpScreen() {
-  return textScreen('Help', (app, w) => {
-    const { T } = app;
-    return [
-      T.bold('Keys'),
-      `  ${T.accent('1–9')}      open that item`,
-      `  ${T.accent('↑ ↓')}      move · ${T.accent('enter')} open · ${T.accent('esc')} back · ${T.accent('q')} quit`,
-      `  ${T.accent('?')}        this help`,
-      '',
-      T.bold('Inside the live dashboard'),
-      `  ${T.accent('↑ ↓')} pick an agent or task · ${T.accent('enter')} look inside · ${T.accent('tab')} switch tabs · ${T.accent('b')} the brief`,
-      '',
-      T.bold('Everything is also a command'),
-      ...wrap('headagent team "<goal>" · headagent top · headagent delegate <agent> "<task>" · headagent fanout · headagent relay · headagent switch <agent> · headagent sync · headagent doctor. Run `headagent help` for all of them.', w).map((l) => T.muted(l)),
-      '',
-      T.muted('Docs: https://furkanyesildag.github.io/headagent/'),
-    ];
+  const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'a', 'b', 'c', 'd', 'e', 'f'];
+  const page = (t) => textScreen(t.title, (app, w) => renderMarkdown(app.T, t.body, w));
+  return menuScreen({
+    title: 'Guide',
+    intro: (app, w) => [
+      ...renderMarkdown(app.T, 'Everything headagent does, one page per topic. Enter reads a page, Esc comes back. `?` opens this guide from any screen, and `headagent help <topic>` prints a page in your terminal.', w).map((l) => app.T.muted(l)),
+    ],
+    items: () => TOPICS.map((t, i) => ({
+      key: KEYS[i], label: t.title, hint: t.summary, run: (a) => a.push(page(t)),
+      preview: (app, w) => [...renderMarkdown(app.T, t.body, w), '', app.T.faint(`headagent help ${t.id}`)],
+    })),
   });
 }
 

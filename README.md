@@ -13,11 +13,11 @@ Local-first · zero dependencies · MCP server included · MIT
 ![Linux · macOS · Windows](https://img.shields.io/badge/os-linux%20%C2%B7%20macos%20%C2%B7%20windows-informational)
 ![license: MIT](https://img.shields.io/badge/license-MIT-black)
 
-[Quick start](#-quick-start) · [Teams](#-teams-one-lead-any-models) · [Orchestration](#-orchestration-agents-working-together) · [Agent bus](#-the-agent-bus) · [Handoffs](#-handoffs) · [Shared context](#-one-context-every-agent) · [MCP](#-mcp-server) · [Safety](#-safety-model) · [Examples](examples/) · [Spec](spec/HEADAGENT-SPEC.md) · [Website](https://furkanyesildag.github.io/headagent/)
+[Quick start](#quick-start) · [Guide](#the-guide) · [Teams](#teams-one-lead-any-models) · [Skills](#skills) · [Orchestration](#orchestration-agents-working-together) · [Agent bus](#the-agent-bus) · [Handoffs](#handoffs) · [Shared context](#one-context-every-agent) · [MCP](#mcp-server) · [Safety](#safety-model) · [Examples](examples/) · [Spec](spec/HEADAGENT-SPEC.md) · [Website](https://furkanyesildag.github.io/headagent/)
 
 <img src="docs/assets/promo.gif" alt="A 46-second tour of headagent: the intro while Claude Code, Codex, Antigravity and OpenCode check in; the home menu; setting up a team (Claude Fable leads Codex, Antigravity and a local OpenCode model, with a Codex auditor); the lead's questions with recommended answers; the live dashboard; messaging a working agent; a task's instructions and activity; approving and shipping to a branch" width="100%">
 
-<sub>Every screen is headagent's own; the team run in the middle is the <b>simulated</b> demo (<code>headagent team --demo</code>, no API calls), so you can try it before installing anything. Real runs with real numbers are in <a href="#-verified-with-real-agents">Verified with real agents</a>. <a href="docs/assets/promo.mp4">MP4</a></sub>
+<sub>Every screen is headagent's own; the team run in the middle is the <b>simulated</b> demo (<code>headagent team --demo</code>, no API calls), so you can try it before installing anything. Real runs with real numbers are in <a href="#verified-with-real-agents">Verified with real agents</a>. <a href="docs/assets/promo.mp4">MP4</a></sub>
 
 </div>
 
@@ -25,31 +25,33 @@ Local-first · zero dependencies · MCP server included · MIT
 
 ## Why headagent?
 
-You already pay for more than one coding agent. Each is better at something — and each lives on its own island:
+You already pay for more than one coding agent. Each is better at something, and each lives on its own island:
 
-- 🏝 **Separate context.** `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules`, `.agents/rules`, Copilot instructions… the same rules copy-pasted into files that slowly drift apart.
-- 🧱 **No way to talk.** Claude can't ask Codex to implement something. Antigravity can't review Claude's diff. Nobody knows who's editing `auth.ts`.
-- 👑 **Nobody is in charge.** Each vendor's sub-agents are that vendor's models only. You can't put Claude in charge of GPT and Gemini, and you can't see who is doing what.
-- 🕳 **Work dies with the session.** Rate limit at 80%? Context compacted? The plan, the half-done todo list and the failing test live in a transcript only one tool can read.
+- **Separate context.** `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules`, `.agents/rules`, Copilot instructions… the same rules copy-pasted into files that slowly drift apart.
+- **No way to talk.** Claude can't ask Codex to implement something. Antigravity can't review Claude's diff. Nobody knows who's editing `auth.ts`.
+- **Nobody is in charge.** Each vendor's sub-agents are that vendor's models only. You can't put Claude in charge of GPT and Gemini, and you can't see who is doing what.
+- **Work dies with the session.** Rate limit at 80%? Context compacted? The plan, the half-done todo list and the failing test live in a transcript only one tool can read.
 
-Vendors have promised interoperable agent context, but there's no spec yet. **headagent is the small, boring, working layer you can use today** — and its format is an [open draft spec](spec/HEADAGENT-SPEC.md).
+Vendors have promised interoperable agent context, but there's no spec yet. **headagent is the small, boring, working layer you can use today**, and its format is an [open draft spec](spec/HEADAGENT-SPEC.md).
 
 ## What you get
 
 | | | |
 |---|---|---|
-| 🏠 **The app** | `headagent` | Press a number: start a team (a full-screen form with a live org chart, the lead's questions as cards, the brief, the dashboard, then commit or PR from the result screen; afterwards ask for changes or talk to any agent about its work), watch it, look back at runs, check which agents are ready. First run shows which CLIs are signed in and sets your defaults. |
-| 👥 **Teams** | `team` · `top` | A lead agent on any model asks you first, splits the goal, assigns tasks to members on other vendors and models (sub-teams too), reviews the result and orders follow-ups. You watch it live. |
-| ✉ **Steer** | `m` · `r` · `steer` | Tell a working agent something mid-task (it resumes its own session with your message), or send a task back for a revision. |
-| 🚢 **Ship** | `ship` · `--pr` | Commit only the team's changes to a new branch, push, open a draft PR. |
-| 🎼 **Orchestrate** | `relay` · `delegate` · `fanout` · `work` | Plan with one agent, build with another, review with a third. Fan a question out to all of them. Turn any CLI into a worker. |
-| 📨 **Talk** | the agent bus | Agents message each other, share a task board with assignments and dependencies, and lease files so parallel edits never collide. All over MCP, from inside their normal sessions. |
-| 🔁 **Hand off** | `switch` · `handoff` · `resume` | Move an unfinished session to another agent with goal, plan, files, failing commands and git state. |
-| 🗂 **Share context** | `init` · `sync` · `remember` | One `.headagent/` folder → every agent's *native* rule format, with shared memory. |
-| 🧩 **Skills** | Rules & skills | Turn skills on per project: ten of headagent's own (code review, test-first, systematic debugging, grill-me…), the ones in your `~/.claude/skills` and `~/.agents/skills`, or any folder or git repo. They land in `.claude/skills` and `.agents/skills`, every agent file lists them, and the lead tells members which to follow. Each skill can be for every agent or just the ones you pick. |
-| 🎨 **Your look** | Settings | Seven color themes (some glow from the logo's orange into their own color) and six line styles, picked with a live preview on first run. |
+| **The app** | `headagent` | Press a number: start a team (a full-screen form with a live org chart, the lead's questions as cards, the brief, the dashboard, then commit or PR from the result screen; afterwards ask for changes or talk to any agent about its work), watch it, look back at runs, check which agents are ready. First run shows which CLIs are signed in and sets your defaults. |
+| **Teams** | `team` · `top` | A lead agent on any model asks you first, splits the goal, assigns tasks to members on other vendors and models (sub-teams too), reviews the result and orders follow-ups. You watch it live. |
+| **Models** | `agent@a+b` · `m` | Give a member several models and the lead picks one per task: a strong model for the hard change, a cheap or local one for the rest. Agents that stop at their step limit are continued automatically. |
+| **The guide** | `help <topic>` · `?` | Every feature explained, one page per topic, in your terminal and inside the app. |
+| **Steer** | `m` · `r` · `steer` | Tell a working agent something mid-task (it resumes its own session with your message), or send a task back for a revision. |
+| **Ship** | `ship` · `--pr` | Commit only the team's changes to a new branch, push, open a draft PR. |
+| **Orchestrate** | `relay` · `delegate` · `fanout` · `work` | Plan with one agent, build with another, review with a third. Fan a question out to all of them. Turn any CLI into a worker. |
+| **Talk** | the agent bus | Agents message each other, share a task board with assignments and dependencies, and lease files so parallel edits never collide. All over MCP, from inside their normal sessions. |
+| **Hand off** | `switch` · `handoff` · `resume` | Move an unfinished session to another agent with goal, plan, files, failing commands and git state. |
+| **Share context** | `init` · `sync` · `remember` | One `.headagent/` folder → every agent's *native* rule format, with shared memory. |
+| **Skills** | Rules & skills | Turn skills on per project: ten of headagent's own (code review, test-first, systematic debugging, grill-me…), the ones in your `~/.claude/skills` and `~/.agents/skills`, or any folder or git repo. They land in `.claude/skills` and `.agents/skills`, every agent file lists them, and the lead tells members which to follow. Each skill can be for every agent or just the ones you pick. |
+| **Your look** | Settings | Seven color themes (some glow from the logo's orange into their own color) and six line styles, picked with a live preview on first run. |
 
-## ⚡ Quick start
+## Quick start
 
 ```bash
 npm install -g github:furkanyesildag/headagent      # or: npx -y github:furkanyesildag/headagent <command>
@@ -77,7 +79,23 @@ headagent switch codex               # hit your Claude limit? continue in Codex,
 
 After `headagent setup`, every agent is on the bus, so you can simply ask one to coordinate the others ([lead-agent prompt](examples/lead-agent-prompt.md)).
 
-### ✅ Verified with real agents
+### The guide
+
+Every feature has a page in the built-in guide. Press `?` anywhere in the app, or print a page in your terminal:
+
+```bash
+headagent help             # every command, and the list of pages
+headagent help team        # how a team run works: the form, the brief, plan, work, review, audit
+headagent help models      # picking models, several per member, local models, step limits
+headagent help after       # after a run: ask for changes, talk to the team, ship
+headagent help dashboard   # watching, looking inside, steering and revising
+headagent help skills      # skills per project and per agent
+headagent team --help      # any command's --help opens its page
+```
+
+The other pages: `start`, `look`, `rules`, `quick`, `handoff`, `mcp`, `config`, `trouble`.
+
+### Verified with real agents
 
 This isn't a mock-up. Each of these was run end to end against the real CLIs: **Claude Code 2.1**, **Codex CLI 0.175**, **Antigravity CLI 1.5** (Gemini 4 Hydrogen) and **OpenCode 1.18**:
 
@@ -114,17 +132,17 @@ The Gemini CLI runner follows its official headless docs but hasn't been run for
 
 | Agent | Context file headagent writes | Scoped rules | Handoff *from* (reads its sessions) | Headless runner (relay/delegate/work) | MCP bus |
 |---|---|---|---|---|---|
-| **Claude Code** | `CLAUDE.md` | inlined | ✅ transcripts | ✅ `claude -p` | ✅ |
-| **Codex CLI** | `AGENTS.md` | inlined | ✅ rollouts | ✅ `codex exec` | ✅ |
-| **Google Antigravity** (IDE + `agy`) | `AGENTS.md` / `GEMINI.md` + `.agents/rules/` | ✅ `trigger: glob / model_decision` | ✅ brain artifacts (`task.md`, plan, walkthrough) | ✅ `agy -p` | ✅ |
-| **Gemini CLI** | `GEMINI.md` | inlined | — | ✅ `gemini -p` | ✅ |
-| **OpenCode** (any provider, incl. free and local models) | `AGENTS.md` | inlined | — | ✅ `opencode run` | ✅ |
-| **Cursor** | `.cursor/rules/*.mdc` | ✅ `globs` | — | via [custom runner](#custom-runners) | ✅ |
-| **GitHub Copilot** | `.github/copilot-instructions.md` | ✅ `applyTo` | — | — | ✅ (VS Code) |
-| **Windsurf** | `.windsurf/rules/*.md` | ✅ `trigger` | — | — | ✅ |
-| **Cline**, Amp, Jules, Zed… | `.clinerules/`, `AGENTS.md` | inlined | — | via [custom runner](#custom-runners) | ✅ |
+| **Claude Code** | `CLAUDE.md` | inlined | transcripts | `claude -p` | yes |
+| **Codex CLI** | `AGENTS.md` | inlined | rollouts | `codex exec` | yes |
+| **Google Antigravity** (IDE + `agy`) | `AGENTS.md` / `GEMINI.md` + `.agents/rules/` | `trigger: glob / model_decision` | brain artifacts (`task.md`, plan, walkthrough) | `agy -p` | yes |
+| **Gemini CLI** | `GEMINI.md` | inlined | — | `gemini -p` | yes |
+| **OpenCode** (any provider, incl. free and local models) | `AGENTS.md` | inlined | — | `opencode run` | yes |
+| **Cursor** | `.cursor/rules/*.mdc` | `globs` | — | via [custom runner](#custom-runners) | yes |
+| **GitHub Copilot** | `.github/copilot-instructions.md` | `applyTo` | — | — | yes (VS Code) |
+| **Windsurf** | `.windsurf/rules/*.md` | `trigger` | — | — | yes |
+| **Cline**, Amp, Jules, Zed… | `.clinerules/`, `AGENTS.md` | inlined | — | via [custom runner](#custom-runners) | yes |
 
-## 👥 Teams: one lead, any models
+## Teams: one lead, any models
 
 `headagent team` builds an org. **One lead agent on any model plans the goal.** It splits the goal into tasks and assigns each one to the member best suited for it. Members can be other vendors, other models, or a sub-team with its own lead.
 
@@ -194,9 +212,18 @@ Only the team's changes go into the commit. headagent snapshots your working tre
 
 `headagent team` shows the dashboard by itself when run in a terminal. Press `q` to hide it; the team keeps working. `headagent top` in a second terminal shows any activity on the bus, including agents coordinating each other over MCP. The lead can also be an agent you're chatting with: ask Claude Code to *"use headagent_team to have Codex build it and Gemini test it"*.
 
-## 🎼 Orchestration: agents working together
+## Skills
 
-### `headagent relay` — a pipeline across vendors
+A skill is a folder with a `SKILL.md` that teaches an agent one kind of job (the open Agent Skills format that Claude Code, Codex and OpenCode read). Open Rules & skills → Skills in the app, or the Options step of a new run.
+
+- **Where they come from:** headagent's own ten (grill-me, plan-first, tdd, systematic-debugging, code-review, security-review, refactor-safely, commit-and-pr, write-docs, performance-check), everything in your `~/.claude/skills`, `~/.agents/skills` and `~/.codex/skills`, or any folder or git repository (`a`; files are copied, nothing runs, and you can read each one first).
+- **Per project, per agent:** space turns a skill on and asks which agents use it: every agent, or only the ones you tick. It is kept in `.headagent/skills/`, copied where those agents look (`.claude/skills/` for Claude Code, `.agents/skills/` for the others) and listed in every agent file with who it is for.
+- **Used by the lead:** the plan names the skill a task should follow, and only members on the agents it is for are pointed at it.
+- **Defaults:** the skills you pick on the first run are suggested in every project (`d` turns them on).
+
+## Orchestration: agents working together
+
+### `headagent relay`: a pipeline across vendors
 
 ```bash
 headagent relay "Migrate the date utils to Temporal" \
@@ -212,14 +239,14 @@ Roles: `plan` (read-only), `implement`, `test`, `fix`, `docs` (write), `review` 
 Claude Code wrote the plan (20 s), implemented it and ran the 11 tests (29 s), and reviewed the result (17 s, APPROVE).
 </details>
 
-### `headagent delegate` — one agent, one task, one answer
+### `headagent delegate`: one agent, one task, one answer
 
 ```bash
 headagent delegate codex "Implement pagination for GET /orders per docs/api.md" --mode write
 headagent delegate antigravity "Review the uncommitted diff for security issues"
 ```
 
-### `headagent fanout` — second opinions in parallel
+### `headagent fanout`: second opinions in parallel
 
 ```bash
 headagent fanout "Propose a caching strategy for the product catalog" --to claude,codex,antigravity,opencode
@@ -249,7 +276,7 @@ sequenceDiagram
     A-->>C: VERDICT: APPROVE
 ```
 
-### `headagent work` — turn any CLI into a teammate
+### `headagent work`: turn any CLI into a teammate
 
 ```bash
 headagent work --as codex --loop          # executes every task assigned to codex, forever
@@ -258,12 +285,12 @@ headagent task add "Write e2e tests for checkout" --to antigravity --after T2
 headagent tasks
 ```
 
-## 📨 The agent bus
+## The agent bus
 
-A tiny file-based message board and task board in `.headagent/bus/` (git-ignored). No daemon, no port, no account — every agent's MCP server and the CLI read and write the same files with a cross-process lock.
+A tiny file-based message board and task board in `.headagent/bus/` (git-ignored). No daemon, no port, no account: every agent's MCP server and the CLI read and write the same files with a cross-process lock.
 
 ```bash
-headagent send codex "I'm refactoring src/auth — don't touch it for 20 min"
+headagent send codex "I'm refactoring src/auth, don't touch it for 20 min"
 headagent inbox --as codex
 headagent log -f                       # watch the team talk, live
 headagent lock src/auth.ts --as claude # lease files; agents use headagent_claim_files / headagent_release_files
@@ -272,7 +299,7 @@ headagent locks                        # who is editing what right now
 
 Each agent appears on the bus under its own name automatically (detected from its MCP client; override with `HEADAGENT_AGENT=name`). Agents can long-poll (`headagent_inbox` with `wait_seconds`) to wait for each other's replies.
 
-## 🔁 Handoffs
+## Handoffs
 
 ```bash
 headagent switch codex          # summarize your latest session (any agent) and launch Codex with it
@@ -282,11 +309,11 @@ codex "$(headagent resume)"     # paste-able continuation prompt for any tool
 
 A handoff contains the **goal**, follow-up requests, the agent's **final todo list**, **files touched** (and whether they're still uncommitted), **recent commands with failures flagged**, `git status`, and the agent's last words. Sources:
 
-- **Claude Code** — `~/.claude/projects/**.jsonl` (respects `CLAUDE_CONFIG_DIR`)
-- **Codex** — `~/.codex/sessions/**/rollout-*.jsonl` (respects `CODEX_HOME`)
-- **Antigravity** — `~/.gemini/antigravity{,-cli}/brain/<id>/{task.md,implementation_plan.md,walkthrough.md}`, matched to your repo via the `file://` links in those artifacts
+- **Claude Code**: `~/.claude/projects/**.jsonl` (respects `CLAUDE_CONFIG_DIR`)
+- **Codex**: `~/.codex/sessions/**/rollout-*.jsonl` (respects `CODEX_HOME`)
+- **Antigravity**: `~/.gemini/antigravity{,-cli}/brain/<id>/{task.md,implementation_plan.md,walkthrough.md}`, matched to your repo via the `file://` links in those artifacts
 
-Never lose a session to a limit or compaction — Claude Code hook (`.claude/settings.json`):
+To never lose a session to a limit or compaction, add a Claude Code hook (`.claude/settings.json`):
 
 ```json
 { "hooks": {
@@ -294,22 +321,22 @@ Never lose a session to a limit or compaction — Claude Code hook (`.claude/set
     "SessionEnd": [{ "hooks": [{ "type": "command", "command": "headagent handoff --from claude" }] }] } }
 ```
 
-## 🗂 One context, every agent
+## One context, every agent
 
 ```
 .headagent/
 ├── headagent.json      # spec version, targets, teams, optional custom runners
 ├── context.md      # instructions every agent gets
 ├── rules/*.md      # scoped rules: globs / always / "apply when relevant"
-├── memory.md       # shared facts — `headagent remember "…"` or the headagent_remember tool
+├── memory.md       # shared facts: `headagent remember "…"` or the headagent_remember tool
 ├── handoffs/       # ┐
 ├── bus/            # ├ runtime state, git-ignored
 └── runs/           # ┘ relay/team reports + run timelines
 ```
 
-`headagent sync` renders native formats — Cursor gets real `globs`, Copilot real `applyTo`, Antigravity and Windsurf real `trigger:` rules — and **never overwrites a file you wrote or hand-edited** (it tells you; `headagent import` pulls your edits back; originals go to `.headagent/backup/`). Antigravity already reads `AGENTS.md`, so headagent doesn't duplicate your context into `.agents/rules/`. Put `headagent check` in CI to fail on drift.
+`headagent sync` renders native formats (Cursor gets real `globs`, Copilot real `applyTo`, Antigravity and Windsurf real `trigger:` rules) and **never overwrites a file you wrote or hand-edited** (it tells you; `headagent import` pulls your edits back; originals go to `.headagent/backup/`). Antigravity already reads `AGENTS.md`, so headagent doesn't duplicate your context into `.agents/rules/`. Put `headagent check` in CI to fail on drift.
 
-## 🔌 MCP server
+## MCP server
 
 ```bash
 headagent setup           # does all of this for you: detects installed agents and edits their configs (with backups)
@@ -322,7 +349,7 @@ headagent mcp --setup     # or print the snippets and add them by hand
 claude mcp add headagent -- npx -y github:furkanyesildag/headagent mcp
 ```
 </details>
-<details><summary><b>Codex</b> — <code>~/.codex/config.toml</code></summary>
+<details><summary><b>Codex</b>: <code>~/.codex/config.toml</code></summary>
 
 ```toml
 [mcp_servers.headagent]
@@ -331,19 +358,19 @@ args = ["-y", "github:furkanyesildag/headagent", "mcp"]
 tool_timeout_sec = 1800   # delegation can take minutes
 ```
 </details>
-<details><summary><b>Antigravity</b> — <code>~/.gemini/config/mcp_config.json</code> or <code>.agents/mcp_config.json</code></summary>
+<details><summary><b>Antigravity</b>: <code>~/.gemini/config/mcp_config.json</code> or <code>.agents/mcp_config.json</code></summary>
 
 ```json
 { "mcpServers": { "headagent": { "command": "npx", "args": ["-y", "github:furkanyesildag/headagent", "mcp"] } } }
 ```
 </details>
-<details><summary><b>Gemini CLI</b> — <code>~/.gemini/settings.json</code> · <b>Cursor</b> — <code>.cursor/mcp.json</code></summary>
+<details><summary><b>Gemini CLI</b>: <code>~/.gemini/settings.json</code> · <b>Cursor</b>: <code>.cursor/mcp.json</code></summary>
 
 ```json
 { "mcpServers": { "headagent": { "command": "npx", "args": ["-y", "github:furkanyesildag/headagent", "mcp"] } } }
 ```
 </details>
-<details><summary><b>OpenCode</b> — <code>~/.config/opencode/opencode.json</code></summary>
+<details><summary><b>OpenCode</b>: <code>~/.config/opencode/opencode.json</code></summary>
 
 ```json
 { "mcp": { "headagent": { "type": "local", "command": ["npx", "-y", "github:furkanyesildag/headagent", "mcp"], "enabled": true } } }
@@ -365,7 +392,7 @@ tool_timeout_sec = 1800   # delegation can take minutes
 
 Resources: `headagent://context`, `headagent://handoff/latest`, `headagent://tasks`.
 
-## 🛡 Safety model
+## Safety model
 
 | Mode | Meaning | Claude Code | Codex | Antigravity | Gemini CLI | OpenCode |
 |---|---|---|---|---|---|---|
@@ -409,13 +436,13 @@ headagent isn't the only way to get agents working together. Here is how it rela
 
 | | headagent | Symlinking `AGENTS.md` | Rules-sync tools | One vendor's sub-agents |
 |---|:-:|:-:|:-:|:-:|
-| Native formats per agent (globs/applyTo/trigger) | ✅ | ❌ | ✅ | — |
-| Hand-edit protection + import back | ✅ | — | varies | — |
-| Cross-vendor handoff of a live session | ✅ | ❌ | ❌ | ❌ |
-| Agents message each other / shared task board | ✅ | ❌ | ❌ | same vendor only |
-| Cross-vendor delegation, review loops | ✅ | ❌ | ❌ | ❌ |
-| A lead on one vendor managing models from others | ✅ | ❌ | ❌ | ❌ |
-| Live org-chart dashboard, cost per agent | ✅ | ❌ | ❌ | partly |
+| Native formats per agent (globs/applyTo/trigger) | yes | no | yes | — |
+| Hand-edit protection + import back | yes | — | varies | — |
+| Cross-vendor handoff of a live session | yes | no | no | no |
+| Agents message each other / shared task board | yes | no | no | same vendor only |
+| Cross-vendor delegation, review loops | yes | no | no | no |
+| A lead on one vendor managing models from others | yes | no | no | no |
+| Live org-chart dashboard, cost per agent | yes | no | no | partly |
 | Dependencies | 0 | 0 | varies | — |
 
 ## FAQ
@@ -426,7 +453,7 @@ headagent isn't the only way to get agents working together. Here is how it rela
 
 **Which models can I use?** Any model the agent's CLI accepts. headagent passes it through to `--model`. Examples: `claude@claude-fable-5-2`, `claude@claude-sonnet-5-5`, `codex@gpt-6-luna`, `antigravity@gemini-4-hydrogen-medium`, `opencode@ollama/qwen2.5-coder:14b`. `codex debug models`, `agy models` and `opencode models` list the current names, and the start screen (`headagent`) shows them for you.
 
-**How stable are the transcript formats and CLI flags?** Claude Code and Codex flags follow their official headless docs; Antigravity CLI details come from its CLI reference and community guides and are newer. The formats are undocumented and change — parsers are tolerant, runners are overridable, and a broken format is a one-fixture PR. Please open an issue.
+**How stable are the transcript formats and CLI flags?** Claude Code and Codex flags follow their official headless docs; Antigravity CLI details come from its CLI reference and community guides and are newer. The formats are undocumented and change. Parsers are tolerant, runners are overridable, and a broken format is a one-fixture PR. Please open an issue.
 
 **Windows?** Supported by design (no shell, no POSIX-only calls); the CI matrix covers Linux, macOS and Windows on Node 18/20/22.
 
@@ -435,7 +462,7 @@ headagent isn't the only way to get agents working together. Here is how it rela
 - [ ] Session readers for Cursor and OpenCode
 - [x] OpenCode runner (free and local models as team members)
 - [x] Git-worktree isolation for parallel `write` workers (`--worktrees`)
-- [ ] `headagent watch` — continuous handoff snapshots
+- [ ] `headagent watch`: continuous handoff snapshots
 - [x] Live terminal dashboard (`headagent top`)
 - [x] Hierarchical cross-vendor teams with per-agent models (`headagent team`)
 - [x] Independent auditor that reviews the lead (`--audit`)
@@ -443,9 +470,9 @@ headagent isn't the only way to get agents working together. Here is how it rela
 
 ## Contributing
 
-PRs welcome — new targets, transcript readers and runners especially. `npm test` (no install step; there are no dependencies). See [CONTRIBUTING.md](CONTRIBUTING.md). The repo dogfoods itself: its own `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` are generated from `.headagent/`.
+PRs welcome, especially new targets, transcript readers and runners. `npm test` (no install step; there are no dependencies). See [CONTRIBUTING.md](CONTRIBUTING.md). The repo dogfoods itself: its own `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` are generated from `.headagent/`.
 
-If headagent saved you from re-explaining a task to yet another agent, a ⭐ helps others find it.
+If headagent saved you from re-explaining a task to yet another agent, a star helps others find it.
 
 [![Star History Chart](https://api.star-history.com/svg?repos=furkanyesildag/headagent&type=Date)](https://star-history.com/#furkanyesildag/headagent&Date)
 

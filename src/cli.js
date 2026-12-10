@@ -22,6 +22,7 @@ import { checkBundle, importFiles, initBundle, syncBundle } from './ops.js';
 import { agentLabel, listSessions, resolveSession } from './sessions/index.js';
 import { TARGETS, TARGET_IDS } from './targets.js';
 import { VERSION } from './version.js';
+import { topic, TOPICS } from './guide.js';
 import { applyLook, PALETTE, theme } from './theme.js';
 import { hasRemote, shipRun, teamChanges, findRun } from './ship.js';
 import { isGitRepo } from './worktree.js';
@@ -40,7 +41,8 @@ const HELP = [
   ` ${tty ? T.pill('headagent', PALETTE.brand) : 'headagent'} ${T.muted(VERSION)}   ${T.bold('Put one coding agent in charge of the others.')}`,
   ` ${T.muted('Claude Code · Codex · Antigravity · OpenCode — one lead, one team, one terminal.')}`,
   group('Start here'),
-  row('headagent', 'the app: start a team, watch runs, ship them, check your agents — press a number'),
+  row('headagent', 'the app: start a team, watch runs, ship them, check your agents — press a number, ? for the guide'),
+  row('headagent help <topic>', 'a page of the guide, e.g. headagent help models (all topics are listed at the bottom)'),
   row('headagent team "<goal>"', 'the same in one line', '--lead claude@claude-fable-5-2 --members codex@gpt-6-luna,antigravity:tests --audit auto --worktrees'),
   row('headagent top', 'watch a run: org chart, tasks, live activity; ↑↓ + Enter to look inside, m to message a working agent', '--replay <run> · --demo · --once'),
   row('headagent team --demo', 'a simulated run, no agents or API calls needed'),
@@ -78,10 +80,31 @@ const HELP = [
   row('headagent setup', 'connect headagent\'s MCP server to every agent on this machine', '--agent a,b · --dry-run'),
   row('headagent doctor', 'what is installed, what is connected, what to fix'),
   row('headagent mcp', 'run the MCP server (stdio)', '--setup prints manual config'),
+  group('Guide', 'headagent help <topic>, or ? in the app'),
+  ...TOPICS.map((t) => row(t.id, `${T.bold(t.title)}  ${T.muted(t.summary)}`)),
   '',
   ` ${T.muted('Options:')} --cwd <dir>  -h, --help  -v, --version   ${T.muted('·')}  ${T.muted('docs:')} ${T.under('https://furkanyesildag.github.io/headagent/')}`,
   '',
 ].join('\n');
+
+// `headagent <command> --help` opens the guide page about that command.
+const HELP_TOPIC = { team: 'team', top: 'dashboard', steer: 'dashboard', ship: 'after', relay: 'quick', delegate: 'quick', fanout: 'quick', switch: 'handoff', handoff: 'handoff', resume: 'handoff', sessions: 'handoff', init: 'rules', sync: 'rules', check: 'rules', import: 'rules', remember: 'rules', setup: 'mcp', mcp: 'mcp', onboard: 'start', doctor: 'trouble' };
+
+async function printTopic(id) {
+  const t = topic(id);
+  if (!t) {
+    console.error(`No guide page "${id}". Pages: ${TOPICS.map((x) => x.id).join(', ')}`);
+    process.exitCode = 2;
+    return;
+  }
+  const { renderMarkdown } = await import('./app.js');
+  const width = Math.max(60, Math.min(100, (process.stdout.columns || 100) - 4));
+  const i = TOPICS.indexOf(t);
+  const next = TOPICS[i + 1];
+  console.log(['', ` ${tty ? T.pill('headagent', PALETTE.brand) : 'headagent'} ${T.bold(t.title)}  ${T.muted(t.summary)}`, '',
+    ...renderMarkdown(T, t.body, width).map((l) => `  ${l}`), '',
+    ` ${T.muted(next ? `next: headagent help ${next.id}  (${next.title})` : 'all pages: headagent help')}`, ''].join('\n'));
+}
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -719,6 +742,8 @@ export async function main(argv) {
   let cmd = args._.shift();
   // `headagent` alone in a terminal opens the start screen; `headagent help` shows the commands.
   if (!cmd && !args.help && process.stdin.isTTY && process.stdout.isTTY && !process.env.CI) cmd = 'home';
+  if (cmd === 'help' && args._[0]) return printTopic(args._[0]);
+  if (cmd && args.help && HELP_TOPIC[cmd]) return printTopic(HELP_TOPIC[cmd]);
   if (!cmd || args.help || cmd === 'help') { console.log(HELP); return; }
   const fn = COMMANDS[cmd];
   if (!fn) { console.error(`Unknown command "${cmd}".\n`); console.log(HELP); process.exitCode = 2; return; }
