@@ -35,9 +35,9 @@ const group = (title, note = '') => `\n ${T.bold(title)}${note ? `  ${T.muted(no
 
 const HELP = [
   ` ${tty ? T.pill('headagent') : 'headagent'} ${T.muted(VERSION)}   ${T.bold('Put one coding agent in charge of the others.')}`,
-  ` ${T.muted('Claude Code · Codex · Antigravity · Gemini CLI · OpenCode — one lead, one team, one terminal.')}`,
+  ` ${T.muted('Claude Code · Codex · Antigravity · OpenCode — one lead, one team, one terminal.')}`,
   group('Start here'),
-  row('headagent', 'the start screen: your goal, who leads, who is on the team, the lead\'s questions, go'),
+  row('headagent', 'the app: start a team, watch runs, ship them, check your agents — press a number'),
   row('headagent team "<goal>"', 'the same in one line', '--lead claude@claude-fable-5-2 --members codex@gpt-6-luna,antigravity:tests --audit auto --worktrees'),
   row('headagent top', 'watch a run: org chart, tasks, live activity; ↑↓ + Enter to look inside', '--replay <run> · --demo · --once'),
   row('headagent team --demo', 'a simulated run, no agents or API calls needed'),
@@ -351,11 +351,8 @@ const COMMANDS = {
     let worktrees = Boolean(args.worktrees);
     let grill = interactive && !args['no-grill'];
     if (!goal && interactive && !args['dry-run'] && !args.lead && !args.members && !args.team) {
-      // The intro; on the first run it doubles as the readiness scan and leads into onboarding.
-      let config = loadConfig();
-      if (!config) config = await runOnboarding() || loadConfig();
-      else await playIntro({ first: false, version: VERSION, roster: rosterOf(config) });
-      const w = await startWizard(cwd, { config, header: false });
+      const config = loadConfig();
+      const w = await startWizard(cwd, { config, header: !args.fromApp });
       if (!w) { console.log(dim('Not started.')); return; }
       ({ goal, team, worktrees, grill } = w);
     } else team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members, audit: args.audit });
@@ -508,6 +505,18 @@ const COMMANDS = {
 
   async onboard() {
     await runOnboarding();
+  },
+
+  /** `headagent` alone: the intro (onboarding on the first run), then the interactive app. */
+  async home(args, cwd) {
+    if (!loadConfig()) await runOnboarding();
+    else await playIntro({ first: false, version: VERSION, roster: rosterOf(loadConfig()) });
+    const { runApp } = await import('./app.js');
+    const commands = { ...COMMANDS, team: (a, c) => COMMANDS.team({ ...a, fromApp: true }, c) };
+    await runApp(cwd, {
+      commands, version: VERSION,
+      readiness: async () => Object.fromEntries((await checkAgents({})).map((r) => [r.id, r])),
+    });
   },
 
   setup(args) {
@@ -666,7 +675,7 @@ export async function main(argv) {
   if (args.version) { console.log(VERSION); return; }
   let cmd = args._.shift();
   // `headagent` alone in a terminal opens the start screen; `headagent help` shows the commands.
-  if (!cmd && !args.help && process.stdin.isTTY && process.stdout.isTTY && !process.env.CI) cmd = 'team';
+  if (!cmd && !args.help && process.stdin.isTTY && process.stdout.isTTY && !process.env.CI) cmd = 'home';
   if (!cmd || args.help || cmd === 'help') { console.log(HELP); return; }
   const fn = COMMANDS[cmd];
   if (!fn) { console.error(`Unknown command "${cmd}".\n`); console.log(HELP); process.exitCode = 2; return; }

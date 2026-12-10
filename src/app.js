@@ -50,6 +50,9 @@ export function listRuns(cwd) {
   return [...live, ...old].filter((r) => r.goal).sort((a, b) => Date.parse(b.started || 0) - Date.parse(a.started || 0));
 }
 
+const STATUS_TEXT = { ready: 'ready', signin: 'needs sign-in', missing: 'not installed', unknown: 'couldn\'t confirm sign-in' };
+const statusText = (r) => [STATUS_TEXT[r.status] || r.status, r.detail].filter(Boolean).join(' · ');
+
 const ago = (iso) => {
   const s = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 1000));
   return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
@@ -303,7 +306,7 @@ export function homeScreen() {
         { key: '5', label: 'Quick task', hint: 'One task for one agent, the same question to several at once, or a plan → build → review relay.', run: (a) => a.push(quickScreen()) },
         { key: '6', label: 'Hand off a session', hint: 'Continue an unfinished Claude Code, Codex or Antigravity session in another agent.', preview: previewSessions, run: (a) => a.push(sessionsScreen()) },
         { key: '7', label: 'Project rules', badge: bundle ? (bundle.drift?.length ? T.yellow(`${bundle.drift.length} drifted`) : T.green('in sync')) : T.muted('not set up'), hint: 'One .headagent/ folder written out as CLAUDE.md, AGENTS.md, GEMINI.md, Cursor and Copilot rules.', preview: previewRules, run: (a) => a.push(rulesScreen()) },
-        { key: '8', label: 'Settings', hint: 'Your default team and lead, questions first, worktrees, animations.', run: (a) => (a.commands.onboard ? a.suspend(() => a.commands.onboard({ _: [] }, a.cwd)) : a.say(T.muted('Settings arrive with first-run onboarding.'))) },
+        { key: '8', label: 'Settings', hint: 'Check which agents are ready again, pick your default agents and lead, connect them over MCP.', run: (a) => a.suspend(() => a.commands.onboard?.({ _: [] }, a.cwd)) },
         { key: '9', label: 'Try the demo', hint: 'A simulated team run on the live dashboard. No agents, no cost.', run: (a) => a.suspend(() => a.commands.team?.({ _: [], demo: true }, a.cwd), { pauseAfter: false }) },
       ];
     },
@@ -349,8 +352,8 @@ function previewAgents(app) {
   const ready = app.data.readiness;
   return (app.data.agents() || []).map((a) => {
     const r = ready?.[a.id];
-    const mark = !a.installed ? T.faint('✗') : r ? (r.state === 'ready' ? T.green('✓') : T.yellow('!')) : T.green('●');
-    return `${mark} ${pad(T.fg(VENDORS[a.id] || PALETTE.text)(a.label), 20)} ${T.muted(!a.installed ? 'not installed' : r ? r.summary || r.state : 'installed')}`;
+    const mark = !a.installed ? T.faint('✗') : r ? (r.status === 'ready' ? T.green('✓') : T.yellow(r.status === 'unknown' ? '?' : '!')) : T.faint(SPIN[app.frame % SPIN.length]);
+    return `${mark} ${pad(T.fg(VENDORS[a.id] || PALETTE.text)(a.label), 20)} ${T.muted(!a.installed ? 'not installed' : r ? statusText(r) : 'checking…')}`;
   });
 }
 
@@ -425,7 +428,7 @@ function agentsScreen() {
     rows: (app) => (app.data.agents() || []).map((a) => {
       const { T } = app;
       const r = app.data.readiness?.[a.id];
-      const state = !a.installed ? T.faint('✗ not installed') : r ? (r.state === 'ready' ? T.green('✓ ready') : T.yellow(`! ${r.state.replace(/-/g, ' ')}`)) : T.green('● installed');
+      const state = !a.installed ? T.faint('✗ not installed') : r ? (r.status === 'ready' ? T.green(`✓ ${statusText(r)}`) : T.yellow(`${r.status === 'unknown' ? '?' : '!'} ${statusText(r)}`)) : T.faint(`${SPIN[app.frame % SPIN.length]} checking…`);
       return { agent: a, title: a.label, line: `${pad(T.fg(VENDORS[a.id] || PALETTE.text)(a.label), 22)}${state}` };
     }),
     onOpen: (row, app) => app.push(textScreen(row.agent.label, (x, w) => agentDetail(x, row.agent, w))),
@@ -445,7 +448,7 @@ function agentDetail(app, a, w) {
   const lines = [T.vendor(a.id, T.bold(a.label)), ''];
   lines.push(`${T.muted('command')} ${a.bin}   ${T.muted('installed')} ${a.installed ? T.green('yes') : T.red('no')}`);
   if (r?.version) lines.push(`${T.muted('version')} ${r.version}`);
-  if (r?.summary) lines.push(...wrap(r.summary, w));
+  if (r) lines.push(`${T.muted('status')} ${statusText(r)}`);
   if (r?.fix) lines.push('', T.bold('To fix'), ...wrap(r.fix, w).map((l) => T.cyan(l)));
   if (a.id === 'gemini') lines.push('', ...wrap('Google no longer signs personal accounts into Gemini CLI. Use Antigravity for Gemini models; Gemini CLI still works with an API key.', w).map((l) => T.muted(l)));
   if (!a.installed) lines.push('', T.muted(`Install it, sign in, then come back: headagent finds it on PATH as \`${a.bin}\`.`));
