@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { parseFrontmatter, withFrontmatter } from './util/frontmatter.js';
 import { exists, listDir, readText, slugify, writeText } from './util/fs.js';
 import { matchAny } from './util/glob.js';
+import { skillPath, skillTargets } from './skills.js';
 
 export const SPEC_VERSION = '0.1';
 export const HEADAGENT_DIR = '.headagent';
@@ -41,7 +42,7 @@ export function loadBundle(root) {
   const memory = parseMemory(readText(bundlePath(root, 'memory.md')) || '');
   const skills = listDir(bundlePath(root, 'skills')).filter((d) => !d.startsWith('.')).sort().map((d) => {
     const { data } = parseFrontmatter(readText(bundlePath(root, 'skills', d, 'SKILL.md')) || '');
-    return data.name ? { name: String(data.name), description: String(data.description || '') } : null;
+    return data.name ? { name: String(data.name), description: String(data.description || ''), for: skillTargets(root)[String(data.name)] || null } : null;
   }).filter(Boolean);
   return { root, manifest, context, rules, memory, skills };
 }
@@ -158,7 +159,7 @@ export function renderUnified(bundle, { scoped = true, memory = true, filePath }
     parts.push(`## ${title}${scope}\n\n${demoteHeadings(r.body)}`);
   }
   if (bundle.skills?.length) {
-    parts.push('## Skills\n\nThis project has these skills. When a task matches one, read its SKILL.md first and follow it.\n\n' + bundle.skills.map((s) => `- **${s.name}**: ${s.description} (\`.agents/skills/${s.name}/SKILL.md\`)`).join('\n'));
+    parts.push('## Skills\n\nThis project has these skills. When a task matches one, read its SKILL.md first and follow it.\n\n' + bundle.skills.map((s) => `- **${s.name}**: ${s.description} (\`${skillPath(s.name, s.for)}\`)${s.for?.length ? ` — for ${s.for.join(', ')} only` : ''}`).join('\n'));
   }
   if (memory && bundle.memory.length) {
     parts.push('## Project memory\n\n' + bundle.memory.map((m) => `- ${m.text}`).join('\n'));

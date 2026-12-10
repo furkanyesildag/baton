@@ -46,7 +46,7 @@ Vendors have promised interoperable agent context, but there's no spec yet. **he
 | 📨 **Talk** | the agent bus | Agents message each other, share a task board with assignments and dependencies, and lease files so parallel edits never collide. All over MCP, from inside their normal sessions. |
 | 🔁 **Hand off** | `switch` · `handoff` · `resume` | Move an unfinished session to another agent with goal, plan, files, failing commands and git state. |
 | 🗂 **Share context** | `init` · `sync` · `remember` | One `.headagent/` folder → every agent's *native* rule format, with shared memory. |
-| 🧩 **Skills** | Rules & skills | Turn skills on per project: ten of headagent's own (code review, test-first, systematic debugging, grill-me…), the ones in your `~/.claude/skills` and `~/.agents/skills`, or any folder or git repo. They land in `.claude/skills` and `.agents/skills`, every agent file lists them, and the lead tells members which to follow. |
+| 🧩 **Skills** | Rules & skills | Turn skills on per project: ten of headagent's own (code review, test-first, systematic debugging, grill-me…), the ones in your `~/.claude/skills` and `~/.agents/skills`, or any folder or git repo. They land in `.claude/skills` and `.agents/skills`, every agent file lists them, and the lead tells members which to follow. Each skill can be for every agent or just the ones you pick. |
 | 🎨 **Your look** | Settings | Seven color themes (some glow from the logo's orange into their own color) and six line styles, picked with a live preview on first run. |
 
 ## ⚡ Quick start
@@ -135,6 +135,8 @@ headagent team "Add rate limiting to the public API and a retry banner in the we
 ```
 
 Members are written as `[name=]agent[@model][:role]`. Roles like `review`, `audit`, `research` or `plan` make a member read-only. Models go straight to each CLI's own `--model` flag, so anything that CLI accepts works. Leave a model out to use the CLI's default.
+
+**A member can have several models.** Join them with `+` (`opencode@ollama/qwen3:14b+opencode/glm-5-free`), list them as `"models": [...]` in `headagent.json`, or press `m` on a member in the app's new run form. The lead then picks one per task: a strong model for the hard change, a cheap or local one for the mechanical work. The plan, the dashboard and the report show which model ran each task.
 
 How a run goes:
 

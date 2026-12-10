@@ -86,6 +86,31 @@ test('new team run form: six steps with a live org chart; enter on review starts
   for (const l of app.render().split('\n')) assert.ok([...stripAnsi(l)].length <= 129);
 });
 
+test('new team run form: m gives a member several models; the team carries them and saving remembers them', async () => {
+  const { app, keys, type, screen } = setup();
+  const { loadConfig } = await import('../src/config.js');
+  // Claude Code's models are a known list, so nothing is spawned to ask for them.
+  app.data.agents = () => [{ id: 'claude', label: 'Claude Code', installed: true }, { id: 'alpha', label: 'Alpha', installed: true }];
+  app.push(newRunScreen(app));
+  type('Do it');
+  keys('\r', '\r'); // goal → lead → team
+  await until(() => !/models…/.test(screen()));
+  keys('m');
+  assert.match(screen(), /Pick the models Claude Code may use/);
+  assert.match(screen(), /☑ claude-fable-5-2\s+default/);
+  keys('\u001b[B', '\u001b[B', ' ');
+  assert.match(screen(), /☑ claude-haiku-5-5\s+#2/);
+  assert.match(screen(), /2 models: the lead routes each task/);
+  keys('d'); // haiku becomes the default
+  assert.match(screen(), /☑ claude-haiku-5-5\s+default/);
+  keys('\r');
+  assert.match(screen(), /claude-haiku-5-5 \+1/);
+  keys('6');
+  assert.match(screen(), /claude: claude-haiku-5-5 \(default\) · claude-fable-5-2/, "the review shows both");
+  keys('s');
+  assert.deepEqual(loadConfig().models.claude, ['claude-haiku-5-5', 'claude-fable-5-2']);
+});
+
 test('interview: the lead\'s questions as cards, answers by arrow and enter, then the brief', async () => {
   const { app, keys, screen } = setup();
   app.push(interviewScreen(app, { goal: 'Add slugify', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), worktrees: false, after: 'none' }));
@@ -145,15 +170,29 @@ test('look: moving through themes changes the whole app; enter saves it, esc put
 test('skills: the library and yours are listed; space turns one on here, writes it where agents look, off removes it', async () => {
   const { root, app, keys, screen } = setup();
   const { existsSync, readFileSync } = await import('node:fs');
+  app.data.agents = () => [{ id: 'claude', label: 'Claude Code', installed: true }, { id: 'alpha', label: 'Alpha', installed: true }];
   app.push(skillsScreen(app));
   assert.match(screen(), /headagent's library/);
   assert.match(screen(), /code-review/);
   keys(' ');
   assert.match(screen(), /On in this project/);
+  assert.match(screen(), /Who uses/, 'turning one on asks which agents use it');
+  keys('\r'); // every agent
   const name = readFileSync(join(root, '.headagent', 'skills', readdirSync(join(root, '.headagent', 'skills')).find((d) => !d.startsWith('.')), 'SKILL.md'), 'utf8').match(/name: (.+)/)[1];
   assert.ok(existsSync(join(root, '.claude', 'skills', name, 'SKILL.md')));
   assert.ok(existsSync(join(root, '.agents', 'skills', name, 'SKILL.md')));
   assert.match(readFileSync(join(root, 'AGENTS.md'), 'utf8'), new RegExp(`## Skills[\\s\\S]*\\*\\*${name}\\*\\*`), 'listed in the agent files');
+  // Just Claude Code: the .agents copy goes, the agent files say so, other agents' members don't see it.
+  keys('f', '\u001b[B', ' ', '\r');
+  assert.ok(existsSync(join(root, '.claude', 'skills', name, 'SKILL.md')));
+  assert.ok(!existsSync(join(root, '.agents', 'skills', name)), 'only where Claude Code looks');
+  assert.match(readFileSync(join(root, 'AGENTS.md'), 'utf8'), new RegExp(`\\*\\*${name}\\*\\*.*\\.claude/skills.*for claude only`));
+  const { skillsIndex } = await import('../src/skills.js');
+  assert.match(skillsIndex(root, 'claude'), new RegExp(name));
+  assert.equal(skillsIndex(root, 'alpha'), '');
+  assert.match(screen(), /for Claude Code/);
+  keys('f', '\u001b'); // back to every agent
+  assert.ok(existsSync(join(root, '.agents', 'skills', name, 'SKILL.md')));
   keys(' ');
   assert.ok(!existsSync(join(root, '.claude', 'skills', name)), 'turned off: the copy headagent wrote is gone');
   assert.ok(!existsSync(join(root, '.headagent', 'skills', name)));

@@ -7,6 +7,8 @@
 //   .agents/skills/<name>/      where Codex, OpenCode and other Agent Skills readers find it
 // The instruction files (AGENTS.md, GEMINI.md, …) list them too, so every agent knows they exist,
 // and the lead of a team run can tell a member which one to follow.
+// A skill can be for some agents only (.headagent/skills/.for: { name: [agent ids] }): then it is
+// copied only where those agents look, and only their members are pointed at it.
 
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
@@ -18,6 +20,9 @@ import { readText, writeText } from './util/fs.js';
 
 export const LIBRARY_DIR = fileURLToPath(new URL('../skills/', import.meta.url));
 const OUTPUTS = ['.claude/skills', '.agents/skills'];
+// Claude Code reads .claude/skills; every other agent CLI reads .agents/skills.
+const outputFor = (agent) => (agent === 'claude' ? '.claude/skills' : '.agents/skills');
+const wantedOutputs = (agents) => (agents?.length ? OUTPUTS.filter((o) => agents.some((a) => outputFor(a) === o)) : OUTPUTS);
 const SAFE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 /** A skill folder → { name, description, dir, source } (null when it has no usable SKILL.md). */
@@ -71,25 +76,59 @@ export function allSkills(root, env = process.env) {
 
 const same = (a, b) => readText(join(a, 'SKILL.md')) === readText(join(b, 'SKILL.md'));
 
-/** Turn a skill on in this project: copy it into .headagent/skills/ and where the agents look. */
-export function enableSkill(root, skill) {
+// Who each skill is for: { name: [agent ids] }; a skill that is not listed is for every agent.
+const forPath = (root) => join(root, '.headagent', 'skills', '.for');
+export function skillTargets(root) {
+  try { const m = JSON.parse(readText(forPath(root)) || '{}'); return m && typeof m === 'object' ? m : {}; } catch { return {}; }
+}
+/** The agents a skill is for in this project (null: every agent). */
+export const skillFor = (root, name) => (skillTargets(root)[name]?.length ? skillTargets(root)[name] : null);
+
+/** Set who a skill is for (null or [] for every agent) and put its copies where just those agents look. */
+export function setSkillFor(root, name, agents) {
+  if (!SAFE.test(name)) throw new Error(`No skill "${name}".`);
+  const map = skillTargets(root);
+  if (agents?.length) map[name] = [...new Set(agents)]; else delete map[name];
+  writeText(forPath(root), `${JSON.stringify(map, null, 2)}\n`);
+  const src = join(root, '.headagent', 'skills', name);
+  if (existsSync(src)) placeCopies(root, name, src);
+  return { name, for: map[name] || null };
+}
+
+// Copy the skill to the folders its agents read, and take it out of the others (only copies we wrote).
+function placeCopies(root, name, src) {
+  const want = wantedOutputs(skillFor(root, name));
+  const written = [];
+  const skipped = [];
+  for (const out of OUTPUTS) {
+    const dest = join(root, out, name);
+    if (!want.includes(out)) {
+      if (existsSync(dest) && isOurs(root, dest)) rmSync(dest, { recursive: true, force: true });
+      continue;
+    }
+    if (existsSync(dest) && !same(dest, src) && !isOurs(root, dest)) { skipped.push(`${out}/${name}`); continue; }
+    rmSync(dest, { recursive: true, force: true });
+    cpSync(src, dest, { recursive: true });
+    written.push(`${out}/${name}`);
+  }
+  recordSkills(root);
+  return { written, skipped };
+}
+
+/** Turn a skill on in this project: copy it into .headagent/skills/ and where its agents look. */
+export function enableSkill(root, skill, { agents } = {}) {
   if (!skill?.dir || !SAFE.test(skill.name)) throw new Error('Not a skill folder (it needs a SKILL.md with a name).');
   const src = join(root, '.headagent', 'skills', skill.name);
   if (resolve(skill.dir) !== resolve(src)) {
     rmSync(src, { recursive: true, force: true });
     cpSync(skill.dir, src, { recursive: true, filter: (p) => basename(p) !== '.git' });
   }
-  const written = [];
-  const skipped = [];
-  for (const out of OUTPUTS) {
-    const dest = join(root, out, skill.name);
-    if (existsSync(dest) && !same(dest, src) && !isOurs(root, dest)) { skipped.push(`${out}/${skill.name}`); continue; }
-    rmSync(dest, { recursive: true, force: true });
-    cpSync(src, dest, { recursive: true });
-    written.push(`${out}/${skill.name}`);
+  if (agents !== undefined) {
+    const map = skillTargets(root);
+    if (agents?.length) map[skill.name] = [...new Set(agents)]; else delete map[skill.name];
+    writeText(forPath(root), `${JSON.stringify(map, null, 2)}\n`);
   }
-  recordSkills(root);
-  return { name: skill.name, written, skipped };
+  return { name: skill.name, ...placeCopies(root, skill.name, src) };
 }
 
 // A copy we wrote is listed in .headagent/skills/.installed; anything else in those folders is yours.
@@ -116,6 +155,8 @@ export function disableSkill(root, name) {
     else kept.push(`${out}/${name}`);
   }
   rmSync(src, { recursive: true, force: true });
+  const map = skillTargets(root);
+  if (map[name]) { delete map[name]; writeText(forPath(root), `${JSON.stringify(map, null, 2)}\n`); }
   recordSkills(root);
   return { name, removed, kept };
 }
@@ -154,11 +195,25 @@ export function skillsFrom(where) {
   return { skills: findSkills(tmp, url), cleanup: () => rmSync(tmp, { recursive: true, force: true }) };
 }
 
-/** The project's skills as a list for prompts and instruction files ('' when there are none). */
-export function skillsIndex(root) {
-  const list = projectSkills(root);
+/** Where an agent finds a skill (the folder its CLI reads, or the other copy if that one is all there is). */
+export function skillPath(name, agents, agent) {
+  const outs = wantedOutputs(agents);
+  const out = agent && outs.includes(outputFor(agent)) ? outputFor(agent) : outs.includes('.agents/skills') ? '.agents/skills' : outs[0];
+  return `${out}/${name}/SKILL.md`;
+}
+
+/**
+ * The project's skills as a list for prompts ('' when there are none). With an agent, only the
+ * skills for it, at the path its CLI reads; without one, every skill, with who it is for.
+ */
+export function skillsIndex(root, agent) {
+  const map = skillTargets(root);
+  const list = projectSkills(root).filter((s) => !agent || !map[s.name]?.length || map[s.name].includes(agent));
   if (!list.length) return '';
-  return list.map((s) => `- **${s.name}**: ${s.description} (\`.agents/skills/${s.name}/SKILL.md\`)`).join('\n');
+  return list.map((s) => {
+    const who = map[s.name]?.length ? map[s.name] : null;
+    return `- **${s.name}**: ${s.description} (\`${skillPath(s.name, who, agent)}\`)${who && !agent ? ` — for ${who.join(', ')} only` : ''}`;
+  }).join('\n');
 }
 
 /** The SKILL.md of a skill, for a preview. */

@@ -468,7 +468,7 @@ export function renderDetail(snap, sel, { width = 100, height = 34, color = true
       right = `${(ICON(T, frame)[t.status] || '')} ${T.muted(t.status)}`;
       const time = t.durationMs ? fmtDuration(t.durationMs) : t.startedAt ? fmtDuration(now - Date.parse(t.startedAt)) : '';
       if (which === 'Overview') {
-        body.push(`${T.vendor(n.agent, t.assignee)} ${T.muted(`(${n.label || n.agent || ''})`)}    ${T.muted('mode')} ${t.mode}${time ? `    ${T.muted('time')} ${time}` : ''}${t.dependsOn?.length ? `    ${T.muted('after')} ${t.dependsOn.join(', ')}` : ''}`);
+        body.push(`${T.vendor(n.agent, t.assignee)} ${T.muted(`(${t.model ? `${n.agent} · ${t.model}` : n.label || n.agent || ''})`)}    ${T.muted('mode')} ${t.mode}${time ? `    ${T.muted('time')} ${time}` : ''}${t.dependsOn?.length ? `    ${T.muted('after')} ${t.dependsOn.join(', ')}` : ''}`);
         heading('Instructions', `what ${t.lead || 'the lead'} told ${t.assignee}`);
         body.push(...(t.prompt ? wrapText(t.prompt, IW, '').map((l) => md(T, l)) : [T.muted('(not recorded)')]));
         if (t.steers?.length) {

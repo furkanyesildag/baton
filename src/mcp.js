@@ -182,7 +182,7 @@ export const TOOLS = [
       properties: {
         goal: str('What the team should achieve, with acceptance criteria.'),
         lead: str('Lead as agent[@model], e.g. "claude@claude-fable-5-2". Omit to use the team in .headagent/headagent.json or the installed CLIs.'),
-        members: strs('Members as [name=]agent[@model][:role], e.g. ["backend=codex@gpt-5.5", "gemini@gemini-3-pro:tests", "claude@claude-sonnet-5-5:review"].'),
+        members: strs('Members as [name=]agent[@model[+model…]][:role], e.g. ["backend=codex@gpt-5.5", "gemini@gemini-3-pro:tests", "claude@claude-sonnet-5-5:review"]. Several models joined with + (e.g. "opencode@ollama/qwen3:14b+opencode/glm-5-free") let the lead pick one per task.'),
         team: str('Name of a team defined under "teams" in .headagent/headagent.json.'),
         audit: str('Optional independent auditor as agent[@model] (or "auto": a different vendor than the lead). It reviews the lead\'s signed-off result; if it finds problems, the lead gets them back for another round.'),
         rounds: { type: 'number', description: 'Extra follow-up rounds the lead may order after its review (default 1).' },

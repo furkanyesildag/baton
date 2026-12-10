@@ -47,7 +47,7 @@ const HELP = [
   row('headagent ship', 'commit a finished run (only the team\'s changes) to a new branch, switch to it', '--run <id> · --branch <name> · --stay · --push · --pr (push + draft PR via gh) · --force'),
   row('headagent steer <agent> "<msg>"', 'tell an agent something while it works: it takes it in and carries on', '--run <id> · --as <name> · --revise to re-queue its task · or press m / r in the dashboard'),
   group('Team runs', 'flags for headagent team'),
-  row('--lead / --members', 'agent[@model][:role], e.g. codex@gpt-6-luna:backend; roles like review make a member read-only'),
+  row('--lead / --members', 'agent[@model][:role], e.g. codex@gpt-6-luna:backend; roles like review make a member read-only; model+model lets the lead pick per task'),
   row('--audit <agent@model|auto>', 'an independent auditor from another vendor checks the lead\'s result', '--audit-rounds 1'),
   row('--worktrees', 'each writer works in its own git worktree, in parallel; changes merge back when done'),
   row('--no-grill · --brief <file>', 'skip the lead\'s questions, or bring your own brief'),
@@ -376,7 +376,7 @@ const COMMANDS = {
       if (e.type === 'audit' && e.phase === 'start') console.log(`${cyan('◎')} ${bold(e.auditor)} auditing the lead's result${e.round > 1 ? ' again' : ''}`);
       if (e.type === 'audit' && e.phase === 'end') console.log(`${e.verdict === 'APPROVE' ? green('✓') : e.ok ? yellow('!') : red('✗')} ${bold(e.auditor)} ${e.verdict || (e.ok ? 'no verdict' : 'failed')}`);
       if (e.type === 'steer') for (const s of e.steers) console.log(`${cyan(s.revise ? '↺' : '✉')} ${bold(e.agent)}${e.task ? dim(` ${e.task}`) : ''} ${dim(`${s.from}:`)} ${s.text} ${dim(s.revise ? '(re-queued for a revision)' : e.how === 'resume' ? '(resumed its session)' : '(restarted with it)')}`);
-      if (e.type === 'task' && e.phase === 'start') console.log(`${cyan('▶')} ${e.task.busId} ${bold(e.member)} ${dim(`(${e.task.mode})`)} ${e.task.title}`);
+      if (e.type === 'task' && e.phase === 'start') console.log(`${cyan('▶')} ${e.task.busId} ${bold(e.member)}${e.task.model ? dim(` on ${e.task.model}`) : ''} ${dim(`(${e.task.mode})`)} ${e.task.title}`);
       if (e.type === 'task' && e.phase === 'end') {
         console.log(`${e.task.status === 'done' ? green('✓') : red('✗')} ${e.task.busId} ${bold(e.member)} ${dim(`${Math.round((e.task.durationMs || 0) / 1000)}s`)}`);
         const preview = previewLines(e.task.result || '', 2).map((l) => dim(`     ${l}`)).join('\n');

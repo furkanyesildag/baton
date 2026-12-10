@@ -46,10 +46,13 @@ export function normalizeTeam(def) {
     const n = toNode(raw);
     if (!n.agent) throw new Error(`Team member without an agent: ${JSON.stringify(raw)}`);
     if (depth > MAX_NEST) throw new Error(`Teams can nest at most ${MAX_NEST} levels.`);
+    // A member may have several models: the first is its default, and the lead picks one per task.
+    const models = [...new Set([n.model, ...(Array.isArray(n.models) ? n.models : [])].filter(Boolean).map(String))];
     const node = {
       name: uniq(n.name || (isLead && depth === 0 ? 'lead' : n.role && !/\s/.test(n.role) ? n.role : n.agent)),
       agent: n.agent,
-      model: n.model || undefined,
+      model: models[0] || undefined,
+      ...(models.length > 1 ? { models } : {}),
       role: n.role || (isLead ? 'lead' : undefined),
       mode: n.mode || (n.role && READ_ROLES.test(n.role) ? 'read' : 'write'),
       members: [],
@@ -128,7 +131,7 @@ export function flattenTeam(lead) {
 export function describeNode(n, manifest = {}) {
   let label = n.agent;
   try { label = getRunner(n.agent, manifest).label; } catch { /* unknown agent: keep id */ }
-  return `${label}${n.model ? ` · ${n.model}` : ''}`;
+  return `${label}${n.models?.length > 1 ? ` · ${n.models.join(' / ')}` : n.model ? ` · ${n.model}` : ''}`;
 }
 
 /** Text org chart, for `headagent team --dry-run` and reports. With a theme T, in color for the terminal. */
@@ -145,12 +148,17 @@ export function orgChart(lead, manifest = {}, T = null) {
 // ------------------------------------------------------------------ prompts & plans
 
 function rosterText(lead, manifest) {
-  return lead.members.map((m) => `- ${m.name}: ${describeNode(m, manifest)}${m.role ? ` — ${m.role}` : ''} — ${m.mode === 'read' ? 'read-only (research / review)' : 'can edit files'}${m.members.length ? ` — leads a sub-team of ${m.members.length}` : ''}`).join('\n');
+  return lead.members.map((m) => {
+    const models = m.models?.length > 1 ? ` — models: ${m.models.map((x, i) => `${x}${i ? '' : ' (default)'}`).join(', ')}` : '';
+    return `- ${m.name}: ${describeNode({ ...m, models: undefined }, manifest)}${models}${m.role ? ` — ${m.role}` : ''} — ${m.mode === 'read' ? 'read-only (research / review)' : 'can edit files'}${m.members.length ? ` — leads a sub-team of ${m.members.length}` : ''}`;
+  }).join('\n');
 }
 
 const PLAN_FORMAT = '```json\n{"tasks":[{"id":"t1","title":"Short imperative title","assignee":"<member name>","mode":"write","dependsOn":[],"prompt":"Complete, self-contained instructions with acceptance criteria and the files involved"}]}\n```';
+const PLAN_FORMAT_MODELS = '```json\n{"tasks":[{"id":"t1","title":"Short imperative title","assignee":"<member name>","model":"<one of that member\'s models, or leave it out>","mode":"write","dependsOn":[],"prompt":"Complete, self-contained instructions with acceptance criteria and the files involved"}]}\n```';
 
 export function planPrompt({ goal, lead, manifest, iso, skills = '' }) {
+  const multi = lead.members.some((m) => m.models?.length > 1);
   return [
     `You are ${lead.name}, the LEAD of a team of AI coding agents coordinated by headagent.`,
     '',
@@ -168,10 +176,11 @@ export function planPrompt({ goal, lead, manifest, iso, skills = '' }) {
       : '- Use dependsOn for ordering. Independent tasks run in parallel; tasks that edit files run one at a time.',
     '- mode is "read" for research/review/verification (the member may run tests but not edit files) and "write" for changes. Read-only members only get read tasks.',
     '- Prefer 2–6 tasks. Do not add a final review task — you review everything at the end yourself.',
-    ...(skills ? ['', 'Skills in this repository (each a SKILL.md every member can read). When a task fits one, say in its prompt which skill to follow:', skills] : []),
+    ...(multi ? ['- Some members can run on several models. For their tasks, set "model" to the one that fits the work: a stronger model for hard or risky changes, a cheaper or faster one for simple, mechanical work. Leave it out to use the member\'s default.'] : []),
+    ...(skills ? ['', 'Skills in this repository (each a SKILL.md the members can read). When a task fits one, say in its prompt which skill to follow. A skill marked "for" some agents is only for members on those agents:', skills] : []),
     '',
     'Reply with a short rationale, then exactly one JSON block in this format:',
-    PLAN_FORMAT,
+    multi ? PLAN_FORMAT_MODELS : PLAN_FORMAT,
   ].join('\n');
 }
 
@@ -198,6 +207,7 @@ export function parsePlan(text, lead) {
       key: id,
       title: truncate(String(t.title || t.prompt || `Task ${i + 1}`), 120),
       assignee,
+      ...(pickModel(m, t.model) ? { model: pickModel(m, t.model) } : {}),
       mode,
       dependsOn: (Array.isArray(t.dependsOn) ? t.dependsOn : Array.isArray(t.depends_on) ? t.depends_on : []).map((d) => slugify(String(d), 12)),
       prompt: String(t.prompt || t.description || t.title || '').trim(),
@@ -207,6 +217,13 @@ export function parsePlan(text, lead) {
   for (const t of tasks) t.dependsOn = [...new Set(t.dependsOn.filter((d) => keys.has(d) && d !== t.key))];
   breakCycles(tasks);
   return tasks.filter((t) => names.has(t.assignee));
+}
+
+/** The model the lead asked for, when it is one of the member's (by id, or the end of one: "glm-5-free"). */
+function pickModel(member, want) {
+  if (!want || !member?.models?.length) return null;
+  const w = String(want).trim().toLowerCase();
+  return member.models.find((x) => x.toLowerCase() === w) || member.models.find((x) => x.toLowerCase().endsWith(`/${w}`)) || null;
 }
 
 export function extractJson(text) {
@@ -241,12 +258,13 @@ function breakCycles(tasks) {
   tasks.forEach((t) => { if (!state[t.key]) visit(t); });
 }
 
-function memberPrompt({ task, node, lead, depResults, messages, isolated }) {
+function memberPrompt({ task, node, lead, depResults, messages, isolated, skills }) {
   const team = lead.members.filter((m) => m.name !== node.name).map((m) => `${m.name} (${m.agent}${m.model ? ` · ${m.model}` : ''})`).join(', ');
   const context = [
     depResults && `Results from the tasks yours depends on:\n\n${depResults}`,
     messages && `Messages for you on the team bus:\n\n${messages}`,
     `Team: lead ${lead.name} (${lead.agent}${lead.model ? ` · ${lead.model}` : ''}); teammates: ${team || 'none'}.`,
+    skills && `Skills in this repository you can use (read a SKILL.md before you follow it):\n${skills}`,
     isolated && 'You work in your own git worktree (a private copy of the repository as it is now). Edit files and run tests there as usual. Do not commit, branch or push: when you finish, headagent merges your changes into the main working tree.',
     'If the headagent MCP tools are available to you: use headagent_claim_files before editing files (another member may be working in parallel), headagent_send to tell a teammate something they need, and headagent_inbox to read replies.',
   ].filter(Boolean).join('\n\n');
@@ -455,8 +473,8 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
 
 function nodeRecord(node, manifest) {
   return {
-    name: node.name, agent: node.agent, model: node.model || null, role: node.role || null, mode: node.mode,
-    label: describeNode(node, manifest), status: 'idle', task: null, since: null, costUsd: 0, tokens: 0, runs: 0,
+    name: node.name, agent: node.agent, model: node.model || null, ...(node.models ? { models: node.models } : {}), role: node.role || null, mode: node.mode,
+    label: describeNode(node.models ? { agent: node.agent, model: `${node.model} +${node.models.length - 1}` } : node, manifest), status: 'idle', task: null, since: null, costUsd: 0, tokens: 0, runs: 0,
   };
 }
 
@@ -581,7 +599,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
     plan = [{ key: 't1', title: truncate(goal, 120), assignee: builder.name, mode: builder.mode === 'read' ? 'read' : 'write', dependsOn: [], prompt: `${goal}\n\nNotes from the lead:\n${truncate(planned.output, 3000)}` }];
     send(root, { from: lead.name, to: '*', kind: 'status', text: `${lead.name} gave no parseable plan; assigning the whole goal to ${builder.name}.` });
   }
-  send(root, { from: lead.name, to: '*', kind: 'plan', text: `Plan, ${plan.length} task(s): ${plan.map((t) => `${t.title} → ${t.assignee}`).join(' · ')}\n\n${plan.map((t) => `${t.key} → ${t.assignee}${t.dependsOn.length ? ` after ${t.dependsOn.join(',')}` : ''} (${t.mode}): ${t.title}`).join('\n')}`, data: { run: runId } });
+  send(root, { from: lead.name, to: '*', kind: 'plan', text: `Plan, ${plan.length} task(s): ${plan.map((t) => `${t.title} → ${t.assignee}`).join(' · ')}\n\n${plan.map((t) => `${t.key} → ${t.assignee}${t.model ? ` on ${t.model}` : ''}${t.dependsOn.length ? ` after ${t.dependsOn.join(',')}` : ''} (${t.mode}): ${t.title}`).join('\n')}`, data: { run: runId } });
 
   if (top) updateRun(root, runId, (r) => { r.status = 'running'; });
   const all = [];
@@ -627,7 +645,7 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
   const syncTasks = () => updateRun(root, runId, (r) => {
     const keep = (r.tasks || []).filter((x) => !tasks.some((t) => t.busId === x.id));
     r.tasks = [...keep, ...tasks.map((t) => ({
-      id: t.busId, key: t.key, title: t.title, assignee: t.assignee, lead: lead.name, mode: t.mode, status: t.status,
+      id: t.busId, key: t.key, title: t.title, assignee: t.assignee, model: t.model || null, lead: lead.name, mode: t.mode, status: t.status,
       dependsOn: t.dependsOn.map((d) => byKey[d].busId), startedAt: t.startedAt || null, durationMs: t.durationMs || null,
       prompt: truncate(t.prompt || '', 4000), result: t.result ? truncate(t.result, 4000) : null, log: t.log || null, merge: t.merge?.note || null, patch: t.patch || null, session: t.session || null, agent: lead.members.find((m) => m.name === t.assignee)?.agent || null,
       steers: t.steers?.length ? t.steers.map((s) => ({ ...s, text: truncate(s.text, 1000) })) : null,
@@ -721,8 +739,10 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
 
 async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit, rounds, depth, sync, iso = false, requeueTask }) {
   const node = lead.members.find((m) => m.name === t.assignee);
+  // A member with several models runs this task on the one the lead picked for it.
+  const model = t.model || node.model;
   try { claimTask(root, node.name, t.busId); } catch { /* already claimed */ }
-  setNode(root, runId, node.name, { status: 'working', task: `${t.busId} ${t.title}` });
+  setNode(root, runId, node.name, { status: 'working', task: `${t.busId} ${t.title}`, ...(node.models ? { model, label: describeNode({ agent: node.agent, model }, manifest) } : {}) });
   emit({ type: 'task', phase: 'start', task: t, member: node.name });
   const depResults = t.dependsOn.map((d) => byKey[d]).map((d) => `### ${d.busId} ${d.title} (by ${d.assignee})\n${truncate(d.result || '', 4000)}`).join('\n\n');
   const msgs = inbox(root, node.name, { peek: true }).filter((m) => m.kind === 'message').slice(-5)
@@ -756,9 +776,9 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
     sync?.();
     // Steering: a 'steer' message for this member stops its CLI and resumes the same session with it
     // (same log, same worktree, usage adds up); t.steers records each one for the dashboard.
-    const r = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, memberPrompt({ task: t, node, lead, depResults, messages: msgs, isolated: Boolean(wt) }), {
+    const r = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, memberPrompt({ task: t, node: { ...node, model }, lead, depResults, messages: msgs, isolated: Boolean(wt), skills: skillsIndex(root, node.agent) }), {
       // A read task may still run the tests to verify (check mode), but never edits.
-      cwd: wt ? wt.path : root, busRoot: root, mode: t.mode === 'read' ? 'check' : t.mode, timeoutMs, manifest, from: lead.name, model: node.model, name: node.name,
+      cwd: wt ? wt.path : root, busRoot: root, mode: t.mode === 'read' ? 'check' : t.mode, timeoutMs, manifest, from: lead.name, model, name: node.name,
     });
     if (r.requeued) {
       // The human asked for a revision: drop the worktree, release the files and put the task back.
@@ -854,7 +874,7 @@ export function runPeople(rec) {
     if (!n) continue;
     const tasks = (rec.tasks || []).filter((t) => t.assignee === name);
     const last = tasks.at(-1) || null;
-    out.push({ name, agent: n.agent, model: n.model || null, role: n.depth === 0 && !n.auditor ? 'lead' : n.auditor ? 'auditor' : 'member', session: last?.session || n.session || null, task: last, tasks: tasks.length });
+    out.push({ name, agent: n.agent, model: last?.model || n.model || null, role: n.depth === 0 && !n.auditor ? 'lead' : n.auditor ? 'auditor' : 'member', session: last?.session || n.session || null, task: last, tasks: tasks.length });
   }
   return out;
 }

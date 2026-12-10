@@ -152,6 +152,32 @@ test('runTeam: lead plans, members execute with their models, lead reviews, foll
   assert.equal(tl.at(-1).snap.run.status, 'approved');
 });
 
+test('several models per member: the lead is told, picks one per task, the task runs on it', async () => {
+  assert.deepEqual(parseAgentSpec('w=opencode@ollama/qwen3:14b+opencode/glm-5-free:tests'), { name: 'w', agent: 'opencode', model: 'ollama/qwen3:14b', models: ['ollama/qwen3:14b', 'opencode/glm-5-free'], role: 'tests' });
+  const { root, calls, put } = repo();
+  const team = normalizeTeam({ lead: 'alpha@lead-model', members: ['builder=beta@big-model+small-model', { agent: 'gamma', name: 'helper', models: ['one'] }] });
+  assert.deepEqual(team.members[0].models, ['big-model', 'small-model']);
+  assert.equal(team.members[0].model, 'big-model', 'the first is the default');
+  assert.equal(team.members[1].models, undefined, 'one model is just a model');
+  assert.match(orgChart(team), /big-model \/ small-model/);
+  put('plan.json', { tasks: [
+    { id: 't1', title: 'Hard change', assignee: 'builder', model: 'big-model', mode: 'write', prompt: 'Hard.' },
+    { id: 't2', title: 'Rename things', assignee: 'builder', model: 'small-model', mode: 'write', dependsOn: ['t1'], prompt: 'Easy.' },
+    { id: 't3', title: 'Default one', assignee: 'builder', model: 'not-mine', mode: 'write', dependsOn: ['t2'], prompt: 'Whatever.' },
+  ] });
+  const res = await runTeam(root, { goal: 'Ship it', team });
+  assert.deepEqual(res.tasks.map((t) => t.model || null), ['big-model', 'small-model', null], 'a model the member does not have falls back to its default');
+  const runs = calls().filter((x) => x[1] === 'builder').map((x) => x[4]);
+  assert.deepEqual(runs, ['big-model', 'small-model', 'big-model']);
+  const { readState } = await import('../src/bus.js');
+  assert.deepEqual(Object.values(readState(root).runs)[0].tasks.map((t) => t.model), ['big-model', 'small-model', null]);
+  const { planPrompt } = await import('../src/team.js');
+  const p = planPrompt({ goal: 'x', lead: team, manifest: {} });
+  assert.match(p, /models: big-model \(default\), small-model/);
+  assert.match(p, /set "model" to the one that fits/);
+  assert.doesNotMatch(planPrompt({ goal: 'x', lead: normalizeTeam({ lead: 'alpha', members: ['beta@m'] }), manifest: {} }), /"model"/, 'no model field when nobody has a choice');
+});
+
 test('runTeam scheduler: one writer at a time, readers in parallel, failures skip dependents', async () => {
   const { root, put, spans } = repo(['alpha', 'beta', 'gamma', 'delta']);
   process.env.FAKE_SLEEP = '300';

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { applyLook, box, BRAND, columns, currentLook, cut, keyBar, LINES, mix, pad, PALETTE, theme, THEMES, VENDORS } from './theme.js';
 import { autoAuditor, chatLog, followUpRun, normalizeTeam, orgChart, runPeople, runTeam, talkTo } from './team.js';
 import { postSteer, readState } from './bus.js';
-import { disableSkill, enableSkill, librarySkills, personalSkills, projectSkills, skillsFrom, skillText } from './skills.js';
+import { disableSkill, enableSkill, librarySkills, personalSkills, projectSkills, setSkillFor, skillsFrom, skillTargets, skillText } from './skills.js';
 import { syncBundle } from './ops.js';
 import { runBrief } from './brief.js';
 import { defaultChain, delegate, manifestOf, relay } from './orchestrate.js';
@@ -106,6 +106,8 @@ function frame(app, W, H, { leftTitle, left, title, right, lines, selectRow = -1
 // ---------------------------------------------------------------- 1. the new team run form
 
 const STEPS = ['Goal', 'Lead', 'Team', 'Auditor', 'Options', 'Review'];
+// For a narrow org chart: a member with several models shows its default and how many more.
+const compactModels = (n) => ({ ...n, ...(n.models ? { model: `${n.model} +${n.models.length - 1}`, models: undefined } : {}), members: n.members.map(compactModels) });
 const AFTER = [['ask', 'ask me'], ['branch', 'commit to a branch'], ['pr', 'branch + draft PR'], ['none', 'leave it uncommitted']];
 
 export function newRunScreen(app) {
@@ -117,9 +119,10 @@ export function newRunScreen(app) {
   const saved = agents.filter(preferred);
   const leadId = cfg.lead?.agent && agents.some((a) => a.id === cfg.lead.agent) ? cfg.lead.agent : (agents.find((a) => a.id === 'claude') || agents[0])?.id;
   const st = {
-    step: 0, row: 0, goal: { value: '', cursor: 0 }, models: null, roleEdit: null,
+    step: 0, row: 0, goal: { value: '', cursor: 0 }, models: null, roleEdit: null, modelPick: null,
     lead: { agent: leadId, model: cfg.lead?.model ?? null },
-    members: Object.fromEntries(agents.map((a) => [a.id, { on: a.id !== leadId && saved.includes(a), model: undefined, role: '' }])),
+    // A member's models: the first is its default; with more than one, the lead picks per task.
+    members: Object.fromEntries(agents.map((a) => [a.id, { on: a.id !== leadId && saved.includes(a), model: undefined, models: Array.isArray(cfg.models?.[a.id]) ? [...cfg.models[a.id]] : [], role: '' }])),
     audit: { kind: 'auto', agent: null, model: null },
     worktrees: true, grill: true, after: 'ask',
     git: isGitRepo(app.cwd), error: '',
@@ -128,7 +131,11 @@ export function newRunScreen(app) {
   if (!Object.values(st.members).some((m) => m.on) && agents[0]) st.members[(agents.find((a) => a.id !== leadId) || agents[0]).id].on = true;
   modelsByAgent(agents.map((a) => a.id)).then((m) => {
     st.models = m;
-    for (const a of agents) if (st.members[a.id].model === undefined) st.members[a.id].model = modelChoices(m, a.id)[0];
+    for (const a of agents) {
+      const mem = st.members[a.id];
+      if (mem.models.length) mem.model = mem.models[0];
+      else if (mem.model === undefined) { mem.model = modelChoices(m, a.id)[0]; mem.models = mem.model ? [mem.model] : []; }
+    }
     if (st.lead.model === null && cfg.lead?.model === undefined) st.lead.model = modelChoices(m, st.lead.agent)[0];
     app.paint();
   }).catch(() => { st.models = {}; app.paint(); });
@@ -138,7 +145,7 @@ export function newRunScreen(app) {
     const members = agents.filter((a) => st.members[a.id].on).map((a) => {
       const m = st.members[a.id];
       const role = m.role.trim();
-      return { agent: a.id, model: m.model || undefined, role: role || undefined, name: role && !/\s/.test(role) ? role : undefined };
+      return { agent: a.id, model: m.models[0] || undefined, models: m.models.length > 1 ? m.models : undefined, role: role || undefined, name: role && !/\s/.test(role) ? role : undefined };
     });
     if (!members.length) return null;
     const def = { lead: { agent: st.lead.agent, model: st.lead.model || undefined }, members };
@@ -151,7 +158,7 @@ export function newRunScreen(app) {
     const T = app.T;
     if (i === 0) return st.goal.value ? cut(st.goal.value, 30) : '';
     if (i === 1) return `${vend(T, st.lead.agent, agents.find((a) => a.id === st.lead.agent)?.label || '')}${st.lead.model ? T.muted(` · ${st.lead.model}`) : ''}`;
-    if (i === 2) { const on = agents.filter((a) => st.members[a.id].on); return on.length ? on.map((a) => vend(T, a.id, a.label.split(' ')[0])).join(T.faint(', ')) : T.red('nobody yet'); }
+    if (i === 2) { const on = agents.filter((a) => st.members[a.id].on); return on.length ? on.map((a) => `${vend(T, a.id, a.label.split(' ')[0])}${st.members[a.id].models.length > 1 ? T.muted(` (${st.members[a.id].models.length} models)`) : ''}`).join(T.faint(', ')) : T.red('nobody yet'); }
     if (i === 3) return st.audit.kind === 'none' ? T.muted('none') : st.audit.kind === 'auto' ? T.muted('another vendor') : vend(T, st.audit.agent, agents.find((a) => a.id === st.audit.agent)?.label || '');
     if (i === 4) return T.muted([st.worktrees && st.git && writers() > 1 ? 'worktrees' : '', st.grill ? 'questions first' : '', AFTER.find(([k]) => k === st.after)[1]].filter(Boolean).join(' · '));
     return '';
@@ -164,6 +171,8 @@ export function newRunScreen(app) {
     st.row = st.step === 1 ? Math.max(0, agents.findIndex((a) => a.id === st.lead.agent))
       : st.step === 3 ? (st.audit.kind === 'none' ? 0 : st.audit.kind === 'auto' ? 1 : 2 + Math.max(0, agents.findIndex((a) => a.id === st.audit.agent))) : 0;
   };
+  // The models a member can pick from: the ones its CLI lists, plus any saved earlier that it no longer lists.
+  const pickList = (id) => [...new Set([...(st.models?.[id] || []).map((m) => m.id), ...st.members[id].models])];
   const optRows = () => [
     ...(st.git && writers() > 1 ? ['worktrees'] : []), 'grill', 'after', 'skills',
   ];
@@ -175,9 +184,10 @@ export function newRunScreen(app) {
     keys: () => {
       if (st.step === 0) return [['enter', 'next'], ['tab', 'next step'], ['esc', 'back']];
       if (st.roleEdit) return [['enter', 'save role'], ['esc', 'cancel']];
+      if (st.modelPick) return [['↑↓', 'move'], ['space', 'add / remove'], ['d', 'make default'], ['enter', 'done'], ['esc', 'done']];
       const base = [['↑↓', 'move'], ['tab', 'next step'], ['1–6', 'jump'], ['esc', 'back']];
       if (st.step === 1) return [['↑↓', 'agent'], ['←→', 'model'], ['enter', 'next'], ...base.slice(1)];
-      if (st.step === 2) return [['space', 'on/off'], ['←→', 'model'], ['e', 'role'], ['enter', 'next'], ['esc', 'back']];
+      if (st.step === 2) return [['space', 'on/off'], ['←→', 'model'], ['m', 'several models'], ['e', 'role'], ['enter', 'next'], ['esc', 'back']];
       if (st.step === 3) return [['↑↓', 'choose'], ['←→', 'model'], ['enter', 'next'], ['esc', 'back']];
       if (st.step === 4) return [['space', 'toggle'], ['←→', 'change'], ['enter', 'next'], ['esc', 'back']];
       return [['enter', 'start'], ['s', 'save as my default team'], ['esc', 'back']];
@@ -189,6 +199,22 @@ export function newRunScreen(app) {
         if (r.submit) { st.members[st.roleEdit.id].role = r.f.value; st.roleEdit = null; }
         else if (r.cancel) st.roleEdit = null;
         else st.roleEdit.f = r.f;
+        return true;
+      }
+      if (st.modelPick) {
+        const p = st.modelPick; const mem = st.members[p.id];
+        const list = pickList(p.id);
+        if (key === '\u001b[A' || key === 'k') p.row = (p.row - 1 + list.length) % Math.max(1, list.length);
+        else if (key === '\u001b[B' || key === 'j') p.row = (p.row + 1) % Math.max(1, list.length);
+        else if ((key === ' ' || key === 'x') && list[p.row]) {
+          const id = list[p.row];
+          mem.models = mem.models.includes(id) ? mem.models.filter((x) => x !== id) : [...mem.models, id];
+          mem.model = mem.models[0] || null;
+          if (mem.models.length) mem.on = true;
+        } else if (key === 'd' && list[p.row]) {
+          const id = list[p.row];
+          mem.models = [id, ...mem.models.filter((x) => x !== id)]; mem.model = id; mem.on = true;
+        } else if (key === '\r' || key === '\u001b' || key === 'm') st.modelPick = null;
         return true;
       }
       if (st.step === 0) {
@@ -213,7 +239,11 @@ export function newRunScreen(app) {
         const id = agents[st.row]?.id;
         if (up || down) st.row = (st.row + (down ? 1 : -1) + agents.length) % agents.length;
         else if (key === ' ') st.members[id].on = !st.members[id].on;
-        else if (lr) { st.members[id].model = cycle(modelChoices(st.models, id), st.members[id].model, lr); st.members[id].on = true; }
+        else if (lr) { const mem = st.members[id]; mem.model = cycle(modelChoices(st.models, id), mem.models[0] ?? mem.model ?? null, lr); mem.models = mem.model ? [mem.model] : []; mem.on = true; }
+        else if (key === 'm' && st.models) {
+          if (!pickList(id).length) st.error = `${agents[st.row].label} lists no models here: it runs on its default.`;
+          else { st.modelPick = { id, row: Math.max(0, pickList(id).indexOf(st.members[id].models[0])) }; st.members[id].on = true; }
+        }
         else if (key === 'e') st.roleEdit = { id, f: { value: st.members[id].role, cursor: [...st.members[id].role].length } };
         else if (key === 'a') { const allOn = agents.every((x) => st.members[x.id].on); for (const x of agents) st.members[x.id].on = !allOn; }
         else if (key === '\r') go(3);
@@ -243,7 +273,8 @@ export function newRunScreen(app) {
       }
       if (st.step === 5) {
         if (key === 's') {
-          saveConfig({ agents: [...new Set([st.lead.agent, ...agents.filter((x) => st.members[x.id].on).map((x) => x.id)])], lead: { agent: st.lead.agent, model: st.lead.model } });
+          const on = agents.filter((x) => st.members[x.id].on);
+          saveConfig({ agents: [...new Set([st.lead.agent, ...on.map((x) => x.id)])], lead: { agent: st.lead.agent, model: st.lead.model }, models: Object.fromEntries(on.filter((x) => st.members[x.id].models.length).map((x) => [x.id, st.members[x.id].models])) });
           a.say(a.T.green('✓ saved as your default team (~/.config/headagent/config.json)'));
           return true;
         }
@@ -272,7 +303,7 @@ export function newRunScreen(app) {
       ];
       let team = null;
       try { team = buildTeam(); } catch { /* incomplete */ }
-      if (team && W >= 96) left.push('', T.bold('Your team'), ...orgChart(team, manifestOf(a.cwd), T).split('\n').map((l) => cut(l, 36)));
+      if (team && W >= 96) left.push('', T.bold('Your team'), ...orgChart(compactModels(team), manifestOf(a.cwd), T).split('\n').map((l) => cut(l, 36)));
       const { lines, row, title, note } = editor(a, W >= 96 ? W - Math.min(40, Math.max(32, Math.floor(W * 0.32))) - 5 : W - 4);
       return frame(a, W, H, { leftTitle: 'New team run', left, title, right: note || T.muted(`step ${st.step + 1} of 6`), lines: [...lines, ...(st.error ? ['', T.red(st.error)] : [])], selectRow: row });
     },
@@ -308,16 +339,37 @@ export function newRunScreen(app) {
     if (st.step === 2) {
       const lines = [...para(T, 'The members do the work. Cheaper or local models are fine here: the lead checks everything.', w), ''];
       const start = lines.length;
+      let row = start;
       agents.forEach((ag, i) => {
         const m = st.members[ag.id];
         const picked = i === st.row;
         const box_ = m.on ? T.green('◉') : T.faint('○');
-        const model = picked ? chooser(T, loading ? `${spin(a)} models…` : modelLabel(m.model), true) : T.muted(modelLabel(m.model));
+        const name = modelLabel(m.models[0] ?? m.model);
+        const more = m.models.length > 1 ? ` +${m.models.length - 1}` : '';
+        const model = picked && !st.modelPick ? chooser(T, loading ? `${spin(a)} models…` : `${cut(name, 24 - more.length)}${more}`, true) : `${T.muted(cut(name, 26 - more.length))}${T.accent(more)}`;
         const role = st.roleEdit?.id === ag.id ? `${T.muted('role')} ${fieldLines(T, st.roleEdit.f, 24, { placeholder: 'e.g. backend', maxLines: 1 })[0]}` : m.role ? T.cyan(`· ${m.role}`) : picked ? T.faint('e: add a role') : '';
+        if (picked) row = lines.length;
         lines.push(`${box_} ${pad(vend(T, ag.id, m.on ? T.bold(ag.label) : ag.label), 16)} ${pad(model, 30)} ${role}${ag.id === st.lead.agent ? T.faint('  (also leads)') : ''}`);
+        if (st.modelPick?.id === ag.id) {
+          // Several models for this member: the lead picks one per task (strong for hard work, cheap for the rest).
+          const list = pickList(ag.id);
+          const room = 8;
+          const from = Math.max(0, Math.min(st.modelPick.row - Math.floor(room / 2), list.length - room));
+          lines.push(`  ${T.faint('│')} ${T.muted(`Pick the models ${ag.label} may use. The lead chooses one per task; the first is the default.`)}`);
+          if (from > 0) lines.push(`  ${T.faint('│')} ${T.faint(`↑ ${from} more`)}`);
+          list.slice(from, from + room).forEach((id, j) => {
+            const k = from + j;
+            const at = m.models.indexOf(id);
+            const label = (st.models?.[ag.id] || []).find((x) => x.id === id)?.label;
+            if (k === st.modelPick.row) row = lines.length;
+            lines.push(`  ${T.faint('│')} ${at > -1 ? T.green('☑') : T.faint('☐')} ${pad(at > -1 ? T.bold(id) : id, 36)} ${at === 0 ? T.accent('default') : at > 0 ? T.muted(`#${at + 1}`) : ''}${label ? T.faint(`  ${label}`) : ''}`);
+          });
+          if (from + room < list.length) lines.push(`  ${T.faint('│')} ${T.faint(`↓ ${list.length - from - room} more`)}`);
+          lines.push(`  ${T.faint('╰')} ${T.faint(m.models.length > 1 ? `${m.models.length} models: the lead routes each task to one of them` : m.models.length ? 'one model: add more to let the lead choose' : 'none picked: it runs on its default model')}`);
+        }
       });
-      lines.push('', T.faint(`${writers()} member${writers() === 1 ? '' : 's'} · space turns one on or off · a all`));
-      return { title: 'Who is on the team?', row: start + st.row, lines };
+      lines.push('', T.faint(`${writers()} member${writers() === 1 ? '' : 's'} · space turns one on or off · m gives one several models · a all`));
+      return { title: 'Who is on the team?', row, lines };
     }
     if (st.step === 3) {
       const lines = [...para(T, 'After the lead signs off, an auditor from another vendor checks the result and can send it back.', w), ''];
@@ -350,8 +402,13 @@ export function newRunScreen(app) {
     const lines = [
       ...renderMarkdown(T, `**Goal:** ${st.goal.value}`, w),
       '',
-      ...(team ? orgChart(team, manifestOf(a.cwd), T).split('\n') : [T.red(err || 'Pick at least one member.')]),
+      ...(team ? orgChart(compactModels(team), manifestOf(a.cwd), T).split('\n') : [T.red(err || 'Pick at least one member.')]),
       '',
+      ...(team?.members.some((m) => m.models) ? [
+        T.bold('The lead picks a model per task'),
+        ...team.members.filter((m) => m.models).flatMap((m) => wrap(`${m.name}: ${m.models.map((x, i) => `${x}${i ? '' : ' (default)'}`).join(' · ')}`, w - 2).map((l, i) => `${i ? '  ' : T.faint('· ')}${T.muted(l)}`)),
+        '',
+      ] : []),
       `${T.muted('worktrees')} ${st.worktrees && st.git && writers() > 1 ? T.green('on') : 'off'}   ${T.muted('questions first')} ${st.grill ? T.green('yes') : 'no'}   ${T.muted('when done')} ${AFTER.find(([k]) => k === st.after)[1]}`,
       '',
       `${T.accent('▶')} ${T.bold('Press enter to start')}${st.grill ? T.muted(' — the lead reads the repo and asks you first') : ''}`,
@@ -1125,7 +1182,13 @@ const SOURCE_LABEL = { project: 'on here', headagent: 'headagent' };
  * or Settings) you pick the skills to suggest for every new project instead.
  */
 export function skillsScreen(app, { defaults = false, first = false, onDone = null } = {}) {
-  const st = { row: 0, scroll: 0, list: [], extra: [], cfg: new Set(loadConfig()?.skills || []), view: null };
+  const cfg0 = loadConfig() || {};
+  const st = { row: 0, scroll: 0, list: [], extra: [], cfg: new Set(cfg0.skills || []), cfgFor: { ...(cfg0.skillsFor || {}) }, view: null, who: null };
+  // The agents a skill can be for: the ones on this machine, your saved team first.
+  const installed = (app.data.agents?.() || []).filter((x) => x.installed);
+  const agents = [...installed.filter((x) => cfg0.agents?.includes(x.id)), ...installed.filter((x) => !cfg0.agents?.includes(x.id))];
+  const labelOf = (id) => agents.find((x) => x.id === id)?.label || id;
+  const forOf = (s) => ((defaults ? st.cfgFor : skillTargets(app.cwd))[s.name] || null);
   const refresh = () => {
     const proj = new Set(projectSkills(app.cwd).map((s) => s.name));
     const seen = new Set();
@@ -1133,21 +1196,43 @@ export function skillsScreen(app, { defaults = false, first = false, onDone = nu
     st.list = all.filter((s) => (seen.has(s.name) ? false : seen.add(s.name))).map((s) => ({ ...s, on: defaults ? st.cfg.has(s.name) : proj.has(s.name) }));
     st.row = Math.min(st.row, Math.max(0, st.list.length - 1));
   };
+  // Who uses it: row 0 is every agent, then one row per agent (pick any number of them).
+  const askWho = (s) => {
+    if (agents.length < 2) return;
+    const cur = forOf(s);
+    st.who = { name: s.name, row: 0, sel: new Set(cur || []) };
+  };
+  const saveWho = (a) => {
+    const w = st.who;
+    const list = w.sel.size && w.sel.size < agents.length ? agents.map((x) => x.id).filter((id) => w.sel.has(id)) : null;
+    st.who = null;
+    if (defaults) {
+      if (list) st.cfgFor[w.name] = list; else delete st.cfgFor[w.name];
+      saveConfig({ skillsFor: st.cfgFor });
+    } else {
+      try { setSkillFor(a.cwd, w.name, list); resync(a); } catch (e) { return a.say(a.T.red(e.message)); }
+    }
+    a.say(a.T.green(`✓ ${w.name} is for ${list ? list.map(labelOf).join(', ') : 'every agent'}`));
+  };
   refresh();
   const resync = (a) => { try { syncBundle(a.cwd); a.data.bundle?.reset?.(); } catch { /* no .headagent/ yet: the skills are still where the agents look */ } };
   const toggle = (a, s) => {
     const keepPick = () => { st.row = Math.max(0, st.list.findIndex((x) => x.name === s.name)); };
     if (defaults) {
-      if (st.cfg.has(s.name)) st.cfg.delete(s.name); else st.cfg.add(s.name);
-      saveConfig({ skills: [...st.cfg] });
-      refresh(); return keepPick();
+      if (st.cfg.has(s.name)) { st.cfg.delete(s.name); delete st.cfgFor[s.name]; } else st.cfg.add(s.name);
+      saveConfig({ skills: [...st.cfg], skillsFor: st.cfgFor });
+      refresh(); keepPick();
+      if (st.cfg.has(s.name)) askWho(s);
+      return;
     }
+    let turnedOn = false;
     try {
       if (s.on) { const r = disableSkill(a.cwd, s.name); a.say(r.kept.length ? a.T.yellow(`${s.name} off; left ${r.kept.join(', ')} (edited by hand)`) : a.T.green(`✓ ${s.name} is off here`)); }
-      else { const r = enableSkill(a.cwd, s); a.say(r.skipped.length ? a.T.yellow(`${s.name} on; ${r.skipped.join(', ')} already exists and was left alone`) : a.T.green(`✓ ${s.name} is on: ${r.written.join(', ')}`)); }
+      else { const r = enableSkill(a.cwd, s); turnedOn = true; a.say(r.skipped.length ? a.T.yellow(`${s.name} on; ${r.skipped.join(', ')} already exists and was left alone`) : a.T.green(`✓ ${s.name} is on: ${r.written.join(', ')}`)); }
       resync(a);
     } catch (e) { a.say(a.T.red(e.message)); }
     refresh(); keepPick(); // the pick follows the skill as it moves between groups
+    if (turnedOn) askWho(st.list[st.row]); // and then: which agents use it?
   };
   const addFrom = (a) => a.push(inputScreen({
     title: 'Add skills',
@@ -1177,10 +1262,22 @@ export function skillsScreen(app, { defaults = false, first = false, onDone = nu
   return {
     title: defaults ? (first ? 'Your skills' : 'Default skills') : 'Skills',
     live: false,
-    keys: () => (st.view ? [['↑↓', 'scroll'], ['space', st.list[st.row]?.on ? 'turn off' : 'turn on'], ['esc', 'back']]
-      : [['↑↓', 'move'], ['space', 'on/off'], ['enter', 'read it'], ['a', 'add from a folder or git'], ...(defaults ? [] : [['d', 'add my defaults']]), ['esc', first ? 'next' : 'back']]),
+    keys: () => (st.who ? [['↑↓', 'move'], ['space', 'pick'], ['enter', 'done'], ['esc', 'every agent']]
+      : st.view ? [['↑↓', 'scroll'], ['space', st.list[st.row]?.on ? 'turn off' : 'turn on'], ['esc', 'back']]
+        : [['↑↓', 'move'], ['space', 'on/off'], ...(st.list[st.row]?.on && agents.length > 1 ? [['f', 'for which agents']] : []), ['enter', 'read it'], ['a', 'add from a folder or git'], ...(defaults ? [] : [['d', 'add my defaults']]), ['esc', first ? 'next' : 'back']]),
     onKey(key, a) {
       const s = st.list[st.row];
+      if (st.who) {
+        const w = st.who; const n = agents.length + 1;
+        if (key === '\u001b[A' || key === 'k') w.row = (w.row - 1 + n) % n;
+        else if (key === '\u001b[B' || key === 'j') w.row = (w.row + 1) % n;
+        else if (key === ' ' || key === '\u001b[C' || key === '\u001b[D') {
+          if (w.row === 0) w.sel.clear();
+          else { const id = agents[w.row - 1].id; if (w.sel.has(id)) w.sel.delete(id); else w.sel.add(id); }
+        } else if (key === '\r') saveWho(a);
+        else if (key === '\u001b') { w.sel.clear(); saveWho(a); }
+        return true;
+      }
       if (st.view) {
         if (key === '\u001b' || key === '\r' || key === 'q') st.view = null;
         else if (key === '\u001b[A' || key === 'k') st.scroll = Math.max(0, st.scroll - 1);
@@ -1191,12 +1288,13 @@ export function skillsScreen(app, { defaults = false, first = false, onDone = nu
       if (key === '\u001b[A' || key === 'k') st.row = (st.row - 1 + st.list.length) % Math.max(1, st.list.length);
       else if (key === '\u001b[B' || key === 'j') st.row = (st.row + 1) % Math.max(1, st.list.length);
       else if (key === ' ' && s) toggle(a, s);
+      else if ((key === 'f' || key === '\u001b[C') && s?.on) askWho(s);
       else if (key === '\r' && s) { st.view = s; st.scroll = 0; }
       else if (key === 'a') addFrom(a);
       else if (key === 'd' && !defaults) {
         const want = st.list.filter((x) => st.cfg.has(x.name) && !x.on);
         if (!want.length) return a.say(a.T.muted(st.cfg.size ? 'Your default skills are already on.' : 'No default skills yet: pick them in Settings → Default skills.')), true;
-        for (const x of want) { try { enableSkill(a.cwd, x); } catch { /* skip */ } }
+        for (const x of want) { try { enableSkill(a.cwd, x, { agents: st.cfgFor[x.name] || null }); } catch { /* skip */ } }
         resync(a); refresh();
         a.say(a.T.green(`✓ turned on ${want.map((x) => x.name).join(', ')}`));
       } else if (key === '\u001b') { if (onDone) onDone(a); else a.pop(); }
@@ -1208,7 +1306,7 @@ export function skillsScreen(app, { defaults = false, first = false, onDone = nu
       const on = st.list.filter((s) => s.on).length;
       const intro = defaults
         ? (first ? 'Skills teach an agent one kind of job: a review checklist, test-first, a debugging routine. Pick the ones you want suggested in every project. You can skip this; nothing is used unless you turn it on.' : 'The skills suggested for every new project (press d in a project\'s Skills to add them).')
-        : 'Skills teach every agent in this project one kind of job. On means: copied to .claude/skills and .agents/skills (Claude Code, Codex, OpenCode read them), listed in every agent file, and the lead tells members which to follow.';
+        : 'Skills teach the agents in this project one kind of job. On means: copied where its agents look (.claude/skills for Claude Code, .agents/skills for Codex, OpenCode and the rest), listed in the agent files, and the lead tells the members it is for to follow it.';
       const lines = [...para(T, intro, LW - 4), ''];
       const rowAt = [];
       let group = null;
@@ -1217,7 +1315,10 @@ export function skillsScreen(app, { defaults = false, first = false, onDone = nu
         if (g !== group) { if (group) lines.push(''); lines.push(T.bold(g)); group = g; }
         rowAt[i] = lines.length;
         const src = s.source === 'headagent' || s.source === 'project' ? '' : T.faint(` ${s.source}`);
-        lines.push(`${s.on ? T.green('◉') : T.faint('○')} ${pad(s.on ? T.bold(s.name) : s.name, 22)} ${T.muted(cut(s.description, Math.max(10, LW - 32)))}${src}`);
+        const who = s.on && agents.length > 1 ? forOf(s) : null;
+        const chip = who ? ` ${who.map((id) => vend(T, id, '●')).join('')}` : '';
+        const chipW = who ? who.length + 1 : 0;
+        lines.push(`${s.on ? T.green('◉') : T.faint('○')} ${pad(s.on ? T.bold(s.name) : s.name, 22)}${chip} ${T.muted(cut(s.description, Math.max(10, LW - 32 - chipW)))}${src}`);
       });
       if (!st.list.length) lines.push(T.faint('No skills found. Press a to add some.'));
       // Keep the pick in view.
@@ -1226,8 +1327,28 @@ export function skillsScreen(app, { defaults = false, first = false, onDone = nu
       const start = lines.length > room ? Math.max(0, Math.min(pickLine - Math.floor(room / 2), lines.length - room)) : 0;
       const leftBox = box(T, { title: T.bold(defaults ? (first ? 'Your skills' : 'Default skills') : 'Skills'), right: T.muted(first ? 'step 3 of 3' : `${on} on`), lines: lines.slice(start, start + room), width: LW, height: H, active: !st.view, selectRow: pickLine - start });
       const s = st.view || st.list[st.row];
+      if (st.who) {
+        const w = st.who;
+        const PW = W >= 100 ? W - LW - 1 : W;
+        const every = !w.sel.size || w.sel.size === agents.length;
+        const wl = [
+          ...para(T, `Which agents should use ${w.name}? Pick any of them. Members on other agents won't be pointed at it, and it is copied only where these agents look.`, PW - 4),
+          '',
+          `${every ? T.accent('◉') : T.faint('○')} ${T.bold('Every agent')}  ${T.faint('recommended')}`,
+          '',
+          ...agents.map((ag) => `${w.sel.has(ag.id) ? T.green('☑') : T.faint('☐')} ${pad(vend(T, ag.id, T.bold(ag.label)), 18)} ${T.faint(ag.id === 'claude' ? '.claude/skills' : '.agents/skills')}`),
+          '',
+          T.faint(every ? 'Every agent on this machine uses it.' : `Only ${agents.filter((x) => w.sel.has(x.id)).map((x) => x.label).join(', ')}.`),
+        ];
+        const pickRow = w.row === 0 ? wl.indexOf(wl.find((l) => l.includes('Every agent'))) : wl.length - agents.length - 2 + (w.row - 1);
+        const whoBox = box(T, { title: T.bold(`Who uses ${w.name}?`), right: T.muted(every ? 'every agent' : `${w.sel.size} of ${agents.length}`), lines: wl, width: PW, height: H, active: true, selectRow: pickRow });
+        if (W < 100) return whoBox;
+        return columns(box(T, { title: T.bold(defaults ? (first ? 'Your skills' : 'Default skills') : 'Skills'), right: T.muted(first ? 'step 3 of 3' : `${on} on`), lines: lines.slice(start, start + room), width: LW, height: H, selectRow: pickLine - start }), whoBox, LW);
+      }
       const body = s ? renderMarkdown(T, skillText(s).replace(/^---[\s\S]*?---\n/, ''), (W >= 100 ? W - LW - 1 : W) - 4) : [];
-      const head = s ? [`${s.on ? T.green('◉ on') : T.faint('○ off')}  ${T.muted(s.source === 'headagent' ? 'from headagent\'s library' : s.source === 'project' ? 'in .headagent/skills' : `from ${s.source}`)}${s.files > 1 ? T.muted(` · ${s.files} files`) : ''}`, ''] : [];
+      const who = s?.on && agents.length > 1 ? forOf(s) : null;
+      const forLine = s?.on && agents.length > 1 ? [`${T.muted('for')} ${who ? who.map((id) => vend(T, id, labelOf(id))).join(T.faint(', ')) : T.muted('every agent')}  ${T.faint('f to change')}`] : [];
+      const head = s ? [`${s.on ? T.green('◉ on') : T.faint('○ off')}  ${T.muted(s.source === 'headagent' ? 'from headagent\'s library' : s.source === 'project' ? 'in .headagent/skills' : `from ${s.source}`)}${s.files > 1 ? T.muted(` · ${s.files} files`) : ''}`, ...forLine, ''] : [];
       if (st.view) {
         const room2 = H - 2 - head.length;
         st.scroll = Math.min(st.scroll, Math.max(0, body.length - room2));
