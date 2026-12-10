@@ -8,7 +8,7 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyLook, box, BRAND, columns, currentLook, cut, keyBar, LINES, mix, pad, PALETTE, theme, THEMES, VENDORS } from './theme.js';
-import { autoAuditor, chatLog, followUpRun, normalizeTeam, orgChart, runPeople, runTeam, talkTo } from './team.js';
+import { autoAuditor, chatLog, converse, isStale, logChat, normalizeTeam, orgChart, recoverRun, runPeople, runTeam, talkTo, turnTasks } from './team.js';
 import { postSteer, readState } from './bus.js';
 import { disableSkill, enableSkill, librarySkills, personalSkills, projectSkills, setSkillFor, skillsFrom, skillTargets, skillText } from './skills.js';
 import { syncBundle } from './ops.js';
@@ -557,28 +557,31 @@ export function interviewScreen(app, params) {
 /** A team run (or a follow-up) going on in the background while you look around the app. */
 function startJob(app, fn) {
   const job = { id: null, finished: false, res: null, error: null };
-  fn((e) => { if (e.type === 'start') job.id = e.runId; })
+  // The app knows a team works in this window, so quitting asks first (see App.onKey).
+  (app.jobs ||= new Set()).add(job);
+  // Started on the next tick, so whoever keeps the job has it before the work reports anything.
+  Promise.resolve().then(() => fn((e) => { if (e.type === 'start') job.id = e.runId; }))
     .then((r) => { job.res = r; job.id ||= r?.runId; }, (e) => { job.error = e; })
-    .finally(() => { job.finished = true; app.paint(); });
+    .finally(() => { job.finished = true; app.jobs?.delete(job); app.paint(); });
   return job;
 }
 
 /** The live dashboard for a run, until it ends (or you leave with q). */
-const watchRun = (app, getId, done) => app.suspend(async () => {
+const watchRun = (app, getId, done, { stay = false } = {}) => app.suspend(async () => {
   const t = Date.now();
   while (!getId() && !done() && Date.now() - t < 30_000) await sleep(50);
-  // It stays open when the run ends: c asks for changes, m talks to an agent, q comes back here.
-  if (getId()) await liveDashboard(() => snapshot(app.cwd, { runId: getId() }), { done, holdMs: 1500, steer: true, from: 'human', stay: true, quitLabel: 'back' });
+  // Watching a team at work, the dashboard closes when it is done, and the conversation shows what
+  // the team did. Opened on a finished run, it stays until you leave it.
+  if (getId()) await liveDashboard(() => snapshot(app.cwd, { runId: getId() }), { done, holdMs: 2500, steer: true, from: 'human', stay, quitLabel: 'back' });
 }, { pauseAfter: false });
 
 /** Run the team on the live dashboard, then show the result screen in the app. */
 export function startRun(app, { goal, team, worktrees, brief = null, briefQa = [], briefUsage = null, leadSession = null, after = 'ask' }) {
   const job = startJob(app, (onEvent) => runTeam(app.cwd, { goal, team, worktrees, brief, briefQa, briefUsage, leadSession, from: 'human', onEvent }));
-  // Replace the form with the result screen, then open the dashboard.
+  // Replace the form with the conversation (the run's menu behind it), then open the dashboard.
   while (app.stack.length > 1) app.stack.pop();
-  const screen = runResultScreen(app, { job, after });
-  app.push(screen);
-  screen.watch(app);
+  const { ctl } = openConversation(app, { job, after, title: cut(goal, 40) });
+  ctl.watch(app);
 }
 
 function shipLines(T, out) {
@@ -592,115 +595,384 @@ function shipLines(T, out) {
   return lines;
 }
 
-const STATUS_PILL = { approved: 'green', done: 'green', failed: 'red', 'audit-rejected': 'red', 'changes-requested': 'yellow' };
+const STATUS_PILL = { approved: 'green', done: 'green', failed: 'red', 'audit-rejected': 'red', 'changes-requested': 'yellow', interrupted: 'yellow' };
 const runPillOf = (T, status) => T.pill(String(status || 'running').toUpperCase(), PALETTE[STATUS_PILL[status] || 'muted']);
 
 /**
- * One run: while it works, watch it or message an agent; when it is done, read what the lead said,
- * ask for changes (a follow-up in the same run), talk to any agent about its work, see the changes
- * and ship them. Used right after a run from the app and for any run under Runs.
+ * Everything a run's screens share: the run record, the job working on it (the run itself, or a
+ * turn of the conversation), shipping, and the files the team changed. The conversation (a chat
+ * with the lead) and the run's menu are two views of it.
  */
-export function runResultScreen(app, { runId = null, job = null, after = 'ask', record = null } = {}) {
-  let A = app; // the app; screens built for Runs get it on their first render
-  let cache = { at: 0, rec: null };
-  let shipped = null;
-  let autoShipDone = !job; // the form's "when it is done" choice, only for the run it started
-  let changed; // the team's files, worked out once per finished round
-  let changedFor = null;
-  const id = () => job?.id || runId;
-  const rec = () => {
-    if (!id() || !A) return null;
-    if (Date.now() - cache.at > 400) cache = { at: Date.now(), rec: readState(A.cwd).runs?.[id()] || (record?.id === id() ? record : null) };
-    return cache.rec;
+function runController(app, { runId = null, job = null, after = 'ask', record = null } = {}) {
+  const c = { A: app, job, shipped: null, autoShipDone: !job, changed: undefined, changedFor: null, cache: { at: 0, rec: null } };
+  c.id = () => c.job?.id || runId;
+  c.rec = () => {
+    if (!c.id() || !c.A) return null;
+    if (Date.now() - c.cache.at > 400) {
+      let rec = readState(c.A.cwd).runs?.[c.id()] || null;
+      // A run whose app or terminal was closed mid-way: close it, so the conversation can go on.
+      if (rec && isStale(rec) && !(c.job && !c.job.finished)) { try { rec = recoverRun(c.A.cwd, rec.id) || rec; } catch { /* shown as it is */ } }
+      c.cache = { at: Date.now(), rec: rec || (record?.id === c.id() ? record : null) };
+    }
+    return c.cache.rec;
   };
   // Busy while the job runs, or while the run is going (a follow-up started from the dashboard, say).
-  const busy = () => (job && !job.finished) || Boolean(rec() && !rec().ended);
-  const fresh = () => { cache.at = 0; };
-  const watch = (a) => watchRun(a, id, () => !busy());
-  const ship = (a, opts) => {
-    const r = rec();
+  c.busy = () => (c.job && !c.job.finished) || Boolean(c.rec() && !c.rec().ended);
+  c.fresh = () => { c.cache.at = 0; };
+  // Opened while the team works, the dashboard closes by itself when it is done (unless you are
+  // looking inside a task); opened on a finished run, it stays until you leave it.
+  c.watch = (a) => watchRun(a, c.id, () => !c.busy(), { stay: !c.busy() });
+  c.ship = (a, opts) => {
+    const r = c.rec();
     try {
       const prior = r?.shippedBefore?.at(-1);
-      shipped = shipRun(a.cwd, { runId: id(), ...(prior && !opts.branch ? { branch: `${prior.branch}-${(r.followUps?.length || 0) + 1}` } : {}), ...opts });
-      fresh();
-      a.push(textScreen('Shipped', () => shipLines(a.T, shipped)));
+      c.shipped = shipRun(a.cwd, { runId: c.id(), ...(prior && !opts.branch ? { branch: `${prior.branch}-${(r.followUps?.length || 0) + 1}` } : {}), ...opts });
+      c.fresh();
+      a.push(textScreen('Shipped', () => shipLines(a.T, c.shipped)));
     } catch (e) { a.say(a.T.red(`Not shipped: ${e.message}`)); }
   };
-  const askForChanges = (a) => a.push(inputScreen({
-    title: 'Continue',
-    prompt: 'What next? More work, a change to what was done, or a fix. The same lead and team take it in this conversation: the lead continues its own session, so it remembers what it read and decided, and it is told what changed in the code since. It plans only what you ask for, the team does it, and it is reviewed again.',
-    placeholder: 'e.g. Now add rate limits per API key, and use padStart in the formatter',
-    lines: 5,
-    onSubmit: (text, x) => {
-      job = startJob(x, (onEvent) => followUpRun(x.cwd, { runId: id(), feedback: text, from: 'human', onEvent }));
-      job.id = id();
-      changed = undefined; shipped = null; autoShipDone = true; fresh();
-      x.pop();
-      watch(x);
-    },
-  }));
+  /** The files the team changed, worked out once per finished turn (null: not a git repo, or no snapshot). */
+  c.files = (a) => {
+    const r = c.rec();
+    if (!r?.ended) return null;
+    if (c.changedFor !== r.ended) { c.changedFor = r.ended; c.changed = null; try { c.changed = teamChanges(a.cwd, findRun(a.cwd, r.id)).files.filter((f) => !isConversationFile(f)); } catch { /* not a git repo, or no snapshot */ } }
+    return c.changed;
+  };
+  /** The form's "when it is done" choice, once, for the run it started. */
+  c.tick = (a) => {
+    const r = c.rec();
+    if (c.job && !c.autoShipDone && !c.busy() && r && ['branch', 'pr'].includes(after) && ['approved', 'done'].includes(r.status)) { c.autoShipDone = true; setTimeout(() => c.ship(a, { push: after === 'pr', pr: after === 'pr' }), 0); }
+  };
+  /** Start a new turn on this run (the job's id is the run's). */
+  c.start = (a, fn) => {
+    const id = c.id();
+    c.job = startJob(a, fn);
+    c.job.id ||= id;
+    c.changed = undefined; c.changedFor = null; c.shipped = null; c.autoShipDone = true; c.fresh();
+    return c.job;
+  };
+  return c;
+}
+
+/**
+ * One run as a menu: while it works, watch it or message an agent; when it is done, continue the
+ * conversation with the lead, talk to any agent about its work, read the report, see the changes
+ * and ship them. The conversation opens on top of it (see openConversation); Esc there comes here.
+ */
+export function runResultScreen(app, opts = {}) {
+  const ctl = runController(app, opts);
   const screen = menuScreen({
-    title: 'Conversation',
+    title: 'Run',
     intro: (a, w) => {
-      A = a;
+      ctl.A = a;
       const T = a.T;
-      const r = rec();
-      if (job?.error) return wrap(`The run stopped: ${job.error.message}`, w).map((l) => T.red(l));
+      const r = ctl.rec();
+      if (ctl.job?.error) return wrap(`The run stopped: ${ctl.job.error.message}`, w).map((l) => T.red(l));
       if (!r) return [`${T.accent(spin(a))} ${T.bold('Starting the team…')}`];
       const tasks = r.tasks || [];
       const head = [
         T.bold(cut(r.goal, w)),
-        `${busy() ? `${T.accent(spin(a))} ${T.pill(String(r.status || 'running').toUpperCase(), PALETTE.accent)}` : runPillOf(T, r.status)} ${T.muted(`${tasks.filter((t) => t.status === 'done').length}/${tasks.length} tasks done`)}${r.costUsd ? T.muted(` · ${money(r.costUsd)}`) : ''}${r.audit?.status && r.audit.status !== 'pending' ? T.muted(` · audit ${r.audit.status}`) : ''}${r.followUps?.length ? T.muted(` · ${r.followUps.length} follow-up${r.followUps.length > 1 ? 's' : ''}`) : ''}${r.shipped ? T.green(` · on ${r.shipped.branch}`) : ''}`,
+        `${ctl.busy() ? `${T.accent(spin(a))} ${T.pill(String(r.status || 'running').toUpperCase(), PALETTE.accent)}` : runPillOf(T, r.status)} ${T.muted(`${tasks.filter((t) => t.status === 'done').length}/${tasks.length} tasks done`)}${r.costUsd ? T.muted(` · ${money(r.costUsd)}`) : ''}${r.audit?.status && r.audit.status !== 'pending' ? T.muted(` · audit ${r.audit.status}`) : ''}${r.followUps?.length ? T.muted(` · ${r.followUps.length} follow-up${r.followUps.length > 1 ? 's' : ''}`) : ''}${r.shipped ? T.green(` · on ${r.shipped.branch}`) : ''}`,
       ];
-      if (busy()) return [...head, ...wrap('The team is working. Watch it (1), or message an agent and it takes the message in without starting over.', w).map((l) => T.muted(l))];
+      if (ctl.busy()) return [...head, ...wrap('The team is working. Watch it (1), or message an agent and it takes the message in without starting over.', w).map((l) => T.muted(l))];
       // Things worth a second look: failed tasks (a model that stopped at its step limit, say).
       const failed = tasks.filter((t) => t.status === 'failed');
       for (const t of failed.slice(-3)) head.push(T.yellow(cut(`! ${t.id} ${t.assignee}: ${String(t.result || '').replace(/^FAILED:\s*/, '').split('\n')[0]}`, w)));
       if (failed.length) head.push(...wrap('Continue (2) to have the lead hand it to someone else, or talk to the agent (3).', w).map((l) => T.muted(l)));
-      const leadNode = r.team ? r.nodes?.[r.team.name] : null;
-      if (r.leadSession && leadNode) head.push(T.faint(cut(r.leadContinuity === 'summary'
-        ? `${r.adopted ? 'This conversation came with the repository' : "The lead's earlier session was gone"}, so it started a new ${agentLabelOf(leadNode.agent)} session from the recap; that one continues now.`
-        : `The lead remembers this conversation (its ${agentLabelOf(leadNode.agent)} session continues).`, w)));
-      else if (r.recap) head.push(T.faint(cut(`The lead starts from its recap of this conversation${r.adopted ? ' (it came with the repository)' : ''}.`, w)));
-      if (r.conversationFile) head.push(T.faint(cut(`Written down in ${r.conversationFile}: commit it and continue on any machine.`, w)));
-      if (r.learned?.length) head.push(T.faint(cut(`Added to the project memory: ${r.learned.at(-1)}${r.learned.length > 1 ? ` (+${r.learned.length - 1})` : ''}`, w)));
+      head.push(...continuityLines(T, r, w));
       return head;
     },
     items: (a) => {
-      A = a;
-      const r = rec();
-      if (job?.error || (!r && !busy())) return [{ key: '0', label: 'Back home', run: (x) => { while (x.stack.length > 1) x.stack.pop(); x.paint(); } }];
-      if (busy()) {
+      ctl.A = a;
+      ctl.tick(a);
+      const r = ctl.rec();
+      const home = { key: '0', label: 'Back home', run: (x) => { while (x.stack.length > 1) x.stack.pop(); x.paint(); } };
+      const talk = { key: '2', label: 'The conversation', hint: 'Talk with the lead the way you would in its own CLI: it answers, or takes what you ask for to the team. What the team did is there too.', run: (x) => x.push(conversationScreen(x, ctl)) };
+      if (ctl.job?.error || (!r && !ctl.busy())) return [home];
+      if (ctl.busy()) {
         return [
-          { key: '1', label: 'Watch the team', hint: 'The live dashboard: who is doing what, each agent\'s instructions, activity and diff. There, m messages an agent and r sends a task back.', run: watch },
-          { key: '2', label: 'Message an agent', hint: 'It stops, takes your message in and carries on in the same session.', preview: (x, w) => peoplePreview(x, r, w), run: (x) => x.push(peopleScreen(x, () => (fresh(), rec()), { live: true })) },
-          { key: '0', label: 'Back home', hint: 'The team keeps working; open it again from Runs.', run: (x) => { while (x.stack.length > 1) x.stack.pop(); x.paint(); } },
+          { key: '1', label: 'Watch the team', hint: 'The live dashboard: who is doing what, each agent\'s instructions, activity and diff. There, m messages an agent and r sends a task back.', run: ctl.watch },
+          talk,
+          { key: '3', label: 'Message an agent', hint: 'It stops, takes your message in and carries on in the same session.', preview: (x, w) => peoplePreview(x, r, w), run: (x) => x.push(peopleScreen(x, () => (ctl.fresh(), ctl.rec()), { live: true })) },
+          { ...home, hint: 'The team keeps working; open it again from Conversations.' },
         ];
       }
-      if (job && !autoShipDone && ['branch', 'pr'].includes(after) && ['approved', 'done'].includes(r.status)) { autoShipDone = true; setTimeout(() => ship(a, { push: after === 'pr', pr: after === 'pr' }), 0); }
-      if (changedFor !== r.ended) { changedFor = r.ended; changed = null; try { changed = teamChanges(a.cwd, findRun(a.cwd, r.id)).files.filter((f) => !isConversationFile(f)); } catch { /* not a git repo, or no snapshot */ } }
-      const files = changed;
+      const files = ctl.files(a);
       const canShip = files?.length && !r.shipped;
       const review = String(r.review || '').replace(/^VERDICT:.*\n?/, '');
       return [
         { key: '1', label: 'What the lead said', hint: 'The lead\'s review of the work.', preview: (x, w) => renderMarkdown(x.T, review || '(no review)', w).slice(0, 60), run: (x) => x.push(textScreen('The lead\'s review', (y, w) => renderMarkdown(y.T, r.review || '(none)', w))) },
-        { key: '2', label: 'Continue', hint: 'What next: more work, a change, a fix. The same lead and team pick it up in this conversation; the lead remembers it and sees what changed in the code since.', run: askForChanges },
-        { key: '3', label: 'Talk to the team', badge: a.T.muted(`${Object.keys(r.nodes || {}).length} agents`), hint: 'Ask any agent about its work, or give feedback on its feedback. Each one continues the session it worked in, so it remembers.', preview: (x, w) => peoplePreview(x, r, w), run: (x) => x.push(peopleScreen(x, rec)) },
-        { key: '4', label: 'Read the report', hint: 'The brief, follow-ups, every task, the review, the audit and each member\'s answer.', run: (x) => x.push(textScreen('Report', (y, w) => renderMarkdown(y.T, readFileSyncSafe(join(y.cwd, '.headagent', 'runs', `${r.id}-team.md`)) || '(no report yet)', w))) },
+        { ...talk, label: 'Continue the conversation', badge: a.T.muted(`${(r.followUps?.length || 0) + 1} turn(s)`) },
+        { key: '3', label: 'Talk to the team', badge: a.T.muted(`${Object.keys(r.nodes || {}).length} agents`), hint: 'Ask any agent about its work, or give feedback on its feedback. Each one continues the session it worked in, so it remembers.', preview: (x, w) => peoplePreview(x, r, w), run: (x) => x.push(peopleScreen(x, ctl.rec)) },
+        { key: '4', label: 'Read the report', hint: 'The brief, follow-ups, every task, the review, the audit and each member\'s answer.', run: (x) => x.push(reportScreen(x, r)) },
         { key: '5', label: 'See the changes', badge: files ? a.T.muted(`${files.length} file(s)`) : '', hint: files ? 'Everything the team changed, as one diff.' : 'The diff each writing task made.', preview: (x) => (files || []).slice(0, 40).map((f) => `  ${x.T.green('•')} ${f}`), run: (x) => x.push(textScreen('Changes', (y) => diffOf(y, r))) },
         ...(canShip ? [
-          { key: '6', label: 'Commit to a new branch', hint: 'Only the team\'s changes; anything you had uncommitted before stays out. You end up on the new branch.', run: (x) => ship(x, {}) },
-          ...(hasRemote(a.cwd) ? [{ key: '7', label: 'Commit, push and open a draft PR', hint: 'The same, then git push and a draft pull request with gh (or a link to open one).', run: (x) => ship(x, { push: true, pr: true }) }] : []),
+          { key: '6', label: 'Commit to a new branch', hint: 'Only the team\'s changes; anything you had uncommitted before stays out. You end up on the new branch.', run: (x) => ctl.ship(x, {}) },
+          ...(hasRemote(a.cwd) ? [{ key: '7', label: 'Commit, push and open a draft PR', hint: 'The same, then git push and a draft pull request with gh (or a link to open one).', run: (x) => ctl.ship(x, { push: true, pr: true }) }] : []),
         ] : []),
-        ...(openLead(r) ? [{ key: 'o', label: `Open the lead's session in ${agentLabelOf(r.nodes[r.team.name].agent)}`, hint: 'Carry on by hand, in the lead\'s own CLI, in the very conversation it had. Come back here and Continue: the lead picks up from where you left it.', run: (x) => openLead(r)(x) }] : []),
-        { key: '8', label: 'Open the dashboard', hint: 'The final state: every agent\'s instructions, activity and diff.', run: watch },
+        ...(openLead(r) ? [{ key: 'o', label: `Open the lead's session in ${agentLabelOf(r.nodes[r.team.name].agent)}`, hint: 'Carry on by hand, in the lead\'s own CLI, in the very conversation it had. Come back here and continue: the lead picks up from where you left it.', run: (x) => openLead(r)(x) }] : []),
+        { key: '8', label: 'Open the dashboard', hint: 'The final state: every agent\'s instructions, activity and diff.', run: ctl.watch },
         { key: '9', label: 'Replay it', hint: 'Play the run back from its recorded timeline.', run: (x) => x.suspend(() => x.commands.top?.({ _: [], replay: r.id }, x.cwd), { pauseAfter: false }) },
-        { key: '0', label: 'Back home', run: (x) => { while (x.stack.length > 1) x.stack.pop(); x.paint(); } },
+        home,
       ];
     },
   });
-  screen.watch = watch;
+  screen.ctl = ctl;
+  screen.watch = ctl.watch;
   return screen;
+}
+
+/** Open a run the way you left it: its conversation with the lead, with the run's menu behind it. */
+export function openConversation(app, { title = null, ...opts } = {}) {
+  const menu = runResultScreen(app, opts);
+  const rec = menu.ctl.rec();
+  app.push({ ...menu, title: title || (rec?.goal ? cut(rec.goal, 40) : 'Run') });
+  const chat = conversationScreen(app, menu.ctl);
+  app.push(chat);
+  return { menu, chat, ctl: menu.ctl };
+}
+
+function continuityLines(T, r, w) {
+  const out = [];
+  const leadNode = r.team ? r.nodes?.[r.team.name] : null;
+  if (r.leadSession && leadNode) out.push(T.faint(cut(r.leadContinuity === 'summary'
+    ? `${r.adopted ? 'This conversation came with the repository' : "The lead's earlier session was gone"}, so it started a new ${agentLabelOf(leadNode.agent)} session from the recap; that one continues now.`
+    : `The lead remembers this conversation (its ${agentLabelOf(leadNode.agent)} session continues).`, w)));
+  else if (r.recap) out.push(T.faint(cut(`The lead starts from its recap of this conversation${r.adopted ? ' (it came with the repository)' : ''}.`, w)));
+  if (r.conversationFile) out.push(T.faint(cut(`Written down in ${r.conversationFile}: commit it and continue on any machine.`, w)));
+  if (r.learned?.length) out.push(T.faint(cut(`Added to the project memory: ${r.learned.at(-1)}${r.learned.length > 1 ? ` (+${r.learned.length - 1})` : ''}`, w)));
+  return out;
+}
+
+const reportScreen = (app, r) => textScreen('Report', (y, w) => renderMarkdown(y.T, readFileSyncSafe(join(y.cwd, '.headagent', 'runs', `${r.id}-team.md`)) || '(no report yet)', w));
+
+// ---------------------------------------------------------------- the conversation
+
+/**
+ * What the conversation shows, in order: your messages, the lead's answers, and each turn's
+ * outcome (its verdict, what was done and by whom, the lead's review). Pure, for tests.
+ */
+export function conversationEntries(root, rec) {
+  if (!rec) return [];
+  const ms = (iso, d = 0) => { const t = Date.parse(iso || ''); return Number.isFinite(t) ? t : d; };
+  const t0 = ms(rec.started);
+  const fus = rec.followUps || [];
+  const results = rec.turnResults || [];
+  const out = [{ type: 'you', text: rec.goal, at: t0, goal: true }];
+  const turns = [0, ...fus.map((f) => f.n)];
+  turns.forEach((n, i) => {
+    const fu = n ? fus.find((f) => f.n === n) : null;
+    const at = n ? ms(fu?.at, t0) : t0;
+    if (fu) out.push(fu.via === 'chat' ? { type: 'note', text: 'The lead took it to the team.', at } : { type: 'you', text: fu.text, at, from: fu.from });
+    const last = i === turns.length - 1;
+    if (last && !rec.ended) return; // still working: the screen shows it live
+    const res = results.find((x) => x.n === n);
+    const end = res?.ended ? ms(res.ended) : last ? ms(rec.ended, at) : ms(fus[i]?.at, at) - 1;
+    out.push({
+      type: 'turn', n, last, at: end,
+      status: res?.status || (last ? rec.status : fus[i]?.after) || 'done',
+      review: res ? res.review : last ? rec.review || '' : '',
+      audit: res ? res.audit : last ? rec.audit?.status || null : null,
+      tasks: turnTasks(rec, n),
+    });
+  });
+  const lead = rec.team?.name;
+  if (lead) {
+    for (const m of chatLog(root, rec.id, lead)) {
+      out.push(m.who === 'you'
+        ? { type: 'you', text: m.text, at: ms(m.at), steer: Boolean(m.steer), mode: m.mode }
+        : { type: 'lead', text: m.text, at: ms(m.at), ok: m.ok !== false, costUsd: m.costUsd || 0, work: m.work || null });
+    }
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+const TASK_ICON = { done: ['green', '✓'], failed: ['red', '✗'], skipped: ['faint', '–'] };
+const RUN_DOING = { planning: 'The lead is planning', supervising: 'The team is working', running: 'The team is working', reviewing: 'The lead is reviewing the work', auditing: 'The auditor is checking the lead\'s result' };
+const SLASH = [
+  ['/watch', 'the live dashboard'],
+  ['/changes', 'what the team changed, as one diff'],
+  ['/review', 'the lead\'s last review in full'],
+  ['/report', 'the whole report'],
+  ['/ship', 'commit the team\'s changes to a new branch'],
+  ['/pr', 'commit, push and open a draft pull request'],
+  ['/team', 'talk to one of the members'],
+  ['/open', 'open the lead\'s session in its own CLI'],
+  ['/menu', 'the run\'s menu: replay, back home'],
+];
+const TALK_MODES = [['auto', 'the lead decides'], ['talk', 'just talk'], ['work', 'the team does it']];
+
+function taskLine(T, t, w) {
+  const [color, icon] = TASK_ICON[t.status] || ['accent', '•'];
+  const who = `${t.assignee || ''}${t.model ? ` · ${t.model}` : ''}`;
+  return `  ${T[color](icon)} ${cut(`${t.id} ${t.title}`, Math.max(10, w - who.length - 6))} ${T.muted(who)}`;
+}
+
+/** One entry of the conversation as lines. */
+function entryLines(T, e, w, { lead, leadAgent, files }) {
+  if (e.type === 'you') {
+    const tag = e.goal ? T.faint(' the goal') : e.steer ? T.faint(' while the team worked') : e.mode === 'work' ? T.faint(' for the team') : '';
+    const lines = wrap(e.text, w - 2);
+    return [`${T.accent(T.bold('you'))}${tag}`, ...(e.goal && lines.length > 8 ? [...lines.slice(0, 8), '…'] : lines).map((l) => `  ${l}`), ''];
+  }
+  if (e.type === 'note') return [`  ${T.faint(`↳ ${e.text}`)}`, ''];
+  if (e.type === 'lead') {
+    return [`${vend(T, leadAgent, T.bold(lead))}${e.ok ? '' : T.red(' failed')}${e.costUsd ? T.faint(` ${money(e.costUsd)}`) : ''}`, ...renderMarkdown(T, e.text || '', w - 2).map((l) => `  ${l}`), ...(e.work ? [`  ${T.faint('↳ for the team:')} ${T.muted(cut(e.work.replace(/\s+/g, ' '), w - 20))}`] : []), ''];
+  }
+  // A turn's outcome.
+  const done = e.tasks.filter((t) => t.status === 'done').length;
+  const head = `${vend(T, leadAgent, T.bold(lead))} ${runPillOf(T, e.status)} ${T.muted(`${e.n ? `follow-up ${e.n}` : 'the goal'} · ${done}/${e.tasks.length} tasks done${e.audit && e.audit !== 'pending' ? ` · audit ${e.audit}` : ''}`)}`;
+  const lines = [head];
+  if (e.tasks.length) {
+    lines.push(`  ${T.bold('What was done')}`);
+    for (const t of e.tasks) {
+      lines.push(taskLine(T, t, w));
+      if (t.status === 'failed') lines.push(`      ${T.yellow(cut(String(t.result || '').replace(/^FAILED:\s*/, '').split('\n')[0], w - 8))}`);
+    }
+  } else lines.push(`  ${T.faint('No tasks: the lead had nothing to hand out.')}`);
+  if (e.last && files?.length) lines.push(`  ${T.bold(`Changed ${files.length} file${files.length > 1 ? 's' : ''}`)} ${T.muted(cut(files.join(', '), w - 20))}`);
+  const review = renderMarkdown(T, String(e.review || '').replace(/^VERDICT:.*\n?/, '').trim(), w - 2);
+  if (review.length) {
+    lines.push(`  ${T.bold(e.last ? 'The lead\'s review' : 'Review')}`);
+    const cap = e.last ? review : review.slice(0, 8);
+    lines.push(...cap.map((l) => `  ${l}`), ...(cap.length < review.length ? [`  ${T.faint('…')}`] : []));
+  }
+  return [...lines, ''];
+}
+
+/**
+ * The conversation with the lead, after (and during) a run: what the team did, then a chat like the
+ * one in the lead's own CLI. Each message goes to the lead, who answers, or says what it will have
+ * the team do and the team does it right here (tab: let the lead decide, just talk, or send it
+ * straight to the team). / opens the rest: the dashboard, the changes, shipping, the report.
+ */
+export function conversationScreen(app, ctl) {
+  // What you type and how far you scrolled belong to this screen; the turn going on (the lead
+  // answering, then the team) belongs to the run, so leaving and coming back keeps it.
+  const st = { f: { value: '', cursor: 0 }, mode: ctl.mode || 'auto', scroll: 0 };
+  ctl.turn ||= { phase: null, raw: '', started: 0, pending: null };
+  const tn = ctl.turn;
+  const clear = () => { st.f = { value: '', cursor: 0 }; };
+  const slash = (a, cmd) => {
+    const r = ctl.rec();
+    const name = cmd.split(/\s+/)[0].toLowerCase();
+    const hit = SLASH.find(([c]) => c === name) || SLASH.find(([c]) => c.startsWith(name));
+    if (!hit) return a.say(a.T.yellow(`No ${name}. Type / to see the commands.`));
+    if (hit[0] === '/menu') return a.pop();
+    if (hit[0] === '/watch') return ctl.watch(a);
+    if (!r) return a.say(a.T.yellow('The run has not started yet.'));
+    if (hit[0] === '/review') return a.push(textScreen('The lead\'s review', (y, w) => renderMarkdown(y.T, r.review || '(none yet)', w)));
+    if (hit[0] === '/report') return a.push(reportScreen(a, r));
+    if (hit[0] === '/team') return a.push(peopleScreen(a, ctl.busy() ? () => (ctl.fresh(), ctl.rec()) : ctl.rec, { live: ctl.busy() }));
+    if (ctl.busy()) return a.say(a.T.yellow('The team is still working: try that when it is done.'));
+    if (hit[0] === '/changes') return a.push(textScreen('Changes', (y) => diffOf(y, r)));
+    if (hit[0] === '/open') return openLead(r) ? openLead(r)(a) : a.say(a.T.yellow('The lead\'s CLI cannot resume its session.'));
+    if (hit[0] === '/ship' || hit[0] === '/pr') {
+      if (r.shipped) return a.say(a.T.yellow(`Already on ${r.shipped.branch}. Continue the conversation and ship the next turn.`));
+      if (!ctl.files(a)?.length) return a.say(a.T.yellow('Nothing the team changed to commit.'));
+      return ctl.ship(a, hit[0] === '/pr' ? { push: true, pr: true } : {});
+    }
+    return undefined;
+  };
+  // The turn's phase only counts while its job runs (a follow-up from the dashboard has none).
+  const settle = () => { if (tn.phase && (!ctl.job || ctl.job.finished)) Object.assign(tn, { phase: null, pending: null }); };
+  const send = (a) => {
+    settle();
+    const text = st.f.value.trim();
+    if (!text) return;
+    if (text.startsWith('/')) { clear(); slash(a, text); return; }
+    const r = ctl.rec();
+    if (!r) return;
+    if (ctl.busy()) {
+      if (tn.phase === 'lead') { a.say(a.T.yellow(`${r.team?.name || 'The lead'} is answering: wait for it.`)); return; }
+      // The team is working: the lead gets the message while it works.
+      try {
+        postSteer(a.cwd, { to: r.team.name, text, runId: r.id });
+        logChat(a.cwd, r.id, r.team.name, { who: 'you', text, steer: true });
+        clear(); st.scroll = 0;
+        a.say(a.T.green(`✓ ${r.team.name} gets it while the team works`));
+      } catch (e) { a.say(a.T.red(e.message)); }
+      return;
+    }
+    clear();
+    Object.assign(tn, { phase: st.mode === 'work' ? 'team' : 'lead', raw: '', started: Date.now(), pending: { text, at: Date.now(), mode: st.mode } });
+    st.scroll = 0;
+    const job = ctl.start(a, (onEvent) => converse(a.cwd, {
+      runId: r.id, text, mode: st.mode, onEvent, record: r,
+      onOutput: (c) => { tn.raw += c; },
+      onPhase: (p) => { tn.phase = p; tn.started = Date.now(); tn.raw = ''; ctl.fresh(); a.paint(); },
+    }));
+    job.id = r.id;
+  };
+  return {
+    title: 'Conversation',
+    live: true,
+    typing: true,
+    keys: () => [['enter', 'send'], ['tab', `mode: ${TALK_MODES.find(([m]) => m === st.mode)[1]}`], ['/', 'commands'], ['pgup/pgdn', 'scroll'], ['esc', st.f.value ? 'clear' : 'menu']],
+    onKey(key, a) {
+      ctl.A = a;
+      if (key === '\t') { const i = TALK_MODES.findIndex(([m]) => m === st.mode); st.mode = TALK_MODES[(i + 1) % TALK_MODES.length][0]; ctl.mode = st.mode; return true; }
+      if (key === '\u001b[5~' || (key === '\u001b[A' && !st.f.value)) { st.scroll += key === '\u001b[A' ? 1 : 10; return true; }
+      if (key === '\u001b[6~' || (key === '\u001b[B' && !st.f.value)) { st.scroll = Math.max(0, st.scroll - (key === '\u001b[B' ? 1 : 10)); return true; }
+      if (key === '\u001b' && st.f.value) { clear(); return true; }
+      const r = editText(st.f, key);
+      if (r.cancel) return false;
+      if (r.submit) { send(a); return true; }
+      st.f = r.f;
+      return true;
+    },
+    render(a, W, H) {
+      ctl.A = a;
+      ctl.tick(a);
+      settle();
+      const T = a.T;
+      const w = W - 6;
+      const r = ctl.rec();
+      const busy = ctl.busy();
+      const lead = r?.team?.name || 'lead';
+      const leadAgent = r?.team ? r.nodes?.[r.team.name]?.agent || r.team.agent : null;
+      const body = [];
+      if (!r) body.push(ctl.job?.error ? T.red(`The run stopped: ${ctl.job.error.message}`) : `${T.accent(spin(a))} ${T.bold('Starting the team…')}`);
+      const entries = conversationEntries(a.cwd, r);
+      // Your message shows at once, before the lead's record of it is written.
+      if (tn.pending && busy && !entries.some((e) => e.type === 'you' && e.text === tn.pending.text && e.at >= tn.pending.at - 2000)) entries.push({ type: 'you', text: tn.pending.text, at: tn.pending.at, mode: tn.pending.mode });
+      const files = busy ? null : ctl.files(a);
+      for (const e of entries) body.push(...entryLines(T, e, w, { lead, leadAgent, files }));
+      if (ctl.job?.finished && ctl.job.error && r) body.push(T.red(cut(`✗ ${ctl.job.error.message}`, w)), '');
+      if (busy && r) {
+        if (tn.phase === 'lead' && r.ended) {
+          body.push(`${vend(T, leadAgent, T.bold(lead))} ${T.accent(spin(a))} ${T.muted(`${Math.round((Date.now() - tn.started) / 1000)}s`)}`);
+          body.push(...activityOf(leadAgent, tn.raw).slice(-6).map((s) => `  ${s.startsWith('$') ? T.yellow(s) : T.muted(s)}`), '');
+        } else if (!r.ended) {
+          const n = r.followUps?.length || 0;
+          const tasks = turnTasks(r, n);
+          body.push(`${T.accent(spin(a))} ${T.bold(RUN_DOING[r.status] || 'The team is working')}${T.muted(` · ${tasks.filter((t) => t.status === 'done').length}/${tasks.length} tasks done${r.costUsd ? ` · ${money(r.costUsd)}` : ''}`)}`);
+          for (const t of tasks) body.push(TASK_ICON[t.status] ? taskLine(T, t, w) : `  ${['claimed', 'running'].includes(t.status) ? T.accent(spin(a)) : T.faint('·')} ${cut(`${t.id} ${t.title}`, w - 30)} ${T.muted(t.assignee || '')}`);
+          body.push(T.faint('  /watch opens the live dashboard. A message now goes to the lead while the team works.'), '');
+        } else body.push(`${T.accent(spin(a))} ${T.muted(`${lead} is handing it to the team…`)}`, '');
+      }
+      if (!busy && r) {
+        body.push(...continuityLines(T, r, w));
+        const stopped = ['interrupted', 'failed'].includes(r.status);
+        if (stopped) body.push(...wrap(r.status === 'interrupted' ? `The run stopped before it finished${r.stopReason ? ` (${r.stopReason})` : ''}. Say "carry on" and ${lead} hands out what was left, or tell it what to do instead.` : `The run failed. Tell ${lead} what to do: try again, hand a task to someone else, or change the plan.`, w).map((l) => T.yellow(l)));
+        else if (r.status === 'audit-rejected') body.push(...wrap(`The auditor rejected the result. Say "fix what the auditor found", or ask ${lead} what it thinks.`, w).map((l) => T.yellow(l)));
+        body.push(T.muted(cut(r.shipped ? `Committed to ${r.shipped.branch}. Type what is next, or / for the commands.` : `Type what is next: ${lead} answers, or takes it to the team. /changes to look, /ship or /pr to commit.`, w)));
+      }
+      const typed = st.f.value;
+      const hints = typed.startsWith('/') && !typed.includes(' ') ? SLASH.filter(([c]) => c.startsWith(typed.toLowerCase())) : [];
+      const hintLines = hints.map(([c, d]) => `  ${T.accent(c.padEnd(9))} ${T.muted(d)}`);
+      const canType = !(busy && tn.phase === 'lead');
+      const modeTitle = busy ? T.muted(`to ${lead}, while the team works`) : st.mode === 'auto' ? T.muted(`to ${lead} · it decides: answer, or the team does it`) : st.mode === 'talk' ? T.muted(`to ${lead} · just talk`) : T.yellow('straight to the team');
+      const input = box(T, { width: W - 4, active: canType, title: modeTitle, lines: fieldLines(T, st.f, W - 8, { placeholder: canType ? (busy ? `message ${lead}` : 'what next?') : `${lead} is answering…`, maxLines: 3, focused: canType }) });
+      const room = H - 2 - input.length - hintLines.length;
+      st.scroll = Math.min(st.scroll, Math.max(0, body.length - room));
+      const end = body.length - st.scroll;
+      const view = body.slice(Math.max(0, end - room), end);
+      while (view.length < room) view.unshift('');
+      const status = r ? `${busy ? T.pill(String(r.status || 'running').toUpperCase(), PALETTE.accent) : runPillOf(T, r.status)}${r.costUsd ? T.muted(` ${money(r.costUsd)}`) : ''}` : '';
+      return box(T, { title: `${T.bold('Conversation with')} ${r?.team ? personLabel(T, { name: lead, agent: leadAgent, model: r.team.model }) : T.bold(lead)}`, right: status, lines: [...view, ...hintLines, ...input], width: W, height: H, active: true });
+    },
+  };
 }
 
 const readFileSyncSafe = (p) => { try { return readFileSync(p, 'utf8'); } catch { return ''; } };

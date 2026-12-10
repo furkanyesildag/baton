@@ -7,8 +7,8 @@
 
 import { createInterface } from 'node:readline';
 import { appendMemory, hasBundle, loadBundle, renderUnified } from './bundle.js';
-import { claimFiles, claimTask, completeTask, createTask, heartbeat, listAgents, listLeases, listTasks, postSteer, releaseFiles, send, waitInbox } from './bus.js';
-import { orgChart, resolveTeam, runTeam } from './team.js';
+import { claimFiles, claimTask, completeTask, createTask, heartbeat, listAgents, listLeases, listTasks, postSteer, readState, releaseFiles, send, waitInbox } from './bus.js';
+import { converse, findConversation, latestConversation, orgChart, resolveTeam, runTeam, turnTasks } from './team.js';
 import { shipRun } from './ship.js';
 import { buildHandoff, gitSnapshot, listHandoffs, readHandoff, renderHandoff, resumePrompt, saveHandoff } from './handoff.js';
 import { delegate, fanout, manifestOf } from './orchestrate.js';
@@ -193,6 +193,20 @@ export const TOOLS = [
         pr: { type: 'boolean', description: 'Implies branch: also push it and open a draft pull request (gh). Only when the user asked for a PR.' },
       },
       required: ['goal'],
+    },
+  },
+  {
+    name: 'headagent_continue',
+    description: 'Continue a team run as a conversation with its lead, the way the user would in the headagent app: send a message, and the lead answers it in its own session (it remembers the whole run), or, when the message asks for work on the code, says what it will have the team do and the team does it (plan, work, review, audit) before this returns. Use it when the user wants more done on a run, asks about it, or wants it to carry on after it stopped or failed. Blocks while the team works (can take many minutes).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        message: str('What the user wants next, or their question, in their words.'),
+        run: str('Run id (or a unique part of it), as headagent_team returned it. Default: the conversation last active in this repo.'),
+        mode: str('"auto" (default): the lead decides whether to answer or to give the team work. "talk": an answer only. "work": straight to the team.', { enum: ['auto', 'talk', 'work'] }),
+        timeout_seconds: { type: 'number', description: 'Per agent run (default 900).' },
+      },
+      required: ['message'],
     },
   },
   {
@@ -393,9 +407,24 @@ export async function callTool(name, args = {}, ctx = {}) {
       const auditText = res.audit ? `\n\n## Independent audit (${res.audit.auditor}: ${res.audit.verdict || 'none'})\n\n${res.audit.output || ''}` : '';
       const tasks = res.tasks.map((t) => `### ${t.busId} ${t.title} — ${t.assignee} (${t.status})\n${(t.result || t.error || '').slice(0, 3000)}`).join('\n\n');
       return {
-        ...text(`# Team run: ${res.status}\n\n\`\`\`\n${orgChart(team, manifestOf(cwd))}\n\`\`\`\n\n## Lead review\n\n${res.review || '(none)'}${auditText}\n\n## Tasks\n\n${tasks}${res.report ? `\n\nFull report: ${res.report}` : ''}${shipText}`),
+        ...text(`# Team run: ${res.status}\n\n\`\`\`\n${orgChart(team, manifestOf(cwd))}\n\`\`\`\n\n## Lead review\n\n${res.review || '(none)'}${auditText}\n\n## Tasks\n\n${tasks}${res.report ? `\n\nFull report: ${res.report}` : ''}${shipText}\n\nRun: ${res.runId}. To keep going (more work, a question, a fix), use headagent_continue with this run; the user can also open it in the app with \`headagent continue\`.`),
         isError: ['failed', 'audit-rejected'].includes(res.status),
       };
+    }
+    case 'headagent_continue': {
+      const rec = args.run ? findConversation(cwd, String(args.run)) : latestConversation(cwd);
+      if (!rec) return { ...text(args.run ? `No team run "${args.run}" here.` : 'No conversation to continue in this repo yet: start one with headagent_team.'), isError: true };
+      const mode = ['auto', 'talk', 'work'].includes(args.mode) ? args.mode : 'auto';
+      const out = await converse(cwd, { runId: rec.id, text: String(args.message || ''), mode, from: me(), timeoutMs: (Number(args.timeout_seconds) || 900) * 1000 });
+      const parts = [`# Conversation ${rec.id}`];
+      if (out.reply != null) parts.push(`## ${rec.team?.name || 'Lead'}\n\n${out.reply}`);
+      if (out.result) {
+        const after = readState(cwd).runs?.[rec.id] || {};
+        const turn = turnTasks(after, after.followUps?.length || 0);
+        parts.push(`## The team: ${out.result.status}\n\n${turn.map((t) => `- ${t.status === 'done' ? '✓' : t.status === 'failed' ? '✗' : '·'} ${t.id} ${t.title} (${t.assignee}${t.model ? ` · ${t.model}` : ''})`).join('\n') || '(no tasks)'}\n\n### Lead review\n\n${out.result.review || '(none)'}`);
+      }
+      parts.push(`Continue with headagent_continue (run ${rec.id}); ship with headagent_ship.`);
+      return { ...text(parts.join('\n\n')), isError: out.ok === false || ['failed', 'audit-rejected'].includes(out.result?.status) };
     }
     case 'headagent_ship': {
       const out = shipRun(cwd, { runId: args.run, branch: args.branch, stay: Boolean(args.stay), push: Boolean(args.push || args.pr), pr: Boolean(args.pr), base: args.base, force: Boolean(args.force) });

@@ -35,7 +35,10 @@ test('app: every screen fits the terminal, at several sizes', () => {
     };
     visit('home');
     keys('3'); visit('runs');
-    keys('\r'); visit('run');
+    keys('\r'); visit('conversation');
+    for (const c of '/ch') keys(c);
+    visit('conversation with command hints');
+    keys('\u001b', '\u001b'); visit('run');
     keys('3'); visit('report');
     keys('\u001b', '4'); visit('changes');
     keys('\u001b', '\u001b', '\u001b', '4'); visit('agents');
@@ -53,8 +56,20 @@ test('app: numbers jump, enter opens, esc goes back, q quits; actions call the c
   assert.match(screen(), /Home › Conversations/);
   assert.match(screen(), /APPROVED .*Add a pad helper/);
   keys('\r');
+  // A run opens as its conversation: what the team did, then a chat with the lead.
+  assert.match(screen(), /Home › Conversations › Add a pad helper › Conversation/);
+  assert.match(screen(), /you the goal[\s\S]*Add a pad helper/);
+  assert.match(screen(), /APPROVED +the goal · 1\/1 tasks done/);
+  assert.match(screen(), /What was done/);
+  assert.match(screen(), /Type what is next/);
+  keys('q');
+  assert.equal(app.done, false, 'q is typed into the message, it does not quit');
+  keys('\u001b');
+  assert.doesNotMatch(screen(), /▏?q\b.*what next/, 'esc clears what you typed first');
+  keys('\u001b');
   assert.match(screen(), /Home › Conversations › Add a pad helper/);
   assert.match(screen(), /APPROVED/);
+  assert.match(screen(), /2 {2}Continue the conversation/);
   assert.match(screen(), /3 {2}Talk to the team/);
   keys('5');
   assert.match(screen(), /\+export const pad = 1;/);

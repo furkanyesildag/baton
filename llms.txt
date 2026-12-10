@@ -25,7 +25,7 @@ Verified end-to-end with real Claude Code (delegate, worker, relay, MCP); other 
 - `headagent switch <agent>` / `headagent handoff` / `headagent resume`: session handoff (reads Claude Code and Codex transcripts and Antigravity brain artifacts).
 - `headagent init` / `headagent sync` / `headagent check` / `headagent remember`: shared context rendered into each agent's native format.
 - `headagent lock` / `headagent locks`: file leases so parallel agents never edit the same file.
-- `headagent mcp`: MCP server with tools headagent_team, headagent_claim_files, headagent_release_files, headagent_delegate, headagent_fanout, headagent_task_create/list/claim/complete, headagent_send, headagent_inbox, headagent_agents, headagent_latest_handoff, headagent_read_session, headagent_write_handoff, headagent_get_context, headagent_remember.
+- `headagent mcp`: MCP server with tools headagent_team, headagent_continue, headagent_claim_files, headagent_release_files, headagent_delegate, headagent_fanout, headagent_task_create/list/claim/complete, headagent_send, headagent_inbox, headagent_agents, headagent_latest_handoff, headagent_read_session, headagent_write_handoff, headagent_get_context, headagent_remember.
 
 ## Docs
 - [README](https://github.com/furkanyesildag/headagent/blob/main/README.md): overview, setup for every agent, safety model

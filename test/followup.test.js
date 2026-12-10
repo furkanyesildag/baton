@@ -159,6 +159,9 @@ test('headagent continue: lists conversations, shows the latest, and continues i
   const go = run('continue', 'Now in Turkish too', '--no-ui');
   assert.equal(go.status, 0, go.stderr);
   assert.match(go.stdout, /Continuing Add greet[\s\S]*Result: approved/);
+  // After the summary: what this turn did, and how to keep going.
+  assert.match(go.stdout, /What was done\n {2}✓ T2 Write it beta/);
+  assert.match(go.stdout, /Continue the conversation: headagent continue "<what next>"/);
   assert.deepEqual(lines('saw-followup.log'), ['Now in Turkish too']);
   assert.equal(readState(root).runs[first.runId].followUps.length, 1);
   const { App, homeScreen } = await import('../src/app.js');
@@ -167,7 +170,159 @@ test('headagent continue: lists conversations, shows the latest, and continues i
   app.push(homeScreen());
   assert.match(stripAnsi(app.render()), /c  Continue: Add greet/);
   app.onKey('c');
-  assert.match(stripAnsi(app.render()), /2  Continue[\s\S]*Open the lead's session in alpha|2  Continue/);
+  // Straight into the conversation: both turns, each with what was done.
+  const conv = stripAnsi(app.render());
+  assert.match(conv, /Conversation with lead alpha/);
+  assert.match(conv, /APPROVED +the goal · 1\/1 tasks done[\s\S]*you[^\n]*\n[^\n]*Now in Turkish too[\s\S]*APPROVED +follow-up 1/);
+  app.onKey('\u001b');
+  assert.match(stripAnsi(app.render()), /2  Continue the conversation/);
+});
+
+test('converse: the lead answers a question, takes work to the team, and tab modes force either', async () => {
+  const { converse, splitTeamWork } = await import('../src/team.js');
+  const { conversationEntries } = await import('../src/flow.js');
+  const { root, put, lines } = repo();
+  put('plan.json', { tasks: [{ id: 'a', title: 'Write it', assignee: 'beta', mode: 'write', prompt: 'do it' }] });
+  const first = await runTeam(root, { goal: 'Add greet', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), rounds: 0 });
+  await assert.rejects(converse(root, { runId: first.runId, text: '  ' }), /Say something/);
+  // A question: an answer, no team work.
+  const phases = [];
+  const q = await converse(root, { runId: first.runId, text: 'Why a loop?', onPhase: (p) => phases.push(p) });
+  assert.match(q.reply, /^alpha replies to: Why a loop\?/);
+  assert.equal(q.work, null);
+  assert.equal(q.result, null);
+  assert.deepEqual(phases, ['lead']);
+  assert.equal(readState(root).runs[first.runId].followUps, undefined);
+  // Work: the lead says what the team will do, and the team does it as follow-up 1.
+  const w = await converse(root, { runId: first.runId, text: 'FAKE_TEAM in Turkish too', onPhase: (p) => phases.push(p) });
+  assert.equal(w.reply, 'alpha will have the team do it.');
+  assert.equal(w.work, 'Do this: FAKE_TEAM in Turkish too');
+  assert.equal(w.result.status, 'approved');
+  assert.deepEqual(phases, ['lead', 'lead', 'team']);
+  const rec = readState(root).runs[first.runId];
+  assert.equal(rec.followUps.length, 1);
+  assert.equal(rec.followUps[0].via, 'chat');
+  assert.match(lines('saw-followup.log').at(-1), /FAKE_TEAM in Turkish too/);
+  assert.deepEqual(rec.turnResults.map((t) => [t.n, t.status]), [[0, 'approved'], [1, 'approved']]);
+  // The chat keeps what the lead said, without the block, and what it gave the team.
+  const lead = chatLog(root, first.runId, 'lead');
+  assert.equal(lead.at(-1).text, 'alpha will have the team do it.');
+  assert.equal(lead.at(-1).work, 'Do this: FAKE_TEAM in Turkish too');
+  // 'talk' never hands work to the team; 'work' goes straight to it.
+  const t = await converse(root, { runId: first.runId, text: 'FAKE_TEAM but only talk', mode: 'talk' });
+  assert.equal(t.work, null);
+  assert.match(t.reply, /replies to: FAKE_TEAM but only talk/);
+  const direct = await converse(root, { runId: first.runId, text: 'Add a README', mode: 'work' });
+  assert.equal(direct.reply, null);
+  assert.equal(direct.result.status, 'approved');
+  assert.equal(readState(root).runs[first.runId].followUps.at(-1).via, 'conversation');
+  // In order: the goal, its outcome, the question and answer, the work, its outcome, and so on.
+  const kinds = conversationEntries(root, readState(root).runs[first.runId]).map((e) => (e.type === 'turn' ? `turn${e.n}` : e.type));
+  assert.deepEqual(kinds, ['you', 'turn0', 'you', 'lead', 'you', 'lead', 'note', 'turn1', 'you', 'lead', 'you', 'turn2']);
+  assert.deepEqual(splitTeamWork('Sure.\n<team>\nA\n</team>\nand\n<TEAM>B</TEAM>'), { text: 'Sure.\n\nand', work: 'A\n\nB' });
+  assert.deepEqual(splitTeamWork('Just an answer.'), { text: 'Just an answer.', work: null });
+});
+
+test('a run whose app or terminal was closed mid-way is closed as interrupted, and its conversation goes on', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { hostname } = await import('node:os');
+  const { updateRun } = await import('../src/bus.js');
+  const { closeRun, converse, isStale, recoverRun } = await import('../src/team.js');
+  const { listRuns } = await import('../src/app.js');
+  const { root, put } = repo();
+  put('plan.json', { tasks: [{ id: 'a', title: 'Write it', assignee: 'beta', mode: 'write', prompt: 'do it' }] });
+  const first = await runTeam(root, { goal: 'Add greet', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), rounds: 0 });
+  assert.equal(readState(root).runs[first.runId].owner, null, 'a finished run has no owner');
+  // A follow-up was running when the terminal was closed: its process is gone, the record still says it works.
+  const dead = spawnSync(process.execPath, ['-e', '']).pid;
+  updateRun(root, first.runId, (r) => {
+    Object.assign(r, { status: 'supervising', ended: null, owner: { pid: dead, host: hostname(), at: new Date().toISOString() } });
+    r.followUps = [{ n: 1, text: 'Add a farewell too', from: 'human', at: new Date().toISOString(), after: 'approved' }];
+    r.tasks.push({ id: 'T9', key: 'f1t1', title: 'Write farewell', assignee: 'beta', status: 'running' });
+  });
+  const rec = readState(root).runs[first.runId];
+  assert.equal(isStale(rec), true);
+  assert.equal(isStale({ ...rec, owner: { ...rec.owner, pid: process.pid } }), false, 'a live process still owns it');
+  // The conversations list shows it stopped, not running forever.
+  assert.equal(listRuns(root).find((r) => r.id === first.runId).status, 'interrupted');
+  const after = readState(root).runs[first.runId];
+  assert.ok(after.ended);
+  assert.equal(after.tasks.find((t) => t.id === 'T9').status, 'failed');
+  assert.match(after.tasks.find((t) => t.id === 'T9').result, /^FAILED: headagent stopped before the team finished/);
+  assert.deepEqual(after.turnResults.map((t) => [t.n, t.status]), [[0, 'approved'], [1, 'interrupted']]);
+  assert.equal(recoverRun(root, first.runId).status, 'interrupted', 'closing it again changes nothing');
+  // And you carry on right there: the lead takes it to the team, which finishes the work.
+  const go = await converse(root, { runId: first.runId, text: 'FAKE_TEAM carry on' });
+  assert.equal(go.result.status, 'approved');
+  assert.equal(readState(root).runs[first.runId].followUps.length, 2);
+  // A turn that throws is closed as failed with the reason (see runTeam), so the same holds.
+  updateRun(root, first.runId, (r) => { r.ended = null; r.status = 'planning'; r.owner = { pid: process.pid, host: hostname() }; });
+  closeRun(root, first.runId, { status: 'failed', reason: 'claude: command not found' });
+  const failed = readState(root).runs[first.runId];
+  assert.equal(failed.status, 'failed');
+  assert.equal(failed.stopReason, 'claude: command not found');
+  assert.equal((await converse(root, { runId: first.runId, text: 'Why did it fail?' })).work, null);
+});
+
+test('a message to the lead while it waits for its team reaches it when it reviews; one sent after its last run, in the next chat', async () => {
+  const { postSteer } = await import('../src/bus.js');
+  const { root, put, lines } = repo(['alpha', 'beta', 'gamma']);
+  put('plan.json', { tasks: [{ id: 'a', title: 'Write it', assignee: 'beta', mode: 'write', prompt: 'FAKE_SLOW 900 do it' }] });
+  put('audit-changes', '');
+  const team = normalizeTeam({ lead: 'alpha', members: ['beta'], auditor: 'gamma' });
+  let runId = null;
+  const job = runTeam(root, { goal: 'Add greet', team, rounds: 0, onEvent: (e) => {
+    if (e.type === 'start') runId = e.runId;
+    // While the member works, the lead is idle: this used to be lost.
+    if (e.type === 'task' && e.phase === 'start') setTimeout(() => postSteer(root, { to: 'lead', text: 'Keep the API small', runId }), 150);
+    // While the auditor checks, the lead has finished its last run of the turn.
+    if (e.type === 'audit' && e.phase === 'start') postSteer(root, { to: 'lead', text: 'Also mention it in the README', runId });
+  } });
+  const res = await job;
+  assert.equal(res.status, 'approved');
+  assert.deepEqual(lines('saw-waited.log'), ['lead|Keep the API small'], 'the review got the message sent while the member worked');
+  assert.deepEqual(readState(root).runs[runId].leadInbox.map((m) => m.text), ['Also mention it in the README']);
+  const chat = await talkTo(root, { runId, name: 'lead', text: 'Anything else?' });
+  assert.equal(chat.ok, true);
+  assert.equal(lines('saw-waited.log').at(-1), 'lead|Also mention it in the README', 'the next chat brings it');
+  assert.equal(readState(root).runs[runId].leadInbox, null);
+});
+
+test('MCP headagent_continue: an agent continues the run the way the user would in the app', async () => {
+  const { callTool } = await import('../src/mcp.js');
+  const { root, put } = repo();
+  put('plan.json', { tasks: [{ id: 'a', title: 'Write it', assignee: 'beta', mode: 'write', prompt: 'do it' }] });
+  const started = await callTool('headagent_team', { goal: 'Add greet', lead: 'alpha', members: ['beta'], rounds: 0 }, { cwd: root });
+  const runId = started.content[0].text.match(/Run: (\S+)\. To keep going/)[1];
+  const q = await callTool('headagent_continue', { message: 'Why that name?' }, { cwd: root });
+  assert.match(q.content[0].text, /## lead\n\nalpha replies to: Why that name\?/);
+  assert.doesNotMatch(q.content[0].text, /## The team/);
+  const w = await callTool('headagent_continue', { message: 'FAKE_TEAM add a farewell', run: runId.slice(-10) }, { cwd: root });
+  assert.match(w.content[0].text, /alpha will have the team do it\.[\s\S]*## The team: approved[\s\S]*✓ T2 Write it \(beta/);
+  assert.equal(w.isError, false);
+  const none = await callTool('headagent_continue', { message: 'hi', run: 'nope' }, { cwd: root });
+  assert.equal(none.isError, true);
+});
+
+test('a conversation dropped from this machine\'s records is picked up from its file, with what the team did', async () => {
+  const { converse } = await import('../src/team.js');
+  const { rmSync } = await import('node:fs');
+  const { root, put } = repo();
+  put('plan.json', { tasks: [{ id: 'a', title: 'Write it', assignee: 'beta', mode: 'write', prompt: 'do it' }] });
+  const first = await runTeam(root, { goal: 'Add greet', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), rounds: 0 });
+  const record = readState(root).runs[first.runId];
+  // headagent keeps only the latest runs in its state; older ones live on in their files.
+  const statePath = join(root, '.headagent', 'bus', 'state.json');
+  const drop = () => { const st = JSON.parse(readFileSync(statePath, 'utf8')); delete st.runs[first.runId]; writeFileSync(statePath, JSON.stringify(st)); };
+  drop();
+  const r = await converse(root, { runId: first.runId, text: 'What did you do?', record });
+  assert.match(r.reply, /alpha replies to: What did you do\?/);
+  const back = readState(root).runs[first.runId];
+  assert.ok(back.adopted);
+  assert.deepEqual(back.tasks.map((t) => t.title), ['Write it'], 'the tasks from its record are kept');
+  drop();
+  rmSync(join(root, '.headagent', 'conversations'), { recursive: true, force: true });
+  await assert.rejects(converse(root, { runId: first.runId, text: 'hi' }), /can't be continued: headagent no longer has its record/);
 });
 
 test('splitReview: the recap and the facts to remember are taken out of the summary for the human', async () => {

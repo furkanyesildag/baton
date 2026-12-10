@@ -150,16 +150,47 @@ The lead's CLI session lives on one machine; the conversation file does not. Shi
 
 ## Continue
 
-- **In the app:** \`c\` on the home screen opens the conversation you were last in; Conversations (3) lists them all, most recently active first. Press 2 (**Continue**) and say what's next: more work, a change, a fix. The same lead and team take it.
-- **On the command line:** \`headagent continue "now add rate limits per API key"\` continues the latest conversation; \`--run <id>\` picks another one (also one from the repository, see below), \`--list\` lists them, and \`headagent continue\` alone opens it in the app.
-- **By hand, in the lead's own tool:** \`o\` on a conversation opens the lead's session in its CLI (for example \`claude --resume <id>\`), the very conversation it had. Work there as long as you like; the next Continue picks up from where you left it.
+- **In the app:** a run opens as its **conversation** with the lead: what the team did, then a chat. \`c\` on the home screen opens the conversation you were last in; Conversations (3) lists them all, most recently active first. Type what's next and press Enter.
+- **On the command line:** \`headagent continue "now add rate limits per API key"\` continues the latest conversation; \`--run <id>\` picks another one (also one from the repository, see below), \`--list\` lists them, and \`headagent continue\` alone opens it in the app. After \`headagent team\` in a terminal, headagent asks whether to keep talking to the lead, and opens the conversation.
+- **By hand, in the lead's own tool:** \`/open\` in the conversation (or \`o\` in the run's menu) opens the lead's session in its CLI (for example \`claude --resume <id>\`), the very conversation it had. Work there as long as you like; the next message picks up from where you left it.
 
-## The conversation screen
+## The conversation
+
+It reads like a chat in the lead's own CLI. At the top, your goal; then, for every turn, what the team did: the verdict, each task with who did it (✓ done, ✗ failed and why), the files that changed and the lead's review. Your messages and the lead's answers sit in between, in order.
+
+Write to the lead and press Enter. It **decides** what your message needs:
+
+- **A question or a discussion:** it answers, in its own session, so it knows the whole conversation.
+- **Work on the code:** it says what it will have the team do, and the team does it right there: plan, work, review, audit. You watch the tasks tick off in the chat (\`/watch\` opens the full dashboard), and the turn's outcome lands in the chat when it is done.
+
+From Claude Code or another agent, the MCP tool \`headagent_continue\` does the same: it sends your message to the lead of a run and returns the answer, or what the team did.
+
+Whatever happened, you can go on: an approved run, a failed one, one the auditor rejected, or one that stopped because the app or terminal running it was closed (it shows as **interrupted**; say "carry on" and the lead hands out what was left).
+
+**Tab** switches how your next message is taken: *the lead decides* (the default), *just talk* (an answer only), or *the team does it* (straight to the team, no chat first). While the team works, what you type goes to the lead, which takes it in without starting over.
+
+| Command | What it does |
+|---|---|
+| \`/watch\` | the live dashboard |
+| \`/changes\` | the team's changes, as one diff |
+| \`/review\` | the lead's last review in full |
+| \`/report\` | the whole report |
+| \`/ship\` | commit the team's changes to a new branch |
+| \`/pr\` | commit, push and open a draft PR |
+| \`/team\` | talk to one of the members |
+| \`/open\` | open the lead's session in its own CLI |
+| \`/menu\` | the run's menu (also Esc) |
+
+Type \`/\` to see them as you type. PgUp/PgDn (or ↑↓ with an empty message) scroll; Esc clears what you typed, then goes to the menu.
+
+## The run's menu
+
+Esc in the conversation shows the run as a menu:
 
 | Key | What it does |
 |---|---|
 | 1 | **What the lead said**: its review, rendered |
-| 2 | **Continue**: what next, in the same conversation |
+| 2 | **Continue the conversation**: back to the chat with the lead |
 | 3 | **Talk to the team**: ask any agent about its work, or answer its feedback |
 | 4 | **Read the report** |
 | 5 | **See the changes**: the team's diff |
@@ -171,7 +202,7 @@ The lead's CLI session lives on one machine; the conversation file does not. Shi
 
 ## Continue, in detail
 
-Each Continue is a new turn in the same run: the lead plans only what you asked for, the team does it, the lead reviews it again, and the auditor checks again. What you ask is binding: where it disagrees with the brief, it wins. The report lists every turn. You can continue as many times as you like, also after you shipped (the next commit goes to a new branch).
+Each piece of work the team takes on is a new turn in the same run: the lead plans only what you asked for, the team does it, the lead reviews it again, and the auditor checks again. What you ask is binding: where it disagrees with the brief, it wins. The report lists every turn. You can continue as many times as you like, also after you shipped (the next commit goes to a new branch).
 
 ## Talk to the team
 

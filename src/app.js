@@ -14,13 +14,13 @@ import { installedAgents } from './runners.js';
 import { agentLabel, listSessions } from './sessions/index.js';
 import { TOPICS } from './guide.js';
 import { box, columns, cut, keyBar, pad, padLeft, PALETTE, stripAnsi, theme, VENDORS, vlen } from './theme.js';
-import { inputScreen, lookScreen, newRunScreen, quickTaskScreen, relayScreen, runResultScreen, settingsScreen, skillsScreen } from './flow.js';
+import { inputScreen, lookScreen, newRunScreen, openConversation, quickTaskScreen, relayScreen, settingsScreen, skillsScreen } from './flow.js';
 import { projectSkills } from './skills.js';
 import { modelsByAgent } from './models.js';
 import { syncBundle } from './ops.js';
 import { appendMemory } from './bundle.js';
 import { doctor, setup } from './setup.js';
-import { adoptConversation, repoConversations } from './team.js';
+import { adoptConversation, isStale, recoverRun, repoConversations } from './team.js';
 import { conversationRel, readConversation } from './conversation.js';
 
 const safe = (fn, d) => { try { return fn(); } catch { return d; } };
@@ -43,7 +43,8 @@ function gitBranch(cwd) {
 
 /** Every run we know about: live ones from the bus state, older ones from their timelines. */
 export function listRuns(cwd) {
-  const live = Object.values(readState(cwd).runs || {});
+  // A run whose app or terminal was closed mid-way is closed here, so it shows (and continues) as stopped.
+  const live = Object.values(readState(cwd).runs || {}).map((r) => { if (!isStale(r)) return r; try { return recoverRun(cwd, r.id) || r; } catch { return r; } });
   const dir = join(cwd, '.headagent', 'runs');
   const seen = new Set(live.map((r) => r.id));
   const old = [];
@@ -73,7 +74,7 @@ const ago = (iso) => {
   return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
 };
 
-const STATUS_PILL = { approved: ['APPROVED', 'green'], done: ['DONE', 'green'], failed: ['FAILED', 'red'], 'audit-rejected': ['REJECTED', 'red'], 'changes-requested': ['CHANGES', 'yellow'] };
+const STATUS_PILL = { approved: ['APPROVED', 'green'], done: ['DONE', 'green'], failed: ['FAILED', 'red'], 'audit-rejected': ['REJECTED', 'red'], 'changes-requested': ['CHANGES', 'yellow'], interrupted: ['STOPPED', 'yellow'] };
 const runPill = (T, r) => {
   if (!r.ended) return T.pill('RUNNING', PALETTE.yellow);
   const [label, col] = STATUS_PILL[r.status] || [String(r.status || '?').toUpperCase(), 'muted'];
@@ -170,7 +171,16 @@ export class App {
     const key = String(buf);
     const s = this.top;
     if (!s) return;
-    if (key === '\u0003' || (key === 'q' && !s.typing)) { this.done = true; this.resolve?.(); return; }
+    if (key === '\u0003' || (key === 'q' && !s.typing)) {
+      // A team working in this window stops when it closes: ask first, and say how to pick it up.
+      const working = [...(this.jobs || [])].some((j) => !j.finished);
+      if (working && !(this.quitArmed && Date.now() - this.quitArmed < 5000)) {
+        this.quitArmed = Date.now();
+        this.say(this.T.yellow(`A team is working in this window: quitting stops it. ${key === 'q' ? 'q' : 'Ctrl+C'} again to quit anyway; continue it later from Conversations.`));
+        return;
+      }
+      this.done = true; this.resolve?.(); return;
+    }
     if (s.onKey?.(key, this) === true) { this.paint(); return; }
     const items = s.items ? s.items(this) : [];
     const n = items.length;
@@ -415,10 +425,10 @@ export function homeScreen() {
           key: 'c', label: `Continue: ${cut(last.goal, 34)}`, badge: T.muted(ago(new Date(lastActive(last)).toISOString())),
           hint: 'Pick up where you left off: the same lead and team, and the lead remembers the conversation. Say what is next, talk to an agent, or ship it.',
           preview: (a, w) => conversationPreview(a, last, w),
-          run: (a) => a.push({ ...runResultScreen(a, { runId: last.id, record: last }), title: cut(last.goal, 40) }),
+          run: (a) => openConversation(a, { runId: last.id, record: last }),
         }] : []),
         { key: '1', label: 'Start a team run', hint: 'Type a goal, pick a lead and a team; the lead asks you first, then plans, delegates and reviews.', preview: previewStart, run: (a) => a.push(newRunScreen(a)) },
-        { key: '2', label: 'Watch', badge: active ? T.yellow('● running') : '', hint: 'The live dashboard: org chart, tasks, what each agent is doing. ↑↓ + Enter inside to look closer.', preview: previewWatch, run: (a) => { if (active) return a.suspend(() => a.commands.top?.({ _: [], run: active.id }, a.cwd), { pauseAfter: false }); const last = listRuns(a.cwd)[0]; return last ? a.push({ ...runResultScreen(a, { runId: last.id, record: last }), title: cut(last.goal, 40) }) : a.say(a.T.yellow('No team runs here yet: start one with 1.')); } },
+        { key: '2', label: 'Watch', badge: active ? T.yellow('● running') : '', hint: 'The live dashboard: org chart, tasks, what each agent is doing. ↑↓ + Enter inside to look closer.', preview: previewWatch, run: (a) => { if (active) return a.suspend(() => a.commands.top?.({ _: [], run: active.id }, a.cwd), { pauseAfter: false }); const last = listRuns(a.cwd)[0]; return last ? openConversation(a, { runId: last.id, record: last }) : a.say(a.T.yellow('No team runs here yet: start one with 1.')); } },
         { key: '3', label: 'Conversations', badge: runs.length ? T.muted(`${runs.length}`) : '', hint: 'Every team run is a conversation you can come back to: continue it with more work or changes, talk to its agents, read the report, ship it.', preview: previewRuns, run: (a) => a.push(runsScreen()) },
         { key: '4', label: 'Agents', badge: T.muted(`${agents.length} found`), hint: 'Which agent CLIs are on this machine, their models, how to sign in, connecting headagent over MCP.', preview: previewAgents, run: (a) => a.push(agentsScreen()) },
         { key: '5', label: 'Quick task', hint: 'One task for one agent, the same question to several at once, or a plan → build → review relay.', run: (a) => a.push(quickScreen()) },
@@ -529,8 +539,8 @@ function runsScreen() {
       line: `${pad(app.T.muted('from repo'), 12)} ${pad(app.T.muted(c.at ? ago(c.at) : ''), 12)} ${pad('', 7)} ${app.T.faint('↓')} ${c.goal}`,
     }))],
     onOpen: (row, app) => {
-      if (!row.repo) return app.push(runScreen(row.rec));
-      try { app.push(runScreen(adoptConversation(app.cwd, row.repo.id))); } catch (e) { app.say(app.T.red(e.message)); }
+      if (!row.repo) return openRun(app, row.rec);
+      try { openRun(app, adoptConversation(app.cwd, row.repo.id)); } catch (e) { app.say(app.T.red(e.message)); }
     },
     preview: (row, app, w) => {
       const { T } = app;
@@ -555,7 +565,7 @@ function runsScreen() {
   });
 }
 
-const runScreen = (r) => ({ ...runResultScreen(null, { runId: r.id, record: r }), title: cut(r.goal, 40) });
+const openRun = (app, r) => openConversation(app, { runId: r.id, record: r });
 
 // ---- Agents
 
@@ -753,7 +763,7 @@ export async function runApp(cwd, opts = {}) {
   // `headagent continue`: straight into that conversation, with Home behind it.
   if (opts.openRun && !opts.firstRun) {
     const r = listRuns(cwd).find((x) => x.id === opts.openRun);
-    if (r) { app.push(homeScreen()); app.push({ ...runResultScreen(app, { runId: r.id, record: r }), title: cut(r.goal, 40) }); }
+    if (r) { app.push(homeScreen()); openConversation(app, { runId: r.id, record: r }); }
   }
   if (opts.readiness) opts.readiness().then((r) => { app.data.readiness = r; app.paint(); }).catch(() => {});
   await app.run();

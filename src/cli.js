@@ -3,12 +3,12 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { appendMemory, hasBundle, loadBundle, renderUnified } from './bundle.js';
 import { buildHandoff, listHandoffs, readHandoff, renderHandoff, resumePrompt, saveHandoff } from './handoff.js';
-import { completeTask, createTask, inbox, listAgents, listTasks, readLog, send, sleep, waitInbox } from './bus.js';
+import { completeTask, createTask, inbox, listAgents, listTasks, readLog, readState, send, sleep, waitInbox } from './bus.js';
 import { serve } from './mcp.js';
 import { ROLES, defaultChain, delegate, fanout, manifestOf, parseChain, relay, work } from './orchestrate.js';
 import { installedAgents } from './runners.js';
 import { parseAgentSpec } from './spec.js';
-import { followUpRun, orgChart, resolveTeam, runTeam } from './team.js';
+import { followUpRun, orgChart, recoverRun, resolveTeam, runTeam, turnTasks } from './team.js';
 import { demoRun, liveDashboard, loadTimeline, renderDashboard, snapshot } from './tui.js';
 import { claimFiles, listLeases, postSteer, releaseFiles } from './bus.js';
 import { doctor, setup } from './setup.js';
@@ -438,6 +438,7 @@ const COMMANDS = {
       console.log(`\n${dim('Continue it:')} ${cyan('headagent continue "<what next>"')}${want ? cyan(` --run ${rec.id}`) : ''}`);
       return;
     }
+    rec = recoverRun(cwd, rec.id) || rec; // closed mid-way (the terminal or app was closed)? then it is stopped, and continues
     if (!rec.ended) throw new Error('That conversation is still running: watch it with `headagent top`, or message an agent with `headagent steer`.');
     console.log(`${cyan('◆')} ${bold('Continuing')} ${rec.goal.split('\n')[0].slice(0, 80)} ${dim(`(${rec.id})`)}${rec.leadSession ? dim(' · the lead continues its session') : ''}`);
     const rounds = args.rounds === undefined ? 1 : Number(args.rounds);
@@ -746,8 +747,34 @@ async function watchTeamJob(cwd, args, { team, manifest, interactive, start }) {
     const findings = previewLines(String(res.audit.output || '').replace(/^VERDICT:.*\n?/, ''), 5, 110);
     console.log(`\n${bold('Auditor findings:')}\n${findings.map((l) => `  ${l}`).join('\n')}`);
   }
+  printDone(cwd, res);
   if (['failed', 'audit-rejected'].includes(res.status)) process.exitCode = 1;
   await offerShip(cwd, args, res, { interactive });
+  // The run is a conversation: keep talking to the lead, in the app, where you left off.
+  if (!res.runId) return;
+  if (interactive && !args['no-ui']) {
+    console.log('');
+    if (await askYes(`Keep talking to ${bold(team.name)} about it? ${dim('(it answers, or takes more work to the team)')}`, { def: true })) return COMMANDS.home({ openRun: res.runId }, cwd);
+    console.log(dim('  Later: headagent continue'));
+  } else console.log(dim(`\nContinue the conversation: headagent continue "<what next>"${args.run ? ` --run ${res.runId}` : ''}`));
+}
+
+/** What this turn of the run did: each task, who did it and how it went, and the files that changed. */
+function printDone(cwd, res) {
+  const rec = readState(cwd).runs?.[res.runId];
+  if (!rec) return;
+  const tasks = turnTasks(rec, rec.followUps?.length || 0);
+  if (tasks.length) {
+    console.log(`\n${bold('What was done')}`);
+    for (const t of tasks) {
+      console.log(`  ${t.status === 'done' ? green('✓') : t.status === 'failed' ? red('✗') : dim('·')} ${t.id} ${t.title} ${dim(`${t.assignee || ''}${t.model ? ` · ${t.model}` : ''}`)}`);
+      if (t.status === 'failed') console.log(`      ${yellow(String(t.result || '').replace(/^FAILED:\s*/, '').split('\n')[0].slice(0, 110))}`);
+    }
+  }
+  try {
+    const files = teamChanges(cwd, findRun(cwd, res.runId)).files.filter((f) => !isConversationFile(f));
+    if (files.length) console.log(`  ${bold(`Changed ${files.length} file${files.length > 1 ? 's' : ''}:`)} ${dim(`${files.slice(0, 8).join(', ')}${files.length > 8 ? `, +${files.length - 8}` : ''}`)}`);
+  } catch { /* not a git repo, or no snapshot */ }
 }
 
 /** The lead studies the repo, asks the human its questions in rounds, and writes the brief. */

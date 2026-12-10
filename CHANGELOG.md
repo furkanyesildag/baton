@@ -4,9 +4,19 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-## [0.6.1] - 2026-12-10
+## [0.7.0] - 2026-12-10
+
+### Fixed
+- A message to the lead while it waits (its members working, the auditor checking) was lost: the lead only listened while it was running itself. Now it gets every such message on its next run (as it reviews or plans), and one sent after its last run of a turn comes with the next chat or turn. This also fixes messaging the lead from the dashboard (m) while members work.
 
 ### Changed
+- A finished run is a conversation with the lead, not a menu. It opens as a chat: your goal, then for every turn the verdict, each task with who did it and how it went (failed ones with the reason), the files that changed and the lead's review; your messages and the lead's answers sit in between. Type what's next and the lead decides: a question gets an answer in its own session, and work on the code goes to the team, which does it right there while you watch the tasks tick off, and the turn's outcome lands in the chat. Tab switches between *the lead decides*, *just talk* and *the team does it*; while the team works, a message goes to the lead. `/watch`, `/changes`, `/review`, `/report`, `/ship`, `/pr`, `/team`, `/open` and `/menu` do the rest, and Esc shows the run's menu as before. Watching a team at work, the dashboard now closes by itself when it is done (unless you are looking inside a task), so you land on what was done. `c` on the home screen, Conversations and `headagent continue` open the conversation directly.
+- `headagent team` and `headagent continue` in a terminal list what was done (each task, who did it, the files that changed) after the lead's summary, then offer to keep talking to the lead in the app.
+- A run is never stuck. If the app or terminal running a team is closed mid-way (or it crashes), the run used to say "running" forever and its conversation could not be continued; now each run records the process working on it, and a run whose process is gone is closed as **interrupted** the next time you open it, list it or continue it: unfinished tasks count as failed with the reason, and saying "carry on" has the lead hand them out again. A turn that throws (a CLI that will not start, say) is closed as failed with the error, and the conversation goes on from there too. Stopped, failed and audit-rejected runs say what you can tell the lead.
+- New MCP tool `headagent_continue`: an agent (Claude Code, say) continues a run the way you would in the app: it sends your message, the lead answers or the team does the work, and it gets the outcome back. `headagent_team` now ends with the run's id and how to continue it.
+- Quitting the app while a team works in it asks first (q or Ctrl+C again quits), since closing the window stops the team; the run then shows as interrupted and continues later.
+- A conversation that headagent no longer keeps in its state (it keeps the latest ones) is picked up from its conversation file when you write to it, with the tasks it had.
+- Each turn's verdict and review are kept (`turnResults` in the run record), so earlier turns show their own outcome, not only the last one. New in code: `converse()` (one message in a conversation), `splitTeamWork()`, `turnTasks()`.
 - headagent is on npm: the README has an Install section (requirements, npx, update, uninstall), npm version and download badges, and absolute links and images so it renders the same on npmjs.com as on GitHub; the website links to npm, says how to run it with npx and update it, and counts the current 143 tests.
 - The CI and release workflows use actions/checkout and actions/setup-node v7 (Node 24), and the release publishes to npm through trusted publishing with provenance.
 

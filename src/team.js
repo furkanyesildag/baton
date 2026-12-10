@@ -12,6 +12,7 @@
 // the bus state as a "run" record.
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { appendMemory, bundlePath, ensureIgnored, parseMemory } from './bundle.js';
 import { conversationIds, conversationRecap, conversationRel, readConversation, writeConversation } from './conversation.js';
@@ -383,22 +384,24 @@ export function newRunId(goal) {
 }
 
 /**
- * Run a team on a goal.
- * @returns {Promise<{status, runId, tasks, review, report, costUsd}>}
- */
-/**
  * Ask a finished run for changes: the same lead and team take the human's feedback on the result
  * (approved or not), plan only what it asks for, do it, review it, and the auditor checks again.
  * Everything lands in the same run (its tasks, report and dashboard); shipping afterwards ships
  * the whole change, or only the follow-up if the run was already shipped.
  */
-export async function followUpRun(root, { runId, feedback, timeoutMs, from = 'human', onEvent, rounds = 1, auditRounds = 1 } = {}) {
+export async function followUpRun(root, { runId, feedback, timeoutMs, from = 'human', onEvent, rounds = 1, auditRounds = 1, via = null } = {}) {
   if (!feedback?.trim()) throw new Error('Say what should change.');
-  const rec = readState(root).runs?.[runId];
+  const rec = continuable(root, runId);
   if (!rec || rec.kind !== 'team') throw new Error(`No team run ${runId}.`);
   if (!rec.ended) throw new Error('That run is still going: message the lead or send a task back from the dashboard instead.');
   if (!rec.team) throw new Error('That run is from an older headagent that did not record its team, so it cannot be continued. Start a new run.');
-  return runTeam(root, { goal: rec.goal, team: rec.team, rounds, auditRounds, timeoutMs, from, onEvent, runId, worktrees: rec.worktrees, brief: rec.brief, followUp: feedback.trim(), leadSession: rec.leadSession || null });
+  return runTeam(root, { goal: rec.goal, team: rec.team, rounds, auditRounds, timeoutMs, from, onEvent, runId, worktrees: rec.worktrees, brief: rec.brief, followUp: feedback.trim(), followUpVia: via, leadSession: rec.leadSession || null });
+}
+
+/** The tasks of one turn of a conversation: 0 is the goal, n is follow-up n (its audit rounds too). */
+export function turnTasks(rec, n) {
+  // Task keys carry their turn: t1 (the goal), f2t1 (follow-up 2), f2a1t1 (its audit round).
+  return (rec.tasks || []).filter((t) => (n ? new RegExp(`^f${n}(?!\\d)`) : /^(?!f\d)/).test(String(t.key || '')));
 }
 
 /**
@@ -409,7 +412,7 @@ export async function followUpRun(root, { runId, feedback, timeoutMs, from = 'hu
 export function conversationDigest(root, rec) {
   const turns = [{ n: 0, text: rec.goal }, ...(rec.followUps || [])];
   // Task keys carry their turn: t1 (the goal), f2t1 (follow-up 2), f2a1t1 (its audit round).
-  const tasksOf = (n) => (rec.tasks || []).filter((t) => (n ? new RegExp(`^f${n}(?!\\d)`) : /^(?!f\d)/).test(String(t.key || '')));
+  const tasksOf = (n) => turnTasks(rec, n);
   const out = [`Goal: ${truncate(rec.goal, 600)}`];
   if (rec.brief) out.push(`\nBrief agreed with the human:\n${truncate(rec.brief, 2000)}`);
   // The recap as it is in the conversation file: the human may have edited it.
@@ -428,7 +431,76 @@ export function conversationDigest(root, rec) {
   return out.join('\n');
 }
 
-export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null, followUp = null, leadSession = null } = {}) {
+/**
+ * Run a team on a goal (or one more turn of a conversation, see followUpRun).
+ * @returns {Promise<{status, runId, tasks, review, report, costUsd}>}
+ * If the turn throws (a CLI that will not start, say), the run is closed as failed with the reason,
+ * so its conversation can still be continued.
+ */
+export async function runTeam(root, opts = {}) {
+  if (!opts.goal?.trim()) return teamTurn(root, opts);
+  const runId = opts.runId || newRunId(opts.goal);
+  try {
+    return await teamTurn(root, { ...opts, runId });
+  } catch (e) {
+    try { closeRun(root, runId, { status: 'failed', reason: e.message }); } catch { /* the error below matters more */ }
+    throw e;
+  }
+}
+
+// ------------------------------------------------------------------ runs that stopped without finishing
+
+/** Which process works on a run: recorded while it runs, so a run whose process is gone can be told apart. */
+const ownerNow = () => ({ pid: process.pid, host: hostname(), at: nowIso() });
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; } };
+const HOUR = 3600_000;
+
+/**
+ * A run that says it is going but that nobody works on any more: the app or the terminal that ran
+ * it was closed, or it crashed. Its process is gone (or, for a run from another machine or an older
+ * headagent that recorded no process, it has been quiet for hours).
+ */
+export function isStale(rec, now = Date.now()) {
+  if (!rec || rec.ended || (rec.kind && rec.kind !== 'team')) return false;
+  const since = (iso) => now - (Date.parse(iso || 0) || 0);
+  if (rec.owner?.pid) {
+    if (rec.owner.host && rec.owner.host !== hostname()) return since(rec.owner.at || rec.started) > 24 * HOUR;
+    return !alive(rec.owner.pid);
+  }
+  return Math.min(since(rec.started), since(rec.followUps?.at(-1)?.at || rec.started)) > 6 * HOUR;
+}
+
+/**
+ * Close a run that stopped before it finished: unfinished tasks fail with the reason (so the lead
+ * hands them out again on the next turn), the turn is recorded as interrupted (or failed), and the
+ * conversation can be continued. A run that has ended is left as it is.
+ */
+export function closeRun(root, runId, { status = 'interrupted', reason = 'headagent stopped before the team finished' } = {}) {
+  const rec = readState(root).runs?.[runId];
+  if (!rec || rec.ended) return rec || null;
+  let endSnapshot = null;
+  if (rec.baseSnapshot) { try { endSnapshot = snapshotCommit(root); } catch { /* shipping just won't see the end */ } }
+  const n = rec.followUps?.length || 0;
+  const note = `The run stopped before it finished: ${truncate(reason, 300)}. Tasks that had not finished count as failed; continue the conversation and the lead hands them out again.`;
+  const out = updateRun(root, runId, (r) => {
+    if (r.ended) return;
+    for (const t of r.tasks || []) if (!['done', 'failed', 'skipped'].includes(t.status)) { t.status = 'failed'; t.result = `FAILED: ${truncate(reason, 300)}`; }
+    for (const x of Object.values(r.nodes || {})) if (!['done', 'failed', 'idle'].includes(x.status)) { x.status = x.runs ? 'done' : 'idle'; x.task = null; }
+    if (r.audit && ['pending', 'reviewing'].includes(r.audit.status)) r.audit.status = 'none';
+    r.turnResults = [...(r.turnResults || []).filter((t) => t.n !== n), { n, status, review: note, audit: null, ended: nowIso() }];
+    Object.assign(r, { status, ended: nowIso(), endSnapshot, owner: null, stopReason: truncate(reason, 300) });
+  });
+  try { send(root, { from: 'headagent', to: '*', kind: 'status', text: note, data: { run: runId, status } }); } catch { /* not fatal */ }
+  return out;
+}
+
+/** The run record, with a run that stopped without finishing closed first (see isStale). */
+export function recoverRun(root, runId) {
+  const rec = readState(root).runs?.[runId];
+  return isStale(rec) ? closeRun(root, runId, { reason: 'headagent stopped before the team finished (the app or terminal running it was closed, or it crashed)' }) : rec || null;
+}
+
+async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null, followUp = null, followUpVia = null, leadSession = null } = {}) {
   if (!goal?.trim()) throw new Error('A team needs a goal.');
   const manifest = manifestOf(root);
   const lead = team || resolveTeam(root);
@@ -460,11 +532,13 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
   try { ensureIgnored(root); } catch { /* best effort: keeps the bus and run logs out of the snapshots */ }
 
   const fuN = prev ? (prev.followUps?.length || 0) + 1 : 0;
+  // From here on, a message to the lead is for this turn (see leadLoop): none gets lost while it waits.
+  const turnStart = logOffset(root);
   if (prev) {
     updateRun(root, runId, (r) => {
-      r.followUps = [...(r.followUps || []), { n: fuN, text: truncate(followUp, 4000), from, at: nowIso(), after: r.status }];
+      r.followUps = [...(r.followUps || []), { n: fuN, text: truncate(followUp, 4000), from, at: nowIso(), after: r.status, ...(followUpVia ? { via: followUpVia } : {}) }];
       if (r.shipped) { r.shippedBefore = [...(r.shippedBefore || []), r.shipped]; r.shipped = null; }
-      Object.assign(r, { status: 'planning', ended: null, round: 1, rounds: rounds + 1, baseSnapshot, endSnapshot: null });
+      Object.assign(r, { status: 'planning', ended: null, round: 1, rounds: rounds + 1, baseSnapshot, endSnapshot: null, owner: ownerNow(), leadInbox: null });
       if (r.audit) r.audit = { status: 'pending', round: 0 };
       for (const n of Object.values(r.nodes || {})) { n.status = 'idle'; n.task = null; }
     });
@@ -478,6 +552,7 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
       baseSnapshot,
       team: lead,
       leadSession: leadSession || null,
+      owner: ownerNow(),
     });
   });
   if (prev) send(root, { from, to: lead.name, kind: 'message', text: `Follow-up ${fuN} on "${truncate(goal, 120)}": ${truncate(followUp, 2000)}`, data: { run: runId, followUp: fuN } });
@@ -496,11 +571,11 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
   if (sinceNote) send(root, { from: 'headagent', to: from, kind: 'status', text: sinceNote, data: { run: runId } });
   const sinceText = since ? `\n\nSince the team's last turn, these files changed outside the team (by the human, another tool, or a commit). Read them before you plan; treat the changes as deliberate unless the follow-up says otherwise:\n<changed-since-last-turn>\n${truncate(since, 3000)}\n</changed-since-last-turn>` : '';
   if (since) send(root, { from: 'headagent', to: lead.name, kind: 'status', text: `Files changed since the last turn:\n${truncate(since, 1500)}`, data: { run: runId } });
-  const baseGoal = prev ? `${fullGoal}\n\nThe team already worked on this goal: the result is in the repository (see its uncommitted changes${prev.shipped ? ' and the last commit' : ''}). Your review of it was:\n\n<previous-review>\n${truncate(prev.review || '(none)', 3000)}\n</previous-review>\n\nThe human (${from}) looked at the result and asks for this:\n\n<follow-up>\n${followUp}\n</follow-up>\n\nThe follow-up is binding and overrides the brief where they disagree. Plan ONLY the tasks it needs; do not redo work that is already fine.${sinceText}` : fullGoal;
+  const baseGoal = prev ? `${fullGoal}\n\nThe team already worked on this goal: the result is in the repository (see its uncommitted changes${prev.shipped ? ' and the last commit' : ''}). Your review of it was:\n\n<previous-review>\n${truncate(prev.review || '(none)', 3000)}\n</previous-review>\n\nThe human (${from}) looked at the result and asks for this:\n\n<follow-up>\n${followUp}\n</follow-up>\n\nThe follow-up is binding and overrides the brief where they disagree. Plan ONLY the tasks it needs; do not redo work that is already fine.${sinceText}${inboxText(prev.leadInbox)}` : fullGoal;
   // The lead keeps one session for the whole conversation (the brief, every plan and review, the
   // follow-ups, the chats), so it remembers what it read and decided. If that session cannot be
   // resumed, it starts fresh from the conversation summary.
-  const thread = { session: leadSession || null, digest: prev ? () => conversationDigest(root, { ...(readState(root).runs?.[runId] || prev), id: runId }) : null };
+  const thread = { session: leadSession || null, steerFrom: turnStart, digest: prev ? () => conversationDigest(root, { ...(readState(root).runs?.[runId] || prev), id: runId }) : null };
   const kp = prev ? `f${fuN}` : '';
   let runGoal = baseGoal;
   let result = await leadLoop(root, { goal: runGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso, keyPrefix: kp, thread });
@@ -560,15 +635,23 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
     updateRun(root, runId, (r) => { r.recap = truncate(recap, 4000); r.conversationFile = conversationFile; r.leadContinuity = thread.continuity || null; if (learned.length) r.learned = [...(r.learned || []), ...learned]; });
   } catch { /* the run itself is fine */ }
 
+  // Messages to the lead that came after its last run of the turn (while the auditor checked, say)
+  // wait for it: the next chat or turn gives them to it.
+  let unread = [];
+  try { unread = steerWatch(root, runId, lead.name, thread.steerFrom)().filter((m) => !m.data?.revise).map((m) => ({ from: m.from || 'human', text: truncate(m.text, 1500), at: m.ts || nowIso() })); } catch { /* best effort */ }
   let endSnapshot = null;
   if (baseSnapshot) { try { endSnapshot = snapshotCommit(root); } catch { /* see above */ } }
   const totals = updateRun(root, runId, (r) => {
     r.status = result.status;
     r.endSnapshot = endSnapshot;
+    r.leadInbox = unread.length ? unread : null;
     r.leadVerdict = verdictOf(result.review);
     r.review = truncate(result.review || '', 4000);
+    // Each turn's outcome, so the conversation can show every turn, not only the last review.
+    r.turnResults = [...(r.turnResults || []).filter((t) => t.n !== fuN), { n: fuN, status: result.status, review: truncate(result.review || '', 3000), audit: audit ? (audit.ok ? audit.verdict || 'none' : 'failed') : null, ended: nowIso() }];
     if (r.audit && audit) r.audit = { ...r.audit, status: audit.ok ? audit.verdict || 'none' : 'failed' };
     r.ended = nowIso();
+    r.owner = null;
     for (const n of Object.values(r.nodes)) if (!['done', 'failed'].includes(n.status)) { n.status = n.runs ? 'done' : 'idle'; n.task = null; }
   });
   // The report covers the whole run: earlier tasks (from the record) and this round's.
@@ -610,7 +693,7 @@ export function repoConversations(root) {
  * team, the turns so far, the recap and the last review. The lead has no session here, so its next
  * turn starts from the recap. Its earlier changes are already in the code: this turn ships alone.
  */
-export function adoptConversation(root, id) {
+export function adoptConversation(root, id, { from = null } = {}) {
   const have = readState(root).runs?.[id];
   if (have) return have;
   const c = readConversation(root, id);
@@ -627,8 +710,30 @@ export function adoptConversation(root, id) {
       tasks: [], followUps: c.meta.followUps || [], team, leadSession: null,
       review: c.review, leadVerdict: verdictOf(c.review), recap: c.recap,
       baseSnapshot: null, endSnapshot: null, adopted: nowIso(), conversationFile: conversationRel(id),
+      // An older run of this machine (its record from its timeline): keep what the team did in it.
+      ...(from?.id === id ? { tasks: from.tasks || [], turnResults: from.turnResults || [], costUsd: from.costUsd || 0, started: from.started || c.meta.started || nowIso() } : {}),
     });
   });
+}
+
+/** The conversation you were last in (the most recently active team run with a team), or null. */
+export function latestConversation(root) {
+  const at = (r) => Math.max(Date.parse(r.started || 0) || 0, Date.parse(r.ended || 0) || 0, Date.parse(r.followUps?.at(-1)?.at || 0) || 0);
+  return Object.values(readState(root).runs || {}).filter((r) => r.kind === 'team' && r.team).sort((a, b) => at(b) - at(a))[0] || null;
+}
+
+/** Find a team run by id or a unique part of it. */
+export function findConversation(root, want) {
+  const runs = Object.values(readState(root).runs || {}).filter((r) => r.kind === 'team');
+  return runs.find((r) => r.id === want) || runs.find((r) => r.id.includes(want)) || (adoptable(root, want) ? adoptConversation(root, want) : null);
+}
+const adoptable = (root, id) => { try { return Boolean(readConversation(root, id)?.meta?.team); } catch { return false; } };
+
+/** A conversation to continue: the live record, a stopped one closed first, or one taken back from its file. */
+function continuable(root, runId, from = null) {
+  const rec = recoverRun(root, runId);
+  if (rec) return rec;
+  try { return adoptConversation(root, runId, { from }); } catch { return null; }
 }
 
 function nodeRecord(node, manifest) {
@@ -674,13 +779,15 @@ function logSink(root, runId, key) {
 }
 
 /** Steer messages for `name` in this run that arrived since the watch began. */
-export function steerWatch(root, runId, name) {
-  let offset = logOffset(root);
-  return () => {
+export function steerWatch(root, runId, name, from = logOffset(root)) {
+  let offset = from;
+  const next = () => {
     const r = readLogFrom(root, offset);
     offset = r.offset;
     return r.messages.filter((m) => m.kind === 'steer' && m.to === name && (!m.data?.run || m.data.run === runId));
   };
+  next.offset = () => offset;
+  return next;
 }
 
 const STEER_POLL_MS = () => Number(process.env.HEADAGENT_STEER_POLL_MS || 500);
@@ -690,8 +797,8 @@ const STEER_POLL_MS = () => Number(process.env.HEADAGENT_STEER_POLL_MS || 500);
  * task, or the auditor. Each steer writes a marker into the agent's log, is recorded on the task
  * (t.steers) or the node, and is acknowledged on the bus.
  */
-async function steerableRun(root, { runId, node, sink, emit, task, sync }, prompt, opts) {
-  const nextSteers = steerWatch(root, runId, node.name);
+async function steerableRun(root, { runId, node, sink, emit, task, sync, watch }, prompt, opts) {
+  const nextSteers = watch || steerWatch(root, runId, node.name);
   return runSteerable(node.agent, prompt, { ...opts, onOutput: sink.write }, {
     nextSteers,
     pollMs: STEER_POLL_MS(),
@@ -733,13 +840,32 @@ function setNode(root, runId, name, patch, usage) {
   });
 }
 
+/** Messages that reached the lead after its last run of a turn, for its next prompt. */
+function inboxText(msgs) {
+  if (!msgs?.length) return '';
+  return `\n\nAfter your last review the human also wrote to you (you had not seen it yet):\n<messages-while-you-waited>\n${msgs.map((m) => `- ${m.from}: ${m.text}`).join('\n')}\n</messages-while-you-waited>`;
+}
+
+/** A lead's prompt with the messages the human sent it while it was waiting. */
+function withWaited(prompt, msgs) {
+  if (!msgs?.length) return prompt;
+  return `${prompt}\n\n<messages-while-you-waited>\nThe human wrote to you while you were waiting for your team. Take it into account now:\n${msgs.map((m) => `- ${m.from || 'human'}: ${truncate(m.text, 1500)}`).join('\n')}\n</messages-while-you-waited>`;
+}
+
 /** One lead with its members: plan → execute waves → review ⟲ follow-ups. Recurses for sub-teams. */
 async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth, keyPrefix = '', iso = false, thread = { session: null } }) {
   const top = depth === 0;
   let leadRuns = 0;
   let resumable = false;
   try { resumable = Boolean(getRunner(lead.agent, manifest).resumable); } catch { /* unknown agent: runAgent reports it */ }
-  const runLead = async (status, task, prompt, mode = 'read') => {
+  // Messages for the lead that arrive while it waits (its members work, the auditor checks) are read
+  // from where its last run stopped listening, and given to it when it runs next.
+  thread.steerFrom ??= logOffset(root);
+  const runLead = async (status, task, basePrompt, mode = 'read') => {
+    const watch = steerWatch(root, runId, lead.name, thread.steerFrom);
+    const waited = watch().filter((m) => !m.data?.revise);
+    const prompt = withWaited(basePrompt, waited);
+    if (waited.length) send(root, { from: 'headagent', to: waited[0].from || '*', kind: 'status', text: `${lead.name} gets your message${waited.length > 1 ? 's' : ''} now, as it ${status === 'reviewing' ? 'reviews' : 'plans'}.`, data: { run: runId, steer: true, agent: lead.name } });
     const sink = logSink(root, runId, `${keyPrefix || ''}${lead.name}-${status}-${++leadRuns}`);
     setNode(root, runId, lead.name, { status, task, log: sink.name });
     if (top) updateRun(root, runId, (r) => { r.status = status; });
@@ -750,7 +876,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
     // Without its session (a CLI that cannot resume, or none yet), a lead continuing a conversation
     // reads the summary of it first.
     const withHistory = (p) => (thread.digest ? `<conversation-so-far>\n${thread.digest()}\n</conversation-so-far>\n\n${p}` : p);
-    let r = await steerableRun(root, { runId, node: lead, sink, emit }, resume ? prompt : withHistory(prompt), { ...opts, resume });
+    let r = await steerableRun(root, { runId, node: lead, sink, emit, watch }, resume ? prompt : withHistory(prompt), { ...opts, resume });
     // How the lead's turn began: it continued its session, or started from the summary (or anew).
     if (top && !thread.continuity && (r.ok || !resume)) thread.continuity = resume ? 'session' : thread.digest ? 'summary' : 'new';
     if (resume && !r.ok && !r.requeued && !r.stopped) {
@@ -760,9 +886,10 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
       thread.session = null;
       if (top) thread.continuity = 'summary';
       const usage = r.usage;
-      r = await steerableRun(root, { runId, node: lead, sink, emit }, withHistory(prompt), opts);
+      r = await steerableRun(root, { runId, node: lead, sink, emit, watch }, withHistory(prompt), opts);
       if (usage?.costUsd) r.usage = { ...(r.usage || {}), costUsd: (r.usage?.costUsd || 0) + usage.costUsd };
     }
+    thread.steerFrom = watch.offset();
     if (r.requeued) return r; // the lead was re-queued: nothing else may happen
     if (r.session) {
       thread.session = r.session;
@@ -1077,7 +1204,15 @@ export function chatLog(root, runId, name) {
   } catch { return []; }
 }
 
-function chatPrompt(rec, person, history, text, fresh, digest = '', memory = '') {
+// In a conversation the lead decides: answer, or take the work to the team (see converse).
+const LEAD_DECIDES = [
+  'You lead this team, and this is your conversation with the human about its work. Decide what their message needs:',
+  '- A question, an opinion, or something to discuss: answer it yourself, directly. If what they want is unclear, ask them.',
+  '- Work on the code (a change, a fix, more features, tests, docs): do not do it yourself. Say in a sentence or two what you will have the team do, then end your answer with the instructions for your team between <team> and </team>. headagent then runs the team on it, with you planning and reviewing as before, and shows the human the result.',
+  'Only add a <team> block when there is work to do.',
+].join('\n');
+
+function chatPrompt(rec, person, history, text, fresh, digest = '', memory = '', decide = false) {
   const ctx = fresh ? [
     `You are ${person.name}, the ${person.role} of a team run coordinated by headagent. The run has ended.`,
     digest ? `<conversation-so-far>\n${digest}\n</conversation-so-far>` : `<goal>\n${rec.goal}\n</goal>`,
@@ -1089,7 +1224,7 @@ function chatPrompt(rec, person, history, text, fresh, digest = '', memory = '')
   ] : [];
   return [
     ...ctx,
-    'The human is talking to you about the work, after the run. Answer them directly and concisely. If they ask you to change something, do it (if you are allowed to edit files here), check it, and say what you changed.',
+    decide ? LEAD_DECIDES : 'The human is talking to you about the work, after the run. Answer them directly and concisely. If they ask you to change something, do it (if you are allowed to edit files here), check it, and say what you changed.',
     SHELL_HINT,
     `<chat>\n${text}\n</chat>`,
   ].join('\n');
@@ -1100,7 +1235,7 @@ function chatPrompt(rec, person, history, text, fresh, digest = '', memory = '')
  * can (it remembers the task), otherwise it starts fresh with the task, its report and the chat so
  * far. mode 'read' lets it look and answer; 'write' lets it change files too.
  */
-export async function talkTo(root, { runId, name, text, mode = 'read', timeoutMs, onOutput } = {}) {
+export async function talkTo(root, { runId, name, text, mode = 'read', timeoutMs, onOutput, decide = false } = {}) {
   const rec = readState(root).runs?.[runId];
   if (!rec) throw new Error(`No run ${runId}.`);
   const person = runPeople(rec).find((p) => p.name === name);
@@ -1119,14 +1254,60 @@ export async function talkTo(root, { runId, name, text, mode = 'read', timeoutMs
   appendFileSync(path, `${JSON.stringify({ who: 'you', text, at: nowIso(), mode })}\n`);
   const digest = isLead ? conversationDigest(root, { ...rec, id: runId }) : '';
   const opts = { cwd: root, busRoot: root, mode, timeoutMs, manifest, from: 'human', model: person.model || undefined, name: person.name, onOutput };
-  let r = await runSteerable(person.agent, chatPrompt(rec, person, history, text, !resume, digest, projectMemory(root)), { ...opts, resume });
+  const lets = decide && isLead;
+  // Messages the lead had not seen yet (sent while the auditor checked, say) come with this one.
+  if (isLead && rec.leadInbox?.length) { text = `${text}${inboxText(rec.leadInbox)}`; updateRun(root, runId, (x) => { x.leadInbox = null; }); }
+  let r = await runSteerable(person.agent, chatPrompt(rec, person, history, text, !resume, digest, projectMemory(root), lets), { ...opts, resume });
   // Its session could not be resumed: answer fresh, with the task, the report and the chat so far.
-  if (resume && !r.ok && !r.stopped) r = await runSteerable(person.agent, chatPrompt(rec, person, history, text, true, digest, projectMemory(root)), opts);
+  if (resume && !r.ok && !r.stopped) r = await runSteerable(person.agent, chatPrompt(rec, person, history, text, true, digest, projectMemory(root), lets), opts);
   if (isLead && r.session) updateRun(root, runId, (x) => { x.leadSession = r.session; });
-  const reply = r.ok ? r.output : `(${r.error || 'failed'})`;
-  appendFileSync(path, `${JSON.stringify({ who: 'agent', text: reply, at: nowIso(), session: r.session || null, ok: r.ok, costUsd: r.usage?.costUsd || 0, resumed: Boolean(resume) })}\n`);
+  const { text: said, work } = r.ok && lets ? splitTeamWork(r.output) : { text: r.ok ? r.output : `(${r.error || 'failed'})`, work: null };
+  const reply = said || (work ? 'I will have the team do it.' : '');
+  appendFileSync(path, `${JSON.stringify({ who: 'agent', text: reply, at: nowIso(), session: r.session || null, ok: r.ok, costUsd: r.usage?.costUsd || 0, resumed: Boolean(resume), ...(work ? { work } : {}) })}\n`);
   if (r.usage) setNode(root, runId, name, {}, r.usage);
   send(root, { from: 'human', to: name, kind: 'message', text: truncate(text, 1000), data: { run: runId, chat: true } });
   send(root, { from: name, to: 'human', kind: 'message', text: truncate(reply, 2000), data: { run: runId, chat: true } });
-  return { ok: r.ok, reply, session: r.session, resumed: Boolean(resume), usage: r.usage };
+  return { ok: r.ok, reply, work, session: r.session, resumed: Boolean(resume), usage: r.usage };
+}
+
+/** Add a line to the chat with one agent of a run (a message you sent the lead while the team works, say). */
+export function logChat(root, runId, name, entry) {
+  mkdirSync(join(root, '.headagent', 'runs', runId), { recursive: true });
+  appendFileSync(chatPath(root, runId, name), `${JSON.stringify({ at: nowIso(), ...entry })}\n`);
+}
+
+/** A lead's answer → { text, work }: work is what it put between <team> and </team>, or null. */
+export function splitTeamWork(output) {
+  const s = String(output || '');
+  const blocks = [...s.matchAll(/<team>([\s\S]*?)<\/team>/gi)].map((m) => m[1].trim()).filter(Boolean);
+  const text = s.replace(/<team>[\s\S]*?<\/team>/gi, '').replace(/\n{3,}/g, '\n\n').trim();
+  return { text, work: blocks.length ? blocks.join('\n\n') : null };
+}
+
+/**
+ * One message in a finished conversation, the way you would talk to one agent: the lead answers,
+ * or, when the message needs work on the code, says what it will have the team do and the team
+ * does it (a follow-up in the same run: plan, work, review, audit). mode 'auto' lets the lead
+ * decide, 'talk' only talks, 'work' goes straight to the team.
+ * → { reply, work, result } (result is the follow-up's, when the team worked).
+ */
+export async function converse(root, { runId, text, mode = 'auto', timeoutMs, from = 'human', onOutput, onEvent, onPhase, record = null } = {}) {
+  if (!String(text || '').trim()) throw new Error('Say something.');
+  const rec = continuable(root, runId, record);
+  if (!rec || rec.kind !== 'team') throw new Error(`This conversation can't be continued: headagent no longer has its record, and it has no conversation file (${conversationRel(runId)}) to pick it up from. Start a new run.`);
+  if (!rec.ended) throw new Error('The team is still working: your message goes to the lead while it works.');
+  if (!rec.team) throw new Error('That run is from an older headagent that did not record its team, so it cannot be continued. Start a new run.');
+  const phase = (p) => { try { onPhase?.(p); } catch { /* UI only */ } };
+  if (mode === 'work') {
+    phase('team');
+    const result = await followUpRun(root, { runId, feedback: text.trim(), from, onEvent, timeoutMs, via: 'conversation' });
+    return { reply: null, work: text.trim(), result };
+  }
+  phase('lead');
+  const chat = await talkTo(root, { runId, name: rec.team.name, text: text.trim(), timeoutMs, onOutput, decide: mode === 'auto' });
+  if (!chat.ok || !chat.work) return { reply: chat.reply, work: null, result: null, ok: chat.ok };
+  phase('team');
+  const feedback = `${text.trim()}\n\nWhat you told the human you would have the team do:\n${chat.work}`;
+  const result = await followUpRun(root, { runId, feedback, from, onEvent, timeoutMs, via: 'chat' });
+  return { reply: chat.reply, work: chat.work, result, ok: true };
 }

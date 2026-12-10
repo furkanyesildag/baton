@@ -238,8 +238,10 @@ Only the team's changes go into the commit. headagent snapshots your working tre
 
 ## Conversations: pick up where you left off
 
-Work on a project is never one request, so every team run is a conversation you can come back to.
+Work on a project is never one request, so every team run is a conversation you can come back to, and it reads like one.
 
+- **When a run ends, you see what was done.** The run opens as a chat with the lead: your goal, then the verdict, every task with who did it and how it went, the files that changed and the lead's review.
+- **Then you just keep talking.** Type what's next, as you would in the lead's own CLI. The lead decides: a question gets an answer, and work on the code goes to the team, which does it right there (plan, work, review, audit) while you watch the tasks tick off. Tab makes it *just talk* or *straight to the team*; `/changes`, `/ship`, `/pr`, `/team` and `/watch` are a slash away.
 - **The lead keeps one session for all of it.** Its questions, the plan, every review, every follow-up and your chats with it continue the same session of its CLI (Claude Code `--resume`, Codex `exec resume`, OpenCode `--session`, Antigravity `--conversation`). It doesn't re-read the repository each turn, and it remembers why things were decided. In a real run with Claude as the lead, the plan, the review and the next turn's plan and review were all one session.
 - **It sees what changed in between.** Before each new turn, headagent tells the lead which files changed since the team's last turn: your own edits, another tool's, a commit.
 - **Your edits stay yours.** What you change by hand between turns never ships as the team's work.
@@ -254,7 +256,7 @@ headagent continue --list                              # all of them, most recen
 headagent continue --run <id> "fix the flaky test"     # a specific one, also one that came with git pull
 ```
 
-In the app, `c` on the home screen opens the conversation you were last in, and Conversations (3) lists them all. `o` on a conversation opens the lead's session in its own CLI (for example `claude --resume <id>`), so you can carry on by hand; the next Continue picks up from there.
+In the app, `c` on the home screen opens the conversation you were last in, and Conversations (3) lists them all; after `headagent team` in a terminal, headagent offers to open it. `/open` in a conversation opens the lead's session in its own CLI (for example `claude --resume <id>`), so you can carry on by hand; your next message picks up from there.
 
 ## Skills
 
@@ -425,6 +427,7 @@ tool_timeout_sec = 1800   # delegation can take minutes
 | Tool | Use it to |
 |---|---|
 | `headagent_team` | run a whole team: lead + members on any vendors and models, plan → execute → review, optional `audit` |
+| `headagent_continue` | continue a run as a conversation with its lead: it answers, or the team does the work you ask for |
 | `headagent_delegate` | run another agent (optionally on a specific `model`) on a subtask and get its answer |
 | `headagent_fanout` | ask several agents the same thing in parallel (`"codex@gpt-5.5"` works too) |
 | `headagent_claim_files` · `headagent_release_files` | lease files before editing so parallel agents never collide |

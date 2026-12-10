@@ -198,12 +198,12 @@ test('skills: the library and yours are listed; space turns one on here, writes 
   assert.ok(!existsSync(join(root, '.headagent', 'skills', name)));
 });
 
-test('a run from the app: the result screen shows the verdict and commits the team\'s changes to a branch', async () => {
+test('a run from the app opens as a conversation: what was done, the lead answers or takes work to the team, / commands ship it', async () => {
   const { execFileSync } = await import('node:child_process');
   const { writeFileSync } = await import('node:fs');
   const { ensureIgnored } = await import('../src/bundle.js');
   const { startRun } = await import('../src/flow.js');
-  const { root, app, keys, screen } = setup();
+  const { root, app, keys, type, screen } = setup();
   const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' });
   ensureIgnored(root);
   writeFileSync(join(root, '.gitignore'), '.state/\n');
@@ -214,22 +214,40 @@ test('a run from the app: the result screen shows the verdict and commits the te
   writeFileSync(join(process.env.FAKE_STATE, 'plan.json'), JSON.stringify({ tasks: [{ id: 'a', title: 'Write it', assignee: 'beta', mode: 'write', prompt: 'FAKE_WRITE greet.js hello' }] }));
   app.suspend = async () => {}; // no live dashboard in a test
   startRun(app, { goal: 'Add greet', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), worktrees: false, after: 'ask' });
-  assert.match(screen(), /The team is working/);
-  await until(() => /APPROVED/.test(screen()), 15000);
-  assert.match(screen(), /1\/1 tasks done/);
-  assert.match(screen(), /See the changes 1 file/);
-  // Talk to a member: it continues the session it worked in.
-  keys('3');
+  // The run opens as its conversation, with the run's menu behind it.
+  assert.match(screen(), /Add greet › Conversation/);
+  await until(() => /APPROVED +the goal · 1\/1 tasks done/.test(screen()), 15000);
+  // When it is done you see what was done, by whom, what changed, and the lead's review.
+  assert.match(screen(), /What was done[\s\S]*✓ T1 Write it beta/);
+  assert.match(screen(), /Changed 1 file greet\.js/);
+  assert.match(screen(), /The lead's review/);
+  // A question: the lead just answers, in its own session.
+  type('Why greet?');
+  keys('\r');
+  await until(() => /alpha replies to: Why greet\? \(in fake-alpha-/.test(screen()));
+  assert.doesNotMatch(screen(), /follow-up 1/, 'no team work for a question');
+  // Work: the lead says what it will have the team do, and the team does it right here.
+  type('FAKE_TEAM say it in Turkish too');
+  keys('\r');
+  await until(() => /APPROVED +follow-up 1 · 1\/1 tasks done/.test(screen()), 15000);
+  assert.match(screen(), /alpha will have the team do it\.[\s\S]*The lead took it to the team\.[\s\S]*✓ T2 Write it beta/);
+  // Slash commands: the menu is a / away, and so is shipping.
+  type('/');
+  assert.match(screen(), /\/changes +what the team changed/);
+  type('team');
+  keys('\r');
   assert.match(screen(), /Talk to the team/);
   assert.match(screen(), /2 {2}beta member · beta/);
+  // Talk to a member: it continues the session it worked in.
   keys('2');
   assert.match(screen(), /Talking to beta/);
-  for (const c of 'Why?') keys(c);
+  type('Why?');
   keys('\r');
   await until(() => /beta replies to: Why\? \(in fake-beta-/.test(screen()));
   keys('\u001b', '\u001b');
-  assert.match(screen(), /Conversation/);
-  keys('6');
+  assert.match(screen(), /Conversation with lead alpha/);
+  type('/ship');
+  keys('\r');
   await until(() => /Shipped/.test(screen()));
   assert.match(screen(), /Committed 1 file\(s\) and the conversation notes to headagent\/add-greet/);
   assert.equal(git('branch', '--show-current').trim(), 'headagent/add-greet');
@@ -254,4 +272,42 @@ test('skills from a folder: nested SKILL.md folders are found; on in a project, 
   assert.match(prompt, /say in its prompt which skill to follow/);
   assert.match(prompt, /api-style/);
   assert.throws(() => skillsFrom('/no/such/place'), /doesn't look like a git URL/);
+});
+
+test('the conversation keeps going when you leave it: the lead\'s answer survives esc, quitting asks first, the form\'s commit choice still ships', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { writeFileSync } = await import('node:fs');
+  const { ensureIgnored } = await import('../src/bundle.js');
+  const { startRun } = await import('../src/flow.js');
+  const { root, app, keys, type, screen } = setup();
+  const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' });
+  ensureIgnored(root);
+  writeFileSync(join(root, '.gitignore'), '.state/\n');
+  git('init', '-q', '-b', 'main');
+  git('config', 'core.autocrlf', 'false'); git('config', 'commit.gpgsign', 'false');
+  git('config', 'user.name', 'Flow Tester'); git('config', 'user.email', 'flow@test.local');
+  git('add', '-A'); git('commit', '-qm', 'init');
+  writeFileSync(join(process.env.FAKE_STATE, 'plan.json'), JSON.stringify({ tasks: [{ id: 'a', title: 'Write it', assignee: 'beta', mode: 'write', prompt: 'FAKE_WRITE greet.js hello' }] }));
+  app.suspend = async () => {};
+  // "When it is done: commit to a branch" from the form ships as soon as the run is approved.
+  startRun(app, { goal: 'Add greet', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), worktrees: false, after: 'branch' });
+  await until(() => /Shipped/.test(screen()), 15000);
+  assert.equal(git('branch', '--show-current').trim(), 'headagent/add-greet');
+  keys('\u001b');
+  await until(() => /Committed to headagent\/add-greet/.test(screen()));
+  // Ask something slow, leave the conversation, come back: it still knows the lead is answering.
+  type('FAKE_SLOW 1500 Why greet?');
+  keys('\r');
+  assert.match(screen(), /lead is answering/);
+  keys('\u001b');
+  assert.match(screen(), /2 {2}The conversation/, 'the menu knows the lead is busy');
+  keys('2');
+  assert.match(screen(), /lead is answering/);
+  // Quitting while the lead works asks first; the second press would quit.
+  keys('\u0003');
+  assert.equal(app.done, false);
+  assert.match(screen(), /A team is working in this window: quitting stops it/);
+  await until(() => /alpha replies to: FAKE_SLOW 1500 Why greet\?/.test(screen()), 10000);
+  keys('\u0003');
+  assert.equal(app.done, true, 'nothing works any more: quits at once');
 });

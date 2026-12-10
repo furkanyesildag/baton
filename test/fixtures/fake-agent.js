@@ -41,6 +41,7 @@ if (state && prompt.includes('<conversation-so-far>')) appendFileSync(join(state
 if (state && /Your recap of the conversation/.test(prompt)) appendFileSync(join(state, 'saw-recap.log'), `${process.env.HEADAGENT_AGENT}|${(prompt.match(/Your recap of the conversation[^\n]*\n([^\n]+)/) || [])[1]}\n`);
 if (state && prompt.includes('<project-memory>')) appendFileSync(join(state, 'saw-memory.log'), `${process.env.HEADAGENT_AGENT}|${(prompt.match(/<project-memory>\n[^\n]*\n([\s\S]*?)\n<\/project-memory>/) || [])[1]?.split('\n').join(' ; ')}\n`);
 if (state && prompt.includes('<changed-since-last-turn>')) appendFileSync(join(state, 'saw-since.log'), `${(prompt.match(/<changed-since-last-turn>\n([^\n]+)/) || [])[1]}\n`);
+if (state && prompt.includes('<messages-while-you-waited>')) appendFileSync(join(state, 'saw-waited.log'), `${process.env.HEADAGENT_AGENT}|${[...prompt.split('<messages-while-you-waited>')[1].split('</messages-while-you-waited>')[0].matchAll(/^- [^:]+: (.+)$/gm)].map((m) => m[1]).join(' ; ')}\n`);
 if (prompt.includes('PLEASE_HANG')) setTimeout(() => {}, 60_000);
 else if (prompt.includes('reached your step limit')) {
   // Continued after its step limit: finishes, unless the test wants it stuck for good.
@@ -48,7 +49,10 @@ else if (prompt.includes('reached your step limit')) {
 } else if (prompt.includes('FAKE_STEP_LIMIT')) {
   out('Maximum steps reached — I can no longer use tools.\nDone: read the files. Left: the edit and the tests.');
 } else if (prompt.includes('<chat>')) {
-  out(`${name} replies to: ${(prompt.match(/<chat>\n([\s\S]*?)\n<\/chat>/) || [])[1] || ''}${resumed ? ` (in ${resumed})` : ' (fresh)'}`);
+  const said = (prompt.match(/<chat>\n([\s\S]*?)\n<\/chat>/) || [])[1] || '';
+  // A lead deciding (see converse): "FAKE_TEAM" in the message is work, so it hands it to the team.
+  if (prompt.includes('between <team> and </team>') && said.includes('FAKE_TEAM')) out(`${name} will have the team do it.\n\n<team>\nDo this: ${said}\n</team>`);
+  else out(`${name} replies to: ${said}${resumed ? ` (in ${resumed})` : ' (fresh)'}`);
 } else if (resumed && /while you were working/.test(prompt)) {
   // Steered: report what reached it, so tests can see the message was applied to the same session.
   const msgs = [...prompt.matchAll(/Message from (\S+) while you were working: (.+)/g)].map((m) => `${m[1]}: ${m[2]}`);

@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v0.6.1 (matching package.json) and this publishes everything:
+# Push a tag like v0.7.0 (matching package.json) and this publishes everything:
 #   1. runs the tests,
 #   2. publishes the npm package `headagent` with provenance,
 #   3. publishes server.json to the MCP registry (GitHub OIDC, no secret needed),
