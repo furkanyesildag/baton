@@ -3,15 +3,16 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>headagent: put one coding agent in charge of the others</title>
-<meta name="description" content="headagent is a small command-line tool that lets one coding agent lead others: a Claude, GPT or Gemini model plans the work, Claude Code, Codex, Antigravity and Gemini CLI do the tasks, an optional second model audits the lead, and you watch the org chart live in your terminal. Local, zero dependencies, MCP server included.">
-<meta name="keywords" content="multi-agent orchestration, AI agent team, lead agent, terminal dashboard, Claude Code, Codex CLI, Google Antigravity, agy, Gemini CLI, MCP server, AGENTS.md, CLAUDE.md, coding agents, agent handoff, AI code review">
+<meta name="description" content="headagent is a zero-dependency Node CLI that puts one coding agent in charge of others. A lead on any model asks you what it needs to know, plans the work, hands tasks to Claude Code, Codex, Google Antigravity and OpenCode, and reviews the real diff; an auditor from another vendor can send it back. Runs on your machine with your own CLI logins.">
+<meta name="keywords" content="multi-agent orchestration, AI agent team, lead agent, coding agents, Claude Code, Codex CLI, Google Antigravity, agy, OpenCode, Ollama, local models, git worktrees, terminal dashboard, MCP server, AGENTS.md, CLAUDE.md, agent handoff, AI code review">
 <link rel="canonical" href="https://furkanyesildag.github.io/headagent/">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="assets/logo.png">
 <meta property="og:type" content="website">
 <meta property="og:title" content="headagent: put one coding agent in charge of the others">
-<meta property="og:description" content="A lead agent on any model plans the work; Claude Code, Codex, Antigravity and Gemini CLI do it; an optional auditor checks the lead. Watch it live in your terminal.">
+<meta property="og:description" content="A lead on any model asks, plans and reviews. Claude Code, Codex, Antigravity and OpenCode do the work, each writer in its own git worktree. A second vendor audits. Watch it live in your terminal.">
 <meta property="og:url" content="https://furkanyesildag.github.io/headagent/">
 <meta property="og:image" content="https://furkanyesildag.github.io/headagent/assets/social-preview.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -23,7 +24,7 @@
   "name": "headagent",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS, Linux, Windows",
-  "description": "A command-line tool that lets one coding agent lead a team of others across vendors and models (Claude Code, Codex, Google Antigravity, Gemini CLI), with an optional independent auditor, a live terminal dashboard, an agent message bus, session handoffs and shared rules.",
+  "description": "A zero-dependency command-line tool that puts one coding agent in charge of others across vendors and models (Claude Code, Codex CLI, Google Antigravity, OpenCode). The lead asks you its questions, writes a brief, plans, and reviews the real diff; members work in parallel git worktrees; an optional auditor from another vendor checks the lead. Includes a live terminal dashboard, an agent message bus over MCP, session handoffs and shared rules.",
   "license": "https://opensource.org/licenses/MIT",
   "codeRepository": "https://github.com/furkanyesildag/headagent",
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
@@ -31,28 +32,30 @@
 </script>
 <style>
   :root {
-    --paper: #f5f2ea; --ink: #1d1b17; --soft: #57524a; --faint: #8a8377; --rule: #d9d3c5;
-    --mark: #b23a1e; --term: #10141c; --term-ink: #d6d3cb; --code-bg: #ebe6da;
+    --paper: #f5f2ea; --ink: #1d1b17; --soft: #57524a; --faint: #7a7368; --rule: #d9d3c5;
+    --mark: #b23a1e; --term: #10141c; --term-ink: #d6d3cb; --code-bg: #ebe6da; --card: #faf8f2; --term-edge: transparent;
     --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Charter, "Bitstream Charter", Georgia, serif;
     --sans: -apple-system, "Segoe UI", system-ui, Roboto, "Helvetica Neue", Arial, sans-serif;
     --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "DejaVu Sans Mono", monospace;
   }
   @media (prefers-color-scheme: dark) {
-    :root { --paper: #15130f; --ink: #e8e3d8; --soft: #b0a99c; --faint: #7d776c; --rule: #2e2a23; --mark: #e0714f; --code-bg: #1f1c17; }
+    :root { --paper: #15130f; --ink: #e8e3d8; --soft: #b0a99c; --faint: #8a8377; --rule: #2e2a23; --mark: #e0714f; --code-bg: #1f1c17; --card: #1a1814; --term-edge: #2e3340; }
   }
   * { box-sizing: border-box; }
-  html { -webkit-text-size-adjust: 100%; }
-  body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.62 var(--sans); }
+  html { -webkit-text-size-adjust: 100%; scroll-padding-top: 16px; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.62 var(--sans); overflow-wrap: break-word; }
   a { color: var(--ink); text-decoration-color: var(--mark); text-underline-offset: 3px; text-decoration-thickness: 1.5px; }
   a:hover { color: var(--mark); }
+  a:focus-visible, button:focus-visible { outline: 2px solid var(--mark); outline-offset: 2px; border-radius: 3px; }
+  .skip { position: absolute; left: -9999px; }
+  .skip:focus { left: 16px; top: 12px; background: var(--paper); padding: 4px 8px; z-index: 1; }
   .col { max-width: 700px; margin: 0 auto; padding: 0 22px; }
   .wide { max-width: 1000px; margin: 0 auto; padding: 0 22px; }
 
-  header.top { display: flex; justify-content: space-between; align-items: baseline; padding: 26px 0 0; font-size: 15px; }
-  header.top .name { font-family: var(--mono); font-weight: 700; text-decoration: none; letter-spacing: -.01em; }
-  header.top .name { display: inline-flex; align-items: baseline; gap: 7px; color: inherit; }
+  header.top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 26px 0 0; font-size: 15px; }
+  header.top .name { font-family: var(--mono); font-weight: 700; text-decoration: none; letter-spacing: -.01em; display: inline-flex; align-items: baseline; gap: 7px; color: inherit; }
   header.top .name .mark { width: 16px; height: 21px; align-self: center; position: relative; top: -1px; }
-  header.top .name small { font-weight: 400; color: var(--faint); margin-left: 6px; }
+  header.top nav { white-space: nowrap; }
   header.top nav a { color: var(--soft); margin-left: 18px; text-decoration: none; }
   header.top nav a:hover { color: var(--mark); }
 
@@ -65,196 +68,235 @@
   .lede b { color: var(--ink); font-weight: 600; }
 
   code { font-family: var(--mono); font-size: .88em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+  kbd { font-family: var(--mono); font-size: .82em; background: var(--code-bg); border: 1px solid var(--rule); border-bottom-width: 2px; border-radius: 4px; padding: 0 6px; white-space: nowrap; }
   pre { font-family: var(--mono); font-size: 13.5px; line-height: 1.55; margin: 0; overflow-x: auto; }
-  .install { display: flex; align-items: center; gap: 10px; margin: 26px 0 8px; padding: 12px 14px; background: var(--term); color: var(--term-ink); border-radius: 6px; }
-  .install pre { flex: 1; white-space: pre-wrap; word-break: break-word; }
+  .install { display: flex; align-items: center; gap: 10px; margin: 26px 0 8px; padding: 12px 14px; background: var(--term); color: var(--term-ink); border: 1px solid var(--term-edge); border-radius: 6px; }
+  .install pre { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-word; }
   .install pre::before { content: "$ "; color: #7f9f6a; }
   .install button { font: 13px var(--sans); background: transparent; color: #a8a398; border: 1px solid #3a3f4a; border-radius: 4px; padding: 4px 10px; cursor: pointer; }
   .install button:hover { color: #fff; border-color: #6b7180; }
   .note { font-size: 14px; color: var(--faint); }
+  .links { margin: 18px 0 0; font-size: 16px; }
+  .links a { font-weight: 600; }
+  .links .sep { color: var(--faint); margin: 0 8px; }
 
   figure { margin: 34px 0 6px; }
   figure img { display: block; width: 100%; height: auto; border-radius: 8px; }
-  figcaption { font-size: 14px; color: var(--faint); margin-top: 10px; max-width: 700px; }
+  figcaption { font-size: 14px; color: var(--faint); margin: 10px auto 0; max-width: 700px; }
 
-  .term { background: var(--term); color: var(--term-ink); border-radius: 6px; padding: 16px 18px; margin: 18px 0 22px; }
-  .term .dim { color: #7c818c; } .term .ok { color: #8fbf6f; } .term .run { color: #d9b45a; } .term .lead { color: #c99bd8; } .term .hl { color: #fff; }
+  .term { background: var(--term); color: var(--term-ink); border: 1px solid var(--term-edge); border-radius: 6px; padding: 16px 18px; margin: 18px 0 22px; }
+  .term .dim { color: #7c818c; } .term .hl { color: #fff; }
 
-  ol.steps { padding-left: 22px; } ol.steps li { margin-bottom: 10px; } ol.steps li::marker { font-family: var(--serif); color: var(--mark); font-weight: 600; }
+  ol.steps { list-style: none; padding: 0; margin: 22px 0 0; counter-reset: s; }
+  ol.steps li { counter-increment: s; position: relative; padding-left: 40px; margin-bottom: 20px; }
+  ol.steps li::before { content: counter(s); position: absolute; left: 0; top: -2px; font: 600 24px/1.2 var(--serif); color: var(--mark); }
+  ol.steps b { display: block; font-family: var(--serif); font-size: 19px; }
+  ol.steps .ex { color: var(--soft); }
+  ol.steps .credit { display: block; margin-top: 6px; }
+
+  .run { background: var(--card); border: 1px solid var(--rule); border-radius: 8px; padding: 18px 20px 4px; margin: 18px 0; }
+  .run h3 { margin: 0 0 4px; }
+  .run .team { font-size: 14.5px; color: var(--soft); margin-bottom: 10px; }
+  .run .stats { font-family: var(--mono); font-size: 14px; border-top: 1px solid var(--rule); padding-top: 10px; margin-bottom: 14px; }
+  .run .stats b { color: var(--mark); font-weight: 600; }
 
   dl.cmds { margin: 10px 0 0; }
   dl.cmds dt { font-family: var(--mono); font-size: 15px; margin-top: 18px; }
   dl.cmds dd { margin: 4px 0 0; color: var(--soft); }
+  dl.keys { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; margin: 16px 0 18px; }
+  dl.keys dt { margin: 0; } dl.keys dd { margin: 0; color: var(--soft); }
 
   table { border-collapse: collapse; width: 100%; font-size: 15px; margin: 14px 0 6px; }
-  th, td { text-align: left; padding: 7px 10px 7px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th, td { text-align: left; padding: 8px 12px 8px 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
   th { font-weight: 600; font-size: 13px; color: var(--faint); text-transform: uppercase; letter-spacing: .05em; }
   td:first-child { white-space: nowrap; font-weight: 600; }
+  td:nth-child(2) { white-space: nowrap; }
+  td:last-child { color: var(--soft); }
   .scroll { overflow-x: auto; }
-  .num { font-variant-numeric: tabular-nums; }
 
   ul.plain { padding-left: 20px; } ul.plain li { margin-bottom: 8px; }
-  .qa h3 { font-family: var(--sans); font-size: 17px; font-weight: 600; margin: 22px 0 4px; letter-spacing: 0; }
+  .qa h3 { font-family: var(--sans); font-size: 17px; font-weight: 600; margin: 24px 0 4px; letter-spacing: 0; }
   .qa p { color: var(--soft); }
 
-  footer { margin: 80px 0 50px; padding-top: 18px; border-top: 1px solid var(--rule); font-size: 14px; color: var(--faint); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+  footer { margin: 80px 0 50px; padding-top: 18px; border-top: 1px solid var(--rule); font-size: 14px; color: var(--faint); }
+  footer p { margin: 0 0 8px; }
   footer a { color: var(--faint); }
 
   @media (max-width: 640px) {
     body { font-size: 16px; }
     header.top nav a.opt { display: none; }
     h1 { margin-top: 40px; }
+    h2 { margin-top: 52px; }
+    .lede { font-size: 18px; }
     pre { font-size: 12px; }
-    td:first-child { white-space: normal; }
+    .term { padding: 14px; }
+    .run { padding: 16px 16px 2px; }
+    ol.steps li { padding-left: 32px; }
+    table.agents, table.agents tbody, table.agents tr { display: block; }
+    table.agents thead { display: none; }
+    table.agents tr { padding: 10px 0; border-bottom: 1px solid var(--rule); }
+    table.agents td { display: inline; border: 0; padding: 0; }
+    table.agents td:nth-child(2) { margin-left: 8px; }
+    table.agents td:last-child { display: block; margin-top: 2px; }
   }
 </style>
 </head>
 <body>
+<a class="skip" href="#main">Skip to content</a>
 
 <div class="col">
   <header class="top">
-    <a class="name" href="./"><svg class="mark" viewBox="22 10 80 106" aria-hidden="true"><path d="M44 48 V102 M44 86 Q44 66 66 66 Q88 66 88 86 V102" fill="none" stroke="currentColor" stroke-width="15" stroke-linecap="round"/><circle cx="44" cy="25" r="14" fill="var(--mark)"/></svg>headagent<small>v0.5</small></a>
-    <nav>
-      <a class="opt" href="#run">A real run</a>
-      <a class="opt" href="#tested">What's tested</a>
+    <a class="name" href="./"><svg class="mark" viewBox="22 10 80 106" aria-hidden="true"><path d="M44 48 V102 M44 86 Q44 66 66 66 Q88 66 88 86 V102" fill="none" stroke="currentColor" stroke-width="15" stroke-linecap="round"/><circle cx="44" cy="25" r="14" fill="var(--mark)"/></svg>headagent</a>
+    <nav aria-label="Site">
+      <a class="opt" href="#how">How it works</a>
+      <a class="opt" href="#runs">Real runs</a>
       <a href="https://github.com/furkanyesildag/headagent#readme">Docs</a>
       <a href="https://github.com/furkanyesildag/headagent">GitHub</a>
     </nav>
   </header>
+</div>
 
+<main id="main">
+<div class="col">
   <h1>Put one coding agent in charge of the others.</h1>
 
-  <p class="lede">headagent is a small command-line tool. You pick a lead, say <b>Claude Fable 5.2</b>, and give it a team: <b>Codex on GPT-5.5</b>, <b>Gemini CLI</b>, a cheaper Claude for tests. The lead splits the goal into tasks, the members do them, and the lead checks the actual diff before it signs off. If you want, a second model audits the lead.</p>
+  <p class="lede">headagent is a small command-line tool that turns the coding agents you already use into one team. A lead on any model asks you what it needs to know, plans the work, hands tasks to <b>Claude Code</b>, <b>Codex</b>, <b>Antigravity</b> and <b>OpenCode</b>, and checks the real diff before it signs off.</p>
 
-  <p>It runs on your machine and drives the agent CLIs you already have, with your own logins. There are no API keys, no server, and no dependencies.</p>
+  <p>It runs on your machine and drives those CLIs with your own logins. No server, no API keys, no dependencies.</p>
 
-  <div class="install"><pre id="cmd">npm install -g github:furkanyesildag/headagent</pre><button data-copy="cmd">copy</button></div>
-  <p class="note">Node 18 or newer, on macOS, Linux or Windows. Then run <code>headagent setup</code> to connect your agents over MCP, and <code>headagent team --demo</code> to see the dashboard without calling any model.</p>
+  <div class="install"><pre id="cmd">npm install -g github:furkanyesildag/headagent</pre><button type="button" data-copy="cmd" aria-label="Copy install command">copy</button></div>
+  <p class="note">Node 18 or newer, on macOS, Linux or Windows. Then run <code>headagent</code> for the start screen, or <code>headagent team --demo</code> to watch a simulated team without calling any model.</p>
+  <!-- NEXT: first-run onboarding (uncomment when released)
+  <p class="note">The first time you run <code>headagent</code>, it shows which agent CLIs on your machine are installed and signed in, and what to do about the rest.</p>
+  -->
+
+  <p class="links"><a href="https://github.com/furkanyesildag/headagent">★ Star it on GitHub</a><span class="sep" aria-hidden="true">·</span><a href="#runs">See real runs</a></p>
 </div>
 
 <div class="wide">
   <figure>
-    <img src="assets/team-demo.svg" width="977" height="706" alt="headagent top showing a team: an auditor on Codex gpt-5.5, a lead on Claude Fable 5.2, members on Codex, Gemini, Antigravity and Claude Haiku and Sonnet, with tasks, file leases and messages">
-    <figcaption>The <code>headagent top</code> dashboard during a team run. This one is simulated (<code>headagent team --demo</code>) so it can show four vendors at once; the <a href="#run">real run</a> below used Claude models only.</figcaption>
+    <img src="assets/team-demo.svg" width="1111" height="672" alt="The headagent dashboard during a simulated team run: an org chart of seven agents from four vendors with a lead and an auditor, the task list and team messages on the left, and on the right a live feed of what the selected agent is doing">
+    <figcaption><code>headagent team --demo</code>: the live dashboard, simulated so you can try it with nothing else installed. Org chart, tasks and messages on the left; on the right, what the picked agent is doing right now.</figcaption>
   </figure>
 </div>
 
 <div class="col">
-  <h2>How a team run goes</h2>
+  <h2 id="how">How a run goes</h2>
+  <p>Type <code>headagent</code> and pick everything on the start screen, or put the whole team on one line:</p>
 
 <div class="term"><pre><span class="dim">$</span> <span class="hl">headagent team "Add rate limiting to the public API" \
     --lead claude@claude-fable-5-2 \
-    --members backend=codex@gpt-5.5,tests=gemini@gemini-3-pro \
-    --audit codex@gpt-5.5</span></pre></div>
+    --members "api=codex@gpt-6-luna,
+               web=antigravity@gemini-4-hydrogen-medium,
+               docs=opencode@ollama/qwen2.5-coder:14b" \
+    --audit auto --worktrees</span></pre></div>
 
   <ol class="steps">
-    <li><b>The lead asks you first.</b> It studies the repo, looks up what it can, and asks you only the decisions: what should happen with empty input, should the CLI exit 1 or 2, is per-line output in scope. Each question comes with its recommended answer; Enter accepts it. The result is a brief with acceptance criteria that everyone after works from.</li>
-    <li><b>The lead plans.</b> It reads the repository (it can't edit anything) and returns a plan: which member does what, in which order, and whether the task may edit files.</li>
-    <li><b>The members work.</b> Tasks with no dependency between them run in parallel. By default only one task edits files at a time; with <code>--worktrees</code> each writer gets its own git worktree and they all work at once, and their changes are merged back when each one finishes. Each member gets the results of the tasks it waits on. Members can message each other and lease files on a shared bus while they work.</li>
-    <li><b>The lead reviews.</b> It reads the members' reports and the real <code>git diff</code>, then approves or sends follow-up tasks for another round.</li>
-    <li><b>The auditor checks the lead</b> (optional). A different model, ideally from a different vendor, looks at the goal, the reports, the diff and the lead's sign-off. If it finds problems, they go back to the lead for another round.</li>
+    <li><b>You set the goal.</b> The start screen asks for the goal, then the lead: an agent, then a model, listed from the CLIs themselves. Then the members and their roles, an optional auditor from another vendor, and worktrees on or off. You see the org chart and press Start.</li>
+    <li><b>The lead asks.</b> Before it plans, the lead studies the repo and looks up facts itself. It asks you only the decisions, in rounds of independent questions, each with its recommended answer; <kbd>Enter</kbd> accepts it. Then it writes a brief with acceptance criteria. <span class="ex">In one real run, a Claude Sonnet lead asked four questions about a new <code>pad</code> command (scope, options, edge cases, CLI errors) and wrote a brief with 12 acceptance criteria, for $0.17.</span> <span class="note credit">The interview is inspired by the <code>grilling</code> skill in <a href="https://github.com/mattpocock/skills">mattpocock/skills</a>.</span></li>
+    <li><b>The lead plans.</b> Reading the repo without editing it, the lead splits the goal into tasks: who does what, whether the task may edit files, and what it waits for. The plan, the members, the review and the auditor are all held to the brief.</li>
+    <li><b>The team works.</b> Independent tasks run in parallel waves. With <code>--worktrees</code>, every writer gets its own git worktree, and its changes merge back into your working tree when it finishes. A patch that clashes with another is not merged; the lead sees the conflict. Nothing is committed for you.</li>
+    <li><b>Review, then audit.</b> The lead reads the reports and the real <code>git diff</code>, runs your tests, and approves or orders a follow-up round. An optional auditor from another vendor checks the result against the brief and can send it back.</li>
   </ol>
+  <!-- NEXT: branch and draft PR (uncomment when released)
+  <p>When it's done, <code>--branch</code> puts the run's changes on a new branch and <code>--pr</code> opens a draft pull request with the brief and the lead's report. <code>headagent ship</code> does the same for a run that has already finished.</p>
+  -->
 
-  <p>Members are written as <code>name=agent@model:role</code>, and the model goes straight to that CLI's own <code>--model</code> flag. A member can lead a sub-team of its own. You can keep the whole org in <code>.headagent/headagent.json</code> and just run <code>headagent team "&lt;goal&gt;"</code>.</p>
+  <h2 id="runs">Real runs</h2>
+  <p>These ran on 9 and 10 December 2026, on the real CLIs. The numbers are the ones each run reported.</p>
 
-  <h2 id="run">A real run</h2>
+  <article class="run">
+    <h3>Four vendors, one team</h3>
+    <p class="team">Lead Claude Fable 5.2 · library by Antigravity (Gemini 4 Hydrogen) · CLI by Codex (gpt-6-luna) · docs by OpenCode on a free local model · Codex auditor</p>
+    <p>Each writer worked in its own worktree, and all three merged cleanly. Then the Codex auditor rejected the result: inside Codex's sandbox, the CLI's spawn tests fail with <code>EPERM</code>, because the sandbox blocks the sockets Node uses for child-process pipes. Since then, reviewers and auditors report their own sandbox limits instead of counting them as defects.</p>
+    <p class="stats"><b>56/56</b> tests · <b>$1.78</b></p>
+  </article>
 
-  <p>Here is a run in a small JavaScript repo, with the lead on <code>claude-fable-5-2</code>, a builder on <code>claude-sonnet-5-5</code> and a tester on <code>claude-haiku-5-5</code>. The goal was a <code>truncate(text, max)</code> helper, with tests and documentation. This is the plain output, as it appears when the dashboard is turned off (shortened).</p>
+  <article class="run">
+    <h3>Cheap workers, one good lead</h3>
+    <p class="team">Lead Claude Fable 5.2 · builder OpenCode on inkling-2-mini, a free local model on vLLM · tester Claude Haiku</p>
+    <p>The local model got stuck and said so in its report. The lead caught it in review and gave the work to Haiku. The local model still wrote the README, and audited the result.</p>
+    <p class="stats"><b>9/9</b> tests · <b>$1.29</b> total: $1.27 the lead, $0.01 Haiku, $0 the local model</p>
+  </article>
 
-<div class="term"><pre><span class="lead">◆ lead planning</span>
-<span class="run">▶</span> T1 builder <span class="dim">(write)</span> Implement truncate(text, max) in src/index.js
-<span class="ok">✓</span> T1 builder <span class="dim">32s</span>
-<span class="run">▶</span> T2 tester <span class="dim">(write)</span> Add edge-case tests for truncate
-<span class="ok">✓</span> T2 tester <span class="dim">26s</span>
-<span class="dim">     Added 16 truncate tests, and all 16 pass. npm test itself still fails…</span>
-<span class="run">▶</span> T3 builder <span class="dim">(write)</span> Document truncate in README
-<span class="ok">✓</span> T3 builder <span class="dim">12s</span>
-<span class="lead">◆ lead reviewing</span>
-<span class="dim">     asked for one fix: the npm test script</span>
-<span class="run">▶</span> T4 tester <span class="dim">(write)</span> Fix npm test script and remove stray chk.mjs
-<span class="ok">✓</span> T4 tester <span class="dim">12s</span>
-<span class="lead">◆ lead reviewing</span>
+  <article class="run">
+    <h3>Parallel writers</h3>
+    <p class="team">Lead Claude Sonnet · two Claude Haiku writers · <code>--worktrees</code></p>
+    <p>Both writers started at the same time, each in its own git worktree, and their changes merged back cleanly. Nothing was committed, and no worktree was left behind.</p>
+    <p class="stats"><b>26/26</b> tests · <b>$0.21</b></p>
+  </article>
 
-Result: <span class="ok">approved</span> <span class="dim">· $1.50 · report: .headagent/runs/…-team.md</span></pre></div>
+  <p>And one where the auditor earned its keep: a Claude Fable auditor checking a Sonnet lead flagged that nobody but the builder had run the tests, and that <code>wordCount(null)</code> returned 1 ($0.46). On the next run, the auditor ran <code>npm test</code> itself, 28 of 28 passing, and approved ($0.34).</p>
 
-  <div class="scroll"><table class="num">
-    <tr><th>Rounds</th><th>Tasks</th><th>Wall time</th><th>Cost</th><th>Tests after</th></tr>
-    <tr><td>2</td><td>4</td><td>2 min 37 s</td><td>$1.50 <span class="note">($1.27 of it the lead)</span></td><td>16 / 16 passing</td></tr>
+  <h3 id="verified">Verified</h3>
+  <p>All four agents were run for real: Claude Code 2.1, Codex CLI 0.175, Antigravity CLI 1.5 (Gemini 4 Hydrogen) and OpenCode 1.18. On top of that, 70 automated tests run on Linux, macOS and Windows, on Node 18, 20 and 22. Real runs also found bugs, which are fixed:</p>
+  <ul class="plain">
+    <li>Headless Antigravity stopped silently when a command was denied. A lead noticed in a four-vendor run and gave the work to Codex. Antigravity now gets allow-rules, and an empty answer counts as a failure.</li>
+    <li>Codex's sandbox can't start on Ubuntu 23.10 and later, so it couldn't run a single command. <code>headagent doctor</code> now detects this and shows the AppArmor fix.</li>
+    <li>OpenCode took its project folder from <code>$PWD</code> and could work in the wrong folder. Every agent now gets <code>PWD</code> set to its working directory.</li>
+    <li>Codex token usage was missing. It now comes from Codex's JSON events.</li>
+  </ul>
+
+  <h2 id="watch">Watch it</h2>
+  <p><code>headagent team</code> opens the dashboard by itself, and <code>headagent top</code> shows it in any other terminal. You see the org chart with each agent's vendor, model, status and cost, the tasks, the messages agents send each other, and a live feed of what the picked agent is doing: files read and edited, commands run.</p>
+  <dl class="keys">
+    <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Pick an agent or a task.</dd>
+    <dt><kbd>Enter</kbd></dt><dd>Open a task: the lead's exact instructions, live activity, the report, and the diff.</dd>
+    <dt><kbd>b</kbd></dt><dd>Show the brief you agreed on with the lead.</dd>
+    <!-- NEXT: steering a running agent (uncomment when released)
+    <dt><kbd>m</kbd></dt><dd>Send the picked agent a message mid-task, and it changes course without starting over. From a script: <code>headagent steer</code>.</dd>
+    -->
+    <dt><kbd>Esc</kbd></dt><dd>Go back.</dd>
+    <dt><kbd>q</kbd></dt><dd>Hide the dashboard. The team keeps working.</dd>
+  </dl>
+  <p><code>headagent top --replay</code> plays back a finished run, and <code>headagent team --demo</code> shows all of it simulated, no agents needed.</p>
+
+  <h2 id="agents">Agents</h2>
+  <div class="scroll"><table class="agents">
+    <thead><tr><th scope="col">Agent</th><th scope="col">How headagent runs it</th><th scope="col">Good to know</th></tr></thead>
+    <tbody>
+    <tr><td>Claude Code</td><td><code>claude -p</code></td><td>Handoffs from its transcripts.</td></tr>
+    <tr><td>Codex CLI</td><td><code>codex exec</code></td><td>Handoffs from its rollouts. <code>headagent doctor</code> checks its Linux sandbox.</td></tr>
+    <tr><td>Google Antigravity</td><td><code>agy -p</code></td><td>The way to use Gemini models.</td></tr>
+    <tr><td>OpenCode</td><td><code>opencode run</code></td><td>Any provider, including free models and local ones through Ollama or vLLM.</td></tr>
+    <tr><td>Cursor and others</td><td>custom runner</td><td>One entry in <code>.headagent/headagent.json</code>.</td></tr>
+    </tbody>
   </table></div>
-  <p class="note">The planned reviewer got no task: the lead did the review itself. The lead couldn't run the tests during its review, because it runs read-only; it went by the diff and the tester's report. That run predates the auditor, which is the part meant to catch that kind of gap.</p>
-  <p>In a later run, the auditor (<code>claude-fable-5-2</code>, checking a <code>claude-sonnet-5-5</code> lead) caught exactly that: nobody except the builder had run the tests. It also spotted that <code>wordCount(null)</code> returned 1. Since then, reviewers may run the test suite but still can't edit files. On the next run, the auditor ran <code>npm test</code> itself (28 of 28 passing), confirmed the new tests would have failed before the fix, and approved, for $0.34.</p>
+  <p class="note">Gemini CLI has a runner too, but Google no longer signs personal accounts into it, so for Gemini models use Antigravity. With an API key, it still works. Every runner can be overridden in <code>headagent.json</code>, since CLI flags change between releases.</p>
 
-  <h3>A mixed team: Claude leads, OpenCode works on a free local model</h3>
-  <p>Same kind of task, a <code>slugify(text)</code> helper. The lead was <code>claude-fable-5-2</code>. The builder and the auditor ran in <b>OpenCode</b> on <code>inkling-2-mini</code>, a small model served locally with vLLM, so they cost nothing. The tester was <code>claude-haiku-5-5</code>.</p>
-<div class="term"><pre><span class="run">▶</span> T1 builder <span class="dim">(write)</span> Implement and export slugify in src/index.js
-<span class="ok">✓</span> T1 builder <span class="dim">47s</span>
-<span class="dim">     Maximum steps reached. I spun in a loop without performing the edit…</span>
-<span class="run">▶</span> T2 tester <span class="dim">(write)</span> Add slugify tests in test/
-<span class="run">▶</span> T3 builder <span class="dim">(write)</span> Document slugify in README.md
-<span class="lead">◆ lead reviewing</span>
-<span class="run">▶</span> T4 tester <span class="dim">(write)</span> Add and export slugify in src/index.js
-<span class="ok">✓</span> T4 tester <span class="dim">18s</span>  <span class="dim">npm test passes 9/9</span>
-<span class="lead">◎ auditor</span> <span class="ok">APPROVE</span>
-
-Result: <span class="ok">approved</span> <span class="dim">· audit by auditor: APPROVE · $1.29</span></pre></div>
-  <p>The local model couldn't finish the code, and said so. The lead read that in its review and gave the job to the Haiku tester, which wrote it. The local model still wrote the README, and as auditor it ran the tests itself before approving. Of the $1.29, the lead was $1.27, Haiku $0.01 and the local model $0.</p>
-
-  <h2>The rest of the toolbox</h2>
-  <p>A team run is built from smaller pieces, and each piece works on its own.</p>
+  <h2 id="toolbox">The rest of the toolbox</h2>
+  <p>A team run is built from smaller pieces, and each one works on its own.</p>
   <dl class="cmds">
-    <dt>headagent top</dt><dd>The live dashboard, in any terminal. It shows the org chart with each agent's vendor, model, status, current task and cost, plus task progress, file leases and the message stream. Pick an agent or task with the arrow keys and press Enter to see the lead's exact instructions and what the agent is doing right now. <code>--replay</code> plays back a finished run.</dd>
-    <dt>headagent relay "&lt;goal&gt;"</dt><dd>A fixed pipeline: plan, implement, review, with fix rounds until the reviewer approves. By default the reviewer is from a different vendor than the implementer.</dd>
-    <dt>headagent delegate / fanout</dt><dd>Hand one task to one agent and get its answer, or ask several agents the same question at once.</dd>
-    <dt>the bus</dt><dd>A message board, task board and file-lease table in <code>.headagent/bus/</code>. Every agent reaches it over MCP from inside its normal session, so Claude can post a task for Codex and wait for the result.</dd>
-    <dt>headagent switch codex</dt><dd>Hit a rate limit? It reads your Claude Code, Codex or Antigravity session and starts the next agent with the goal, the plan, the files touched, the failing commands and the git state.</dd>
-    <dt>headagent sync</dt><dd>One <code>.headagent/</code> folder, written out as <code>CLAUDE.md</code>, <code>AGENTS.md</code>, <code>GEMINI.md</code>, Cursor, Copilot, Windsurf and Antigravity rules, each in its native format. It won't overwrite a file you edited by hand.</dd>
+    <dt>headagent switch codex</dt><dd>Hit a rate limit? Continue your session in another agent, with the goal, the plan, the files touched, the failing commands and the git state.</dd>
+    <dt>the bus</dt><dd>Messages, a task board and file leases, which every agent reaches over MCP from inside its normal session.</dd>
+    <dt>headagent relay "&lt;goal&gt;"</dt><dd>A fixed pipeline: plan, implement, review, with a reviewer from a different vendor than the implementer.</dd>
+    <dt>headagent delegate / fanout</dt><dd>Hand one task to one agent, or ask several agents the same question at once.</dd>
+    <dt>headagent sync</dt><dd>One <code>.headagent/</code> folder, written out as <code>CLAUDE.md</code>, <code>AGENTS.md</code>, <code>GEMINI.md</code> and Cursor, Copilot, Windsurf and Antigravity rules, each in its native format.</dd>
+    <dt>headagent setup · doctor</dt><dd>Connect headagent's MCP server to every agent on the machine, and check what's installed and what to fix.</dd>
   </dl>
 
-  <h2>Agents</h2>
-  <div class="scroll"><table>
-    <tr><th>Agent</th><th>Can lead or work</th><th>Hand off from</th><th>Rules file</th></tr>
-    <tr><td>Claude Code</td><td><code>claude -p</code></td><td>transcripts</td><td>CLAUDE.md</td></tr>
-    <tr><td>Codex CLI</td><td><code>codex exec</code></td><td>rollouts</td><td>AGENTS.md</td></tr>
-    <tr><td>Google Antigravity</td><td><code>agy -p</code></td><td>brain artifacts</td><td>AGENTS.md, .agents/rules</td></tr>
-    <tr><td>Gemini CLI</td><td><code>gemini -p</code></td><td>—</td><td>GEMINI.md</td></tr>
-    <tr><td>OpenCode</td><td><code>opencode run</code></td><td>—</td><td>AGENTS.md</td></tr>
-    <tr><td>Cursor, Aider…</td><td>custom runner</td><td>—</td><td>native files</td></tr>
-  </table></div>
-  <p class="note">Every runner can be overridden in <code>headagent.json</code>, because CLI flags change between releases.</p>
-
-  <h2 id="tested">What's tested, and what isn't</h2>
-  <ul class="plain">
-    <li><b>Run for real with Claude Code:</b> team runs (the run above), the auditor, relay, delegate in read and write mode, the task-board worker, and Claude using headagent over MCP.</li>
-    <li><b>Run for real with OpenCode:</b> a mixed team with OpenCode members and auditor on a local model, and read mode refusing to create a file.</li>
-    <li><b>Run for real with Codex and Antigravity:</b> a team where Antigravity (Gemini 4) wrote the library, Codex wrote the CLI and OpenCode the docs, each in its own worktree, with Codex as auditor; and both in read and write mode on their own. Those runs found two real bugs, now fixed: headless Antigravity stopped silently when a command was denied, and Codex's sandbox can't run tests that spawn processes.</li>
-    <li><b>Not run for real:</b> Gemini CLI. It no longer signs in personal Google accounts; use Antigravity for Gemini models.</li>
-    <li>70 tests run on Linux, macOS and Windows, on Node 18, 20 and 22.</li>
-  </ul>
-
-  <h2>Limits on what agents can do</h2>
-  <ul class="plain">
-    <li>Delegated runs are read-only unless you ask for more. The lead and the auditor never edit files. When they review, they may run your tests and linters, so they don't have to take a member's word that the tests pass.</li>
-    <li>Agents can't give themselves unrestricted mode over MCP, and they can't delegate in an endless loop: nesting depth is tracked across processes.</li>
-    <li>headagent makes no network calls and has no model of its own. Handoffs redact keys and tokens.</li>
-  </ul>
-
-  <section class="qa">
-    <h2>Questions</h2>
-    <h3>How is this different from Claude Code's agent teams?</h3>
-    <p>Claude's teams are Claude models led by Claude. Here the lead and every member can come from any vendor, teams can nest, and an auditor from another vendor can check the lead.</p>
+  <section class="qa" aria-labelledby="faq">
+    <h2 id="faq">Questions</h2>
+    <h3>What does it cost?</h3>
+    <p>headagent is free and has no model of its own. You pay what your agents already cost, on your own plans or keys. The runs above cost $0.21 to $1.78. Put a strong model in the lead and cheap or local models on the work: in the mixed run, the lead was $1.27 of the $1.29. Cost per agent is shown live and in the report, wherever the CLI reports it.</p>
+    <h3>Where does my code go?</h3>
+    <p>Nowhere new. headagent runs locally, makes no network calls of its own, and has no server or account. It drives the CLIs you already have, signed in as you, so your code goes only where those agents already send it. Handoffs redact keys and tokens.</p>
     <h3>Which models can I use?</h3>
-    <p>Anything the agent's CLI accepts for <code>--model</code>. Run <code>codex debug models</code>, or Gemini's <code>/model</code>, to see the current names.</p>
-    <h3>Will two agents edit the same file?</h3>
-    <p>Not in a team run: only one writing task runs at a time. Agents working side by side in their own terminals lease files first, and <code>headagent locks</code> shows who holds what.</p>
-    <h3>Is the format documented?</h3>
-    <p>Yes. There's an open <a href="https://github.com/furkanyesildag/headagent/blob/main/spec/HEADAGENT-SPEC.md">draft spec</a> covering context, rules, memory, handoffs, the bus, leases and teams.</p>
+    <p>Any model the agent's CLI accepts; it goes straight to that CLI's <code>--model</code> flag, and the start screen lists what each CLI offers. For free or local models, use OpenCode with Ollama or vLLM.</p>
+    <h3>Why not just use Claude's sub-agents?</h3>
+    <p>They're one vendor: Claude leading Claude. Here any model can lead any other, cheap and local models can do the legwork, and a second vendor can audit the lead, so the model that made the plan isn't the only one grading it.</p>
+    <h3>What can the agents change?</h3>
+    <p>The lead and the auditor never edit files; they may run your tests and linters. Members edit only when their task allows it, and nothing is committed for you. Agents can't give themselves unrestricted mode over MCP, and delegation depth is capped, so they can't spawn each other in a loop.</p>
+    <h3>Does it work on Windows?</h3>
+    <p>Yes. It uses no shell and no POSIX-only calls, and the 70 tests run on Windows, macOS and Linux on every change.</p>
   </section>
 
   <footer>
-    <span>MIT licensed. Source, issues and the full docs are <a href="https://github.com/furkanyesildag/headagent">on GitHub</a>.</span>
-    <span><a href="https://github.com/furkanyesildag/headagent/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/furkanyesildag/headagent/blob/main/llms.txt">llms.txt</a></span>
+    <p>MIT licensed. Source, issues and the full docs are <a href="https://github.com/furkanyesildag/headagent">on GitHub</a>. If headagent is useful to you, a star helps other people find it.</p>
+    <p><a href="https://github.com/furkanyesildag/headagent/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/furkanyesildag/headagent/blob/main/spec/HEADAGENT-SPEC.md">Draft spec</a> · <a href="https://github.com/furkanyesildag/headagent/blob/main/llms.txt">llms.txt</a></p>
   </footer>
 </div>
+</main>
 
 <script>
   document.querySelectorAll('[data-copy]').forEach((b) => b.addEventListener('click', async () => {
