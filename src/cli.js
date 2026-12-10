@@ -14,6 +14,9 @@ import { claimFiles, listLeases, releaseFiles } from './bus.js';
 import { doctor, setup } from './setup.js';
 import { runBrief } from './brief.js';
 import { askRound, startWizard } from './start.js';
+import { loadConfig } from './config.js';
+import { playIntro } from './intro.js';
+import { AGENTS, checkAgents, onboarding, stopChecks } from './onboard.js';
 import { Cancelled, confirm as askYes, input as askLine } from './prompt.js';
 import { checkBundle, importFiles, initBundle, syncBundle } from './ops.js';
 import { agentLabel, listSessions, resolveSession } from './sessions/index.js';
@@ -67,6 +70,7 @@ const HELP = [
   row('headagent import <file…> · remember "<fact>"', 'pull hand edits back · add to shared memory'),
   row('headagent context · targets', 'print the merged context · list supported agents'),
   group('Setup'),
+  row('headagent onboard', 'check which agents are ready, pick your default agents and lead, connect them'),
   row('headagent setup', 'connect headagent\'s MCP server to every agent on this machine', '--agent a,b · --dry-run'),
   row('headagent doctor', 'what is installed, what is connected, what to fix'),
   row('headagent mcp', 'run the MCP server (stdio)', '--setup prints manual config'),
@@ -347,7 +351,11 @@ const COMMANDS = {
     let worktrees = Boolean(args.worktrees);
     let grill = interactive && !args['no-grill'];
     if (!goal && interactive && !args['dry-run'] && !args.lead && !args.members && !args.team) {
-      const w = await startWizard(cwd);
+      // The intro; on the first run it doubles as the readiness scan and leads into onboarding.
+      let config = loadConfig();
+      if (!config) config = await runOnboarding() || loadConfig();
+      else await playIntro({ first: false, version: VERSION, roster: rosterOf(config) });
+      const w = await startWizard(cwd, { config, header: false });
       if (!w) { console.log(dim('Not started.')); return; }
       ({ goal, team, worktrees, grill } = w);
     } else team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members, audit: args.audit });
@@ -498,6 +506,10 @@ const COMMANDS = {
   },
 
 
+  async onboard() {
+    await runOnboarding();
+  },
+
   setup(args) {
     const only = args.agent ? String(args.agent).split(',').map((s) => s.trim()) : undefined;
     const { command, results } = setup({ only, dryRun: args['dry-run'] });
@@ -629,6 +641,24 @@ async function interviewLead(cwd, { goal, team, manifest, timeoutMs }) {
     const change = await askLine(`${bold('What should change?')} `);
     history = [...history, [{ id: 'change', title: 'Change to the brief', question: 'The human read your brief and wants this changed', recommended: '', answer: change }]];
   }
+}
+
+/** Your saved agents with the last scan's status, for the short intro's one-line roster. */
+function rosterOf(config) {
+  const installed = new Set(installedAgents().filter((a) => a.installed).map((a) => a.id));
+  return AGENTS.filter((a) => installed.has(a.id) && (!config.agents?.length || config.agents.includes(a.id)))
+    .map((a) => ({ id: a.id, label: a.label, status: config.scan?.agents?.[a.id] }));
+}
+
+/** The full intro (with the live readiness scan), then the onboarding questions. */
+async function runOnboarding() {
+  const { results } = await playIntro({
+    first: true, version: VERSION,
+    agents: AGENTS.map((a) => ({ id: a.id, label: a.label })),
+    check: (onResult) => checkAgents({}, onResult),
+    onCancel: stopChecks,
+  });
+  return onboarding({ results });
 }
 
 export async function main(argv) {
