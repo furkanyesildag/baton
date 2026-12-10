@@ -44,6 +44,9 @@ jobs:
       - name: Publish to npm
         run: |
           npm install -g npm@latest
+          v=$(node -p "require('./package.json').version")
+          # Already published by hand (the first publish of a new name has to be)? Then skip.
+          if npm view "headagent@$v" version >/dev/null 2>&1; then echo "headagent@$v is already on npm"; exit 0; fi
           npm publish --provenance --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

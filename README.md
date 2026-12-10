@@ -54,7 +54,7 @@ Vendors have promised interoperable agent context, but there's no spec yet. **he
 ## Quick start
 
 ```bash
-npm install -g github:furkanyesildag/headagent      # or: npx -y github:furkanyesildag/headagent <command>
+npm install -g headagent      # or: npx -y headagent <command>
 
 headagent setup                      # connect headagent's MCP server to every agent on this machine (backs up configs)
 headagent doctor                     # what's installed, what's connected, what to fix
@@ -346,7 +346,7 @@ headagent mcp --setup     # or print the snippets and add them by hand
 <details open><summary><b>Claude Code</b></summary>
 
 ```bash
-claude mcp add headagent -- npx -y github:furkanyesildag/headagent mcp
+claude mcp add headagent -- npx -y headagent mcp
 ```
 </details>
 <details><summary><b>Codex</b>: <code>~/.codex/config.toml</code></summary>
@@ -354,26 +354,26 @@ claude mcp add headagent -- npx -y github:furkanyesildag/headagent mcp
 ```toml
 [mcp_servers.headagent]
 command = "npx"
-args = ["-y", "github:furkanyesildag/headagent", "mcp"]
+args = ["-y", "headagent", "mcp"]
 tool_timeout_sec = 1800   # delegation can take minutes
 ```
 </details>
 <details><summary><b>Antigravity</b>: <code>~/.gemini/config/mcp_config.json</code> or <code>.agents/mcp_config.json</code></summary>
 
 ```json
-{ "mcpServers": { "headagent": { "command": "npx", "args": ["-y", "github:furkanyesildag/headagent", "mcp"] } } }
+{ "mcpServers": { "headagent": { "command": "npx", "args": ["-y", "headagent", "mcp"] } } }
 ```
 </details>
 <details><summary><b>Gemini CLI</b>: <code>~/.gemini/settings.json</code> · <b>Cursor</b>: <code>.cursor/mcp.json</code></summary>
 
 ```json
-{ "mcpServers": { "headagent": { "command": "npx", "args": ["-y", "github:furkanyesildag/headagent", "mcp"] } } }
+{ "mcpServers": { "headagent": { "command": "npx", "args": ["-y", "headagent", "mcp"] } } }
 ```
 </details>
 <details><summary><b>OpenCode</b>: <code>~/.config/opencode/opencode.json</code></summary>
 
 ```json
-{ "mcp": { "headagent": { "type": "local", "command": ["npx", "-y", "github:furkanyesildag/headagent", "mcp"], "enabled": true } } }
+{ "mcp": { "headagent": { "type": "local", "command": ["npx", "-y", "headagent", "mcp"], "enabled": true } } }
 ```
 `headagent setup` writes this for you. If your config is `opencode.jsonc` (with comments), it prints the snippet instead of rewriting the file.
 </details>

@@ -14,7 +14,7 @@ It drives the agent CLIs you already have, with your own logins: **Claude Code**
 ## Install
 
 \`\`\`
-npm install -g headagent        # or: npx -y github:furkanyesildag/headagent
+npm install -g headagent        # or: npx -y headagent
 headagent                       # opens the app
 headagent team --demo           # a simulated run: no agents, no cost
 \`\`\`

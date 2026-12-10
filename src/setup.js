@@ -13,10 +13,10 @@ import { readText, writeText } from './util/fs.js';
 
 const home = () => process.env.HEADAGENT_HOME || homedir();
 
-/** How agents should launch headagent: the global install if present, else npx from GitHub. */
+/** How agents should launch headagent: the global install if present, else npx from npm. */
 export function serverCommand() {
   if (onPath('headagent')) return { command: 'headagent', args: ['mcp'] };
-  return { command: 'npx', args: ['-y', 'github:furkanyesildag/headagent', 'mcp'] };
+  return { command: 'npx', args: ['-y', 'headagent', 'mcp'] };
 }
 
 function readJson(p) {

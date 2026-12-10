@@ -1,7 +1,7 @@
 {
   "name": "headagent",
   "version": "0.6.0",
-  "description": "The team layer for AI coding agents: put one model in charge (e.g. Claude Fable 5.2) and let it lead Codex, Antigravity (Gemini), OpenCode (any model, local too) and other Claude models, with a live terminal org chart. Shared context, agent messaging, task board, file leases, cross-review and session handoffs. Zero dependencies, MCP server included.",
+  "description": "Put one coding agent in charge of the others. A lead on any model asks you first, plans, routes each task to the right model (local ones too), reviews every diff, and a second vendor audits it. Claude Code, Codex, Antigravity, OpenCode, Gemini CLI. Live terminal dashboard, follow-ups, skills, shared rules, handoffs. Zero dependencies, MCP server included.",
   "mcpName": "io.github.furkanyesildag/headagent",
   "type": "module",
   "bin": {
@@ -41,6 +41,10 @@
     "antigravity",
     "agy",
     "multi-agent",
+    "opencode",
+    "local-llm",
+    "ollama",
+    "agent-skills",
     "orchestration",
     "agent-to-agent",
     "subagents",

@@ -596,9 +596,9 @@ const COMMANDS = {
 
   async mcp(args) {
     if (args.setup) {
-      const npx = '"command": "npx", "args": ["-y", "github:furkanyesildag/headagent", "mcp"]';
-      console.log(`${bold('Claude Code')}\n  claude mcp add headagent -- npx -y github:furkanyesildag/headagent mcp\n`);
-      console.log(`${bold('Codex')}  ${dim('(~/.codex/config.toml — raise the tool timeout so delegation can run)')}\n  [mcp_servers.headagent]\n  command = "npx"\n  args = ["-y", "github:furkanyesildag/headagent", "mcp"]\n  tool_timeout_sec = 1800\n`);
+      const npx = '"command": "npx", "args": ["-y", "headagent", "mcp"]';
+      console.log(`${bold('Claude Code')}\n  claude mcp add headagent -- npx -y headagent mcp\n`);
+      console.log(`${bold('Codex')}  ${dim('(~/.codex/config.toml — raise the tool timeout so delegation can run)')}\n  [mcp_servers.headagent]\n  command = "npx"\n  args = ["-y", "headagent", "mcp"]\n  tool_timeout_sec = 1800\n`);
       console.log(`${bold('Antigravity')}  ${dim('(~/.gemini/config/mcp_config.json, or .agents/mcp_config.json in the repo)')}\n  { "mcpServers": { "headagent": { ${npx} } } }\n`);
       console.log(`${bold('Gemini CLI')}  ${dim('(~/.gemini/settings.json)')}\n  { "mcpServers": { "headagent": { ${npx}, "timeout": 1800000 } } }\n`);
       console.log(`${bold('Cursor')}  ${dim('(.cursor/mcp.json)')}\n  { "mcpServers": { "headagent": { ${npx} } } }`);
