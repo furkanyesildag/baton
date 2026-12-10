@@ -7,7 +7,7 @@
 // renderDashboard() is a pure function of a snapshot, so it is unit-tested and also used to
 // render the README animation from a real run's timeline.
 
-import { latestRun, listAgents, listLeases, readLog, readState, timelinePath } from './bus.js';
+import { latestRun, listAgents, listLeases, postSteer, readLog, readState, timelinePath } from './bus.js';
 import { readText } from './util/fs.js';
 import { join } from 'node:path';
 import { activityOf } from './runners.js';
@@ -66,7 +66,8 @@ function msgLine(m, T, nodes, width) {
   const to = m.to === '*' || m.to === 'all' ? T.muted('all') : who(m.to);
   const kind = {
     task: T.cyan('assign'), result: m.data?.status === 'failed' || /FAILED/.test(m.text) ? T.red('result') : T.green('result'),
-    plan: T.magenta('plan'), review: T.magenta('review'), audit: T.magenta('audit'), lease: T.yellow('lease'), status: T.muted('status'), message: T.bold('msg'),
+    plan: T.magenta('plan'), review: T.magenta('review'), audit: T.magenta('audit'), lease: T.yellow('lease'), status: m.data?.steer ? T.accent('steer') : T.muted('status'), message: T.bold('msg'),
+    steer: T.accent('✉ steer'),
   }[m.kind] || T.muted(m.kind || 'msg');
   const t = new Date(m.ts).toLocaleTimeString([], { hour12: false });
   const route = pad(`${who(m.from)} ${T.faint('→')} ${to}`, width > 70 ? 22 : 16);
@@ -100,13 +101,40 @@ function stepsFor(snap, agent, logName, readLog) {
   return steps.length ? steps : null; // null: output so far, but nothing step-by-step (the CLI reports at the end)
 }
 
-const stepStyle = (T, st) => (st.startsWith('$') ? T.yellow(st) : /^(edit|create|delete) /.test(st) ? T.green(st) : st.startsWith('›') ? T.muted(st) : st);
+const stepStyle = (T, st) => (st.startsWith('✉') ? T.accent(st) : st.startsWith('$') ? T.yellow(st) : /^(edit|create|delete) /.test(st) ? T.green(st) : st.startsWith('›') ? T.muted(st) : st);
+
+const BUSY = new Set(['working', 'planning', 'reviewing']);
+
+/** Whom `m` would message for this pick: a member on a running task, or a lead / auditor at work. Else null. */
+export function steerTarget(snap, sel) {
+  const run = snap?.run;
+  if (!run || run.ended || !sel || snap.demo) return null;
+  if (sel.type === 'node') {
+    const n = run.nodes?.[sel.id];
+    if (!n || !BUSY.has(n.status)) return null;
+    const t = (run.tasks || []).find((x) => x.assignee === sel.id && x.status === 'running');
+    return { to: sel.id, task: t?.id || null };
+  }
+  const t = (run.tasks || []).find((x) => x.id === sel.id);
+  if (!t || t.status !== 'running' || !BUSY.has(run.nodes?.[t.assignee]?.status)) return null;
+  return { to: t.assignee, task: t.id };
+}
+
+/** The one-line message input that replaces the key bar while you write to an agent. */
+function composeBar(T, compose, W) {
+  const head = ` ${T.accent('✉')} ${T.muted('to')} ${T.bold(compose.to)}${compose.task ? T.muted(` on ${compose.task}`) : ''} ${T.accent('›')} `;
+  const keys = `${T.accent(T.bold('⏎'))} ${T.muted('send')}${T.faint('  ·  ')}${T.accent(T.bold('esc'))} ${T.muted('cancel')} `;
+  const room = Math.max(8, W - vlen(head) - vlen(keys) - 2);
+  const chars = [...compose.text];
+  const shown = chars.length >= room ? `…${chars.slice(-(room - 2)).join('')}` : compose.text;
+  return `${head}${pad(`${shown}${T.accent('▏')}`, room)} ${keys}`;
+}
 
 /**
  * Render one frame of the dashboard.
  * @param {{run?, agents?, tasks?, messages?, leases?, demo?, source?, steps?}} snap
  */
-export function renderDashboard(snap, { width = 100, height = 34, color = true, now = Date.now(), frame = 0, selected = -1, interactive = false, readLog = () => null } = {}) {
+export function renderDashboard(snap, { width = 100, height = 34, color = true, now = Date.now(), frame = 0, selected = -1, interactive = false, readLog = () => null, steer = false, compose = null, notice = '' } = {}) {
   const W = Math.max(60, width);
   const H = Math.max(18, height);
   const T = themeFor(color);
@@ -249,19 +277,39 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
     ? run.status === 'approved' ? T.green(run.audit?.status === 'APPROVE' ? 'Lead approved the result, and the auditor agreed.' : 'Lead approved the result.')
       : run.status === 'audit-rejected' ? T.red('The auditor rejected the result: see the report.') : T.yellow(`Run ${run.status}.`)
     : '';
+  const canSteer = interactive && steer && steerTarget(snap, sel);
   const keys = interactive && run
-    ? [['↑↓', 'select'], ['⏎', 'open'], ...(run.brief ? [['b', 'brief']] : []), ['q', 'quit']]
+    ? [['↑↓', 'select'], ['⏎', 'open'], ...(canSteer ? [['m', 'message']] : []), ...(run.brief ? [['b', 'brief']] : []), ['q', 'quit']]
     : [['q', 'quit'], ...(run ? [] : [['headagent', 'start a team']])];
-  const bar = keyBar(T, keys, endMsg || (run ? T.faint(run.ended ? 'report in .headagent/runs/' : 'headagent log -f for every message') : ''), W);
+  const bar = compose ? composeBar(T, compose, W) : keyBar(T, keys, notice || endMsg || (run ? T.faint(run.ended ? 'report in .headagent/runs/' : 'headagent log -f for every message') : ''), W);
   return [header, ...body.slice(0, bodyH), bar].map((l) => cut(l, W)).join('\n');
 }
 
 /** Keys in the live dashboard → next view state. Pure, for tests. */
-export function dashKey(state, key, count, tabs = 1) {
+export function dashKey(state, key, count, tabs = 1, target = null) {
   const s = { tab: 0, ...state };
+  delete s.send;
+  // Writing a message to an agent (m): the keys are text until Enter sends it or Esc cancels.
+  if (s.compose) {
+    if (key === '\u001b' || key === '\u0003') return { ...s, compose: null };
+    if (key.startsWith('\u001b')) return s; // arrows and other escape sequences
+    let text = s.compose.text;
+    // A chunk of several characters is a paste: its line breaks become spaces, a trailing one sends.
+    const submit = /[\r\n]$/.test(key);
+    for (const ch of key.replace(/[\r\n]+$/, '')) {
+      if (ch === '\u007f' || ch === '\b') text = [...text].slice(0, -1).join('');
+      else if (ch === '\u0015') text = ''; // Ctrl+U clears the line
+      else if (ch === '\r' || ch === '\n' || ch === '\t') text += ' ';
+      else if (ch >= ' ') text += ch;
+    }
+    if (!submit) return { ...s, compose: { ...s.compose, text } };
+    const msg = text.trim();
+    return msg ? { ...s, compose: null, send: { to: s.compose.to, task: s.compose.task, text: msg } } : { ...s, compose: null };
+  }
   const up = key === '\u001b[A' || key === 'k';
   const down = key === '\u001b[B' || key === 'j';
   if (key === 'q' || key === '\u0003') return { ...s, quit: true };
+  if (key === 'm' && target) return { ...s, compose: { to: target.to, task: target.task || null, text: '' } };
   if (s.view === 'main') {
     if (key === '\u001b') return { ...s, quit: true };
     if (!count) return s;
@@ -324,7 +372,7 @@ export function detailTabs(sel, view = 'detail') {
  * diff; for an agent, its state and tasks and its activity; or the agreed brief.
  * readLog(name) → contents of a file in the run's folder (or null).
  */
-export function renderDetail(snap, sel, { width = 100, height = 34, color = true, now = Date.now(), frame = 0, scroll = 0, readLog = () => null, view = 'detail', tab = 0 } = {}) {
+export function renderDetail(snap, sel, { width = 100, height = 34, color = true, now = Date.now(), frame = 0, scroll = 0, readLog = () => null, view = 'detail', tab = 0, steer = false, compose = null, notice = '' } = {}) {
   const W = Math.max(60, width);
   const H = Math.max(14, height);
   const T = themeFor(color);
@@ -376,6 +424,10 @@ export function renderDetail(snap, sel, { width = 100, height = 34, color = true
         body.push(`${T.vendor(n.agent, t.assignee)} ${T.muted(`(${n.label || n.agent || ''})`)}    ${T.muted('mode')} ${t.mode}${time ? `    ${T.muted('time')} ${time}` : ''}${t.dependsOn?.length ? `    ${T.muted('after')} ${t.dependsOn.join(', ')}` : ''}`);
         heading('Instructions', `what ${t.lead || 'the lead'} told ${t.assignee}`);
         body.push(...(t.prompt ? wrapText(t.prompt, IW, '').map((l) => md(T, l)) : [T.muted('(not recorded)')]));
+        if (t.steers?.length) {
+          heading('Steering', `messages that reached ${t.assignee} while it worked`);
+          for (const s of t.steers) body.push(...wrapText(`✉ ${s.from}: ${s.text}`, IW, '').map((l) => T.accent(l)), T.faint(`  ${new Date(s.at).toLocaleTimeString([], { hour12: false })} · ${s.how === 'resume' ? 'resumed its session' : 'restarted with it (its CLI cannot resume)'}`));
+        }
         if (t.result) { heading('Report', `${t.assignee}'s answer`); body.push(...wrapText(t.result, IW, '').map((l) => md(T, l))); }
         if (t.merge) { heading('Worktree'); body.push(...wrapText(t.merge, IW, '')); }
       } else if (which === 'Activity') activity(n.agent, t.log, t.status === 'running');
@@ -394,8 +446,8 @@ export function renderDetail(snap, sel, { width = 100, height = 34, color = true
   const lines = [...(tabBar ? [tabBar, T.faint('─'.repeat(IW))] : []), ...page];
   const scrollInfo = body.length > room ? T.muted(`${top + 1}–${Math.min(body.length, top + room)} of ${body.length}`) : '';
   const panel = box(T, { title, right, lines, width: W, height: H - 1, active: true });
-  const keys = [['esc', 'back'], ...(tabs.length > 1 ? [['tab', 'switch tab']] : []), ['↑↓', 'scroll'], ['q', 'quit']];
-  return [...panel, keyBar(T, keys, scrollInfo, W)].map((l) => cut(l, W)).join('\n');
+  const keys = [['esc', 'back'], ...(tabs.length > 1 ? [['tab', 'switch tab']] : []), ['↑↓', 'scroll'], ...(steer && view === 'detail' && steerTarget(snap, sel) ? [['m', 'message']] : []), ['q', 'quit']];
+  return [...panel, compose ? composeBar(T, compose, W) : keyBar(T, keys, notice || scrollInfo, W)].map((l) => cut(l, W)).join('\n');
 }
 
 export function snapshot(root, { runId } = {}) {
@@ -425,17 +477,28 @@ export function loadTimeline(root, idOrPath) {
  * Redraw `getSnap()` until `done()` is true, the signal aborts, or the user presses q.
  * Uses the alternate screen; returns the last rendered frame (without colors if !color).
  */
-export async function liveDashboard(getSnap, { interval = 250, signal, done, out = process.stdout, input = process.stdin, now = () => Date.now(), holdMs = 0 } = {}) {
+export async function liveDashboard(getSnap, { interval = 250, signal, done, out = process.stdout, input = process.stdin, now = () => Date.now(), holdMs = 0, steer = false, from = 'human' } = {}) {
   const color = true; // the theme decides: truecolor, 256 colors, or none with NO_COLOR
+  const T = themeFor(color);
   let frame = 0;
   let quit = false;
   let ui = { view: 'main', selected: -1, scroll: 0, tab: 0 };
   let current = null;
+  let notice = null; // { text, until }: what happened to the last message you sent
   const readLog = (name) => (current?.root && current.run?.id ? readText(join(current.root, '.headagent', 'runs', current.run.id, name)) : null);
   let redraw = () => {};
   const onKey = (k) => {
     const sel = current && ui.selected >= 0 ? selectables(current)[ui.selected] : null;
-    ui = dashKey(ui, String(k), current ? selectables(current).length : 0, detailTabs(sel, ui.view).length);
+    // steer: a live run you can message (m); never a replay or the demo.
+    const target = steer && current?.root && ui.view !== 'brief' ? steerTarget(current, sel) : null;
+    ui = dashKey(ui, String(k), current ? selectables(current).length : 0, detailTabs(sel, ui.view).length, target);
+    if (ui.send) {
+      try {
+        const r = postSteer(current.root, { to: ui.send.to, text: ui.send.text, from, runId: current.run?.id });
+        notice = { text: T.green(`✉ sent to ${ui.send.to}${r.busy ? ': it takes it in and carries on' : `, but it is ${r.node.status} now`}`), until: Date.now() + 5000 };
+      } catch (e) { notice = { text: T.red(`not sent: ${e.message}`), until: Date.now() + 6000 }; }
+      delete ui.send;
+    }
     if (ui.quit) quit = true;
     redraw();
   };
@@ -450,9 +513,10 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
     const paint = (advance) => {
       const opts = { width: out.columns || 100, height: out.rows || 34, color, now: now(), frame: advance ? frame++ : frame };
       const sel = ui.selected >= 0 ? selectables(current)[ui.selected] : null;
+      const talk = { steer: steer && Boolean(raw) && Boolean(current?.root), compose: ui.compose || null, notice: notice && Date.now() < notice.until ? notice.text : '' };
       const screen = ui.view === 'main' || (!sel && ui.view === 'detail')
-        ? renderDashboard(current, { ...opts, selected: ui.selected, interactive: Boolean(raw), readLog })
-        : renderDetail(current, sel, { ...opts, scroll: ui.scroll, readLog, view: ui.view, tab: ui.tab });
+        ? renderDashboard(current, { ...opts, selected: ui.selected, interactive: Boolean(raw), readLog, ...talk })
+        : renderDetail(current, sel, { ...opts, scroll: ui.scroll, readLog, view: ui.view, tab: ui.tab, ...talk });
       if (ui.view === 'main') last = screen;
       out.write(`${ESC}H${screen.split('\n').map((l) => `${l}${ESC}K`).join('\n')}${ESC}J`);
     };

@@ -7,7 +7,12 @@ import { join } from 'node:path';
 const argv = process.argv.slice(2);
 const name = argv[0];
 const model = (argv.find((a) => a.startsWith('--model=')) || '').slice(8) || '-';
-const prompt = argv.filter((a, i) => i > 0 && !a.startsWith('--model=')).at(-1) || '';
+// --resume=<session>: continue a session (steering). Every run first streams its session id, like
+// `claude -p --output-format stream-json` does with its init line.
+const resumed = (argv.find((a) => a.startsWith('--resume=')) || '').slice(9);
+const prompt = argv.filter((a, i) => i > 0 && !a.startsWith('--model=') && !a.startsWith('--resume=')).at(-1) || '';
+const session = resumed || `fake-${name}-${process.pid}`;
+process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: session }) + '\n');
 const state = process.env.FAKE_STATE;
 const read = (f, d) => (state && existsSync(join(state, f)) ? readFileSync(join(state, f), 'utf8') : d);
 const reviews = Number(read('reviews', '0'));
@@ -19,7 +24,10 @@ if (state) appendFileSync(join(state, 'cwd.log'), `${process.env.HEADAGENT_AGENT
 for (const [, f, c] of prompt.matchAll(/FAKE_WRITE (\S+) (\S+)/g)) writeFileSync(join(process.cwd(), f), `${c}\n`);
 
 function out(result, extra = {}) {
-  const sleep = Number(process.env.FAKE_SLEEP || 0);
+  // "FAKE_SLOW <ms>" in the prompt: take that long (not when restarted after steering, whose prompt repeats it).
+  const slow = !prompt.includes('<steering>') && prompt.match(/FAKE_SLOW (\d+)/);
+  const sleep = slow ? Number(slow[1]) : Number(process.env.FAKE_SLEEP || 0);
+  if (state) appendFileSync(join(state, 'sessions.log'), `${process.env.HEADAGENT_AGENT}|${session}|${resumed ? 'resume' : 'new'}\n`);
   setTimeout(() => {
     if (state) appendFileSync(join(state, 'spans.log'), `${process.env.HEADAGENT_AGENT}|${started}|${Date.now()}\n`);
     process.stdout.write(JSON.stringify({ type: 'result', result, is_error: false, total_cost_usd: 0.01, usage: { input_tokens: 100, output_tokens: 20 }, ...extra }) + '\n');
@@ -28,7 +36,15 @@ function out(result, extra = {}) {
 
 if (prompt.includes('PLEASE_FAIL')) { process.stderr.write('boom\n'); process.exit(3); }
 if (prompt.includes('PLEASE_HANG')) setTimeout(() => {}, 60_000);
-else if (prompt.includes('INDEPENDENT AUDITOR')) {
+else if (resumed) {
+  // Steered: report what reached it, so tests can see the message was applied to the same session.
+  const msgs = [...prompt.matchAll(/Message from (\S+) while you were working: (.+)/g)].map((m) => `${m[1]}: ${m[2]}`);
+  out(`resumed ${resumed} with: ${msgs.join(' | ')}`);
+} else if (prompt.includes('<steering>')) {
+  const section = prompt.split('Messages that arrived while you were working:')[1].split('What you had reported')[0];
+  const msgs = [...section.matchAll(/^- (\S+): (.+)$/gm)].map((m) => `${m[1]}: ${m[2]}`);
+  out(`restarted with steering: ${msgs.join(' | ')}`);
+} else if (prompt.includes('INDEPENDENT AUDITOR')) {
   // Auditor: rejects once if audit-changes exists, then approves.
   const audits = Number(read('audits', '0'));
   if (state) writeFileSync(join(state, 'audits'), String(audits + 1));

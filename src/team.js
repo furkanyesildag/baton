@@ -14,9 +14,9 @@
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ensureIgnored } from './bundle.js';
-import { claimTask, completeTask, createTask, inbox, releaseFiles, send, updateRun } from './bus.js';
+import { claimTask, completeTask, createTask, inbox, logOffset, readLogFrom, releaseFiles, send, updateRun } from './bus.js';
 import { manifestOf, verdictOf } from './orchestrate.js';
-import { MODES, delegatePrompt, getRunner, installedAgents, runAgent } from './runners.js';
+import { MODES, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker } from './runners.js';
 import { slugify, truncate, writeText } from './util/fs.js';
 import { applyPatch, createWorktree, diffSince, isGitRepo, removeWorktree, snapshotCommit, worktreePatch } from './worktree.js';
 import { parseAgentSpec } from './spec.js';
@@ -408,8 +408,8 @@ async function runAudit(root, { goal, lead, tasks, review, manifest, runId, emit
   emit({ type: 'audit', phase: 'start', auditor: a.name, round });
   const sink = logSink(root, runId, `${a.name}-audit-${round}`);
   setNode(root, runId, a.name, { log: sink.name });
-  const r = await runAgent(a.agent, auditPrompt({ goal, lead, tasks, review, manifest, auditor: a }), {
-    cwd: root, mode: 'check', timeoutMs, manifest, from: 'headagent', model: a.model, name: a.name, onOutput: sink.write,
+  const r = await steerableRun(root, { runId, node: a, sink, emit }, auditPrompt({ goal, lead, tasks, review, manifest, auditor: a }), {
+    cwd: root, mode: 'check', timeoutMs, manifest, from: 'headagent', model: a.model, name: a.name,
   });
   const verdict = r.ok ? verdictOf(r.output) : null;
   const findings = (String(r.output || '').match(/^\s*\d+[.)]\s/gm) || []).length;
@@ -426,6 +426,46 @@ function logSink(root, runId, key) {
   const file = join(root, '.headagent', 'runs', runId, name);
   try { mkdirSync(join(root, '.headagent', 'runs', runId), { recursive: true }); writeFileSync(file, ''); } catch { /* best effort */ }
   return { name, write: (chunk) => { try { appendFileSync(file, chunk); } catch { /* best effort */ } } };
+}
+
+/** Steer messages for `name` in this run that arrived since the watch began. */
+export function steerWatch(root, runId, name) {
+  let offset = logOffset(root);
+  return () => {
+    const r = readLogFrom(root, offset);
+    offset = r.offset;
+    return r.messages.filter((m) => m.kind === 'steer' && m.to === name && (!m.data?.run || m.data.run === runId));
+  };
+}
+
+const STEER_POLL_MS = () => Number(process.env.HEADAGENT_STEER_POLL_MS || 500);
+
+/**
+ * Run an agent of the team so it can be steered: the lead (planning / reviewing), a member on its
+ * task, or the auditor. Each steer writes a marker into the agent's log, is recorded on the task
+ * (t.steers) or the node, and is acknowledged on the bus.
+ */
+async function steerableRun(root, { runId, node, sink, emit, task, sync }, prompt, opts) {
+  const nextSteers = steerWatch(root, runId, node.name);
+  return runSteerable(node.agent, prompt, { ...opts, onOutput: sink.write }, {
+    nextSteers,
+    pollMs: STEER_POLL_MS(),
+    onSteer({ steers, how }) {
+      const at = new Date().toISOString();
+      const recs = steers.map((s) => ({ from: s.from || 'human', text: s.text, at, how }));
+      for (const s of recs) sink.write(steerMarker(s));
+      if (task) { task.steers = [...(task.steers || []), ...recs]; sync?.(); }
+      updateRun(root, runId, (r) => {
+        const n = r.nodes?.[node.name];
+        if (n) n.steers = [...(n.steers || []), ...recs].slice(-20);
+      });
+      const what = how === 'resume' ? 'stopped it and resumed its session with the message' : 'its CLI cannot resume a session, so it was restarted with the message';
+      try {
+        send(root, { from: 'headagent', to: steers[0]?.from || '*', kind: 'status', text: `Steered ${node.name}${task?.busId ? ` on ${task.busId}` : ''}: ${what}.`, data: { run: runId, steer: true, agent: node.name, task: task?.busId, how } });
+      } catch { /* the bus is best-effort here */ }
+      emit?.({ type: 'steer', agent: node.name, task: task?.busId, how, steers: recs });
+    },
+  });
 }
 
 function setNode(root, runId, name, patch, usage) {
@@ -451,7 +491,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
     setNode(root, runId, lead.name, { status, task, log: sink.name });
     if (top) updateRun(root, runId, (r) => { r.status = status; });
     emit({ type: 'lead', lead: lead.name, status });
-    const r = await runAgent(lead.agent, prompt, { cwd: root, mode, timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name, onOutput: sink.write });
+    const r = await steerableRun(root, { runId, node: lead, sink, emit }, prompt, { cwd: root, mode, timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name });
     setNode(root, runId, lead.name, { status: r.ok ? 'idle' : 'failed', task: r.ok ? null : `failed: ${truncate(r.error, 80)}` }, r.usage || { costUsd: 0 });
     return r;
   };
@@ -514,6 +554,7 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
       id: t.busId, key: t.key, title: t.title, assignee: t.assignee, lead: lead.name, mode: t.mode, status: t.status,
       dependsOn: t.dependsOn.map((d) => byKey[d].busId), startedAt: t.startedAt || null, durationMs: t.durationMs || null,
       prompt: truncate(t.prompt || '', 4000), result: t.result ? truncate(t.result, 4000) : null, log: t.log || null, merge: t.merge?.note || null, patch: t.patch || null,
+      steers: t.steers?.length ? t.steers.map((s) => ({ ...s, text: truncate(s.text, 1000) })) : null,
     }))];
   });
   syncTasks();
@@ -588,8 +629,9 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
     if (!wt && t.mode !== 'read' && isGitRepo(root)) { try { base = snapshotCommit(root); } catch { /* not fatal */ } }
     setNode(root, runId, node.name, { log: sink.name });
     sync?.();
-    const r = await runAgent(node.agent, memberPrompt({ task: t, node, lead, depResults, messages: msgs, isolated: Boolean(wt) }), {
-      onOutput: sink.write,
+    // Steering: a 'steer' message for this member stops its CLI and resumes the same session with it
+    // (same log, same worktree, usage adds up); t.steers records each one for the dashboard.
+    const r = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, memberPrompt({ task: t, node, lead, depResults, messages: msgs, isolated: Boolean(wt) }), {
       // A read task may still run the tests to verify (check mode), but never edits.
       cwd: wt ? wt.path : root, busRoot: root, mode: t.mode === 'read' ? 'check' : t.mode, timeoutMs, manifest, from: lead.name, model: node.model, name: node.name,
     });

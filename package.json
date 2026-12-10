@@ -21,7 +21,7 @@
     "node": ">=18"
   },
   "scripts": {
-    "test": "node --test test/bundle.test.js test/mcp.test.js test/sessions.test.js test/orchestrate.test.js test/antigravity.test.js test/setup.test.js test/team.test.js test/opencode.test.js test/worktree.test.js test/brief.test.js test/dashboard.test.js test/ship.test.js test/intro.test.js test/onboard.test.js",
+    "test": "node --test test/bundle.test.js test/mcp.test.js test/sessions.test.js test/orchestrate.test.js test/antigravity.test.js test/setup.test.js test/team.test.js test/opencode.test.js test/worktree.test.js test/brief.test.js test/dashboard.test.js test/ship.test.js test/intro.test.js test/onboard.test.js test/steer.test.js",
     "check": "node bin/headagent.js --version"
   },
   "keywords": [
