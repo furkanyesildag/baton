@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { App, homeScreen } from '../src/app.js';
 import { newManifest, saveBundle } from '../src/bundle.js';
-import { editText, fieldLines, interviewScreen, newRunScreen, quickTaskScreen, settingsScreen } from '../src/flow.js';
+import { editText, fieldLines, interviewScreen, lookScreen, newRunScreen, quickTaskScreen, settingsScreen, skillsScreen } from '../src/flow.js';
 import { normalizeTeam } from '../src/team.js';
 import { stripAnsi, theme } from '../src/theme.js';
 
@@ -114,10 +114,49 @@ test('settings: toggling a default agent saves it', async () => {
   const { app, keys, screen } = setup();
   app.push(settingsScreen(app));
   assert.match(screen(), /Agents headagent uses by default/);
-  keys(' ');
+  assert.match(screen(), /Look +Graphite · thin, rounded lines/);
+  keys('\u001b[B', '\u001b[B', ' ');
   const { loadConfig } = await import('../src/config.js');
   assert.ok(Array.isArray(loadConfig().agents));
   assert.match(screen(), /default agents saved/);
+});
+
+test('look: moving through themes changes the whole app; enter saves it, esc puts the old one back', async () => {
+  const { app, keys, screen } = setup();
+  const { currentLook, applyLook, THEMES } = await import('../src/theme.js');
+  const { loadConfig } = await import('../src/config.js');
+  applyLook({});
+  app.push(lookScreen(app));
+  assert.match(screen(), /Color theme/);
+  assert.match(screen(), /◉ 1 Graphite/);
+  keys('\u001b[B');
+  assert.equal(currentLook().theme, 'ember', 'the app uses it while you look');
+  keys('\t', '3');
+  assert.equal(currentLook().lines, 'heavy');
+  assert.match(screen(), /┏━/, 'thick lines on screen');
+  keys('\u001b');
+  assert.deepEqual(currentLook(), { theme: 'graphite', lines: 'round' }, 'esc puts it back');
+  app.push(lookScreen(app));
+  keys('3', '\r');
+  assert.equal(loadConfig().look.theme, Object.keys(THEMES)[2]);
+  applyLook({});
+});
+
+test('skills: the library and yours are listed; space turns one on here, writes it where agents look, off removes it', async () => {
+  const { root, app, keys, screen } = setup();
+  const { existsSync, readFileSync } = await import('node:fs');
+  app.push(skillsScreen(app));
+  assert.match(screen(), /headagent's library/);
+  assert.match(screen(), /code-review/);
+  keys(' ');
+  assert.match(screen(), /On in this project/);
+  const name = readFileSync(join(root, '.headagent', 'skills', readdirSync(join(root, '.headagent', 'skills')).find((d) => !d.startsWith('.')), 'SKILL.md'), 'utf8').match(/name: (.+)/)[1];
+  assert.ok(existsSync(join(root, '.claude', 'skills', name, 'SKILL.md')));
+  assert.ok(existsSync(join(root, '.agents', 'skills', name, 'SKILL.md')));
+  assert.match(readFileSync(join(root, 'AGENTS.md'), 'utf8'), new RegExp(`## Skills[\\s\\S]*\\*\\*${name}\\*\\*`), 'listed in the agent files');
+  keys(' ');
+  assert.ok(!existsSync(join(root, '.claude', 'skills', name)), 'turned off: the copy headagent wrote is gone');
+  assert.ok(!existsSync(join(root, '.headagent', 'skills', name)));
 });
 
 test('a run from the app: the result screen shows the verdict and commits the team\'s changes to a branch', async () => {
@@ -156,4 +195,24 @@ test('a run from the app: the result screen shows the verdict and commits the te
   assert.match(screen(), /Committed 1 file\(s\) to headagent\/add-greet/);
   assert.equal(git('branch', '--show-current').trim(), 'headagent/add-greet');
   assert.equal(git('status', '--porcelain').trim(), '');
+});
+
+test('skills from a folder: nested SKILL.md folders are found; on in a project, the lead\'s plan prompt lists them', async () => {
+  const { writeFileSync, mkdirSync: mk } = await import('node:fs');
+  const { skillsFrom, enableSkill, skillsIndex } = await import('../src/skills.js');
+  const { planPrompt } = await import('../src/team.js');
+  const { root } = setup();
+  const lib = mkdtempSync(join(tmpdir(), 'headagent-skilllib-'));
+  mk(join(lib, 'pack', 'api-style'), { recursive: true });
+  writeFileSync(join(lib, 'pack', 'api-style', 'SKILL.md'), '---\nname: api-style\ndescription: How we name REST endpoints. Use when adding an endpoint.\n---\n\n# API style\n\nPlural nouns.\n');
+  mk(join(lib, 'not-a-skill'));
+  const { skills, cleanup } = skillsFrom(lib);
+  assert.deepEqual(skills.map((s) => s.name), ['api-style']);
+  enableSkill(root, skills[0]);
+  cleanup();
+  assert.match(skillsIndex(root), /\*\*api-style\*\*: How we name REST endpoints/);
+  const prompt = planPrompt({ goal: 'g', lead: normalizeTeam({ lead: 'alpha', members: ['beta'] }), manifest: {}, skills: skillsIndex(root) });
+  assert.match(prompt, /say in its prompt which skill to follow/);
+  assert.match(prompt, /api-style/);
+  assert.throws(() => skillsFrom('/no/such/place'), /doesn't look like a git URL/);
 });

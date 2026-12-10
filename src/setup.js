@@ -76,7 +76,8 @@ export const CLIENTS = [
       if (this.wired()) return 'already configured';
       const args = ['mcp', 'add', '--scope', 'user', 'headagent', '--', cmd.command, ...cmd.args];
       if (dryRun) return `would run: claude ${args.join(' ')}`;
-      const r = run('claude', args);
+      // Under HEADAGENT_HOME (tests, sandboxes) Claude Code writes its config there, not in your real home.
+      const r = run('claude', args, process.env.HEADAGENT_HOME ? { env: { ...process.env, HOME: home() } } : {});
       if (r.status !== 0) throw new Error(`claude mcp add failed: ${(r.stderr || r.stdout || '').trim().split('\n').pop()}`);
       return 'added with `claude mcp add --scope user`';
     },

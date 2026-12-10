@@ -20,6 +20,7 @@ import { MODES, delegatePrompt, getRunner, installedAgents, runSteerable, steerM
 import { slugify, truncate, writeText } from './util/fs.js';
 import { applyPatch, createWorktree, diffSince, isGitRepo, removeWorktree, snapshotCommit, worktreePatch } from './worktree.js';
 import { parseAgentSpec } from './spec.js';
+import { skillsIndex } from './skills.js';
 
 export { parseAgentSpec };
 
@@ -149,7 +150,7 @@ function rosterText(lead, manifest) {
 
 const PLAN_FORMAT = '```json\n{"tasks":[{"id":"t1","title":"Short imperative title","assignee":"<member name>","mode":"write","dependsOn":[],"prompt":"Complete, self-contained instructions with acceptance criteria and the files involved"}]}\n```';
 
-export function planPrompt({ goal, lead, manifest, iso }) {
+export function planPrompt({ goal, lead, manifest, iso, skills = '' }) {
   return [
     `You are ${lead.name}, the LEAD of a team of AI coding agents coordinated by headagent.`,
     '',
@@ -167,6 +168,7 @@ export function planPrompt({ goal, lead, manifest, iso }) {
       : '- Use dependsOn for ordering. Independent tasks run in parallel; tasks that edit files run one at a time.',
     '- mode is "read" for research/review/verification (the member may run tests but not edit files) and "write" for changes. Read-only members only get read tasks.',
     '- Prefer 2–6 tasks. Do not add a final review task — you review everything at the end yourself.',
+    ...(skills ? ['', 'Skills in this repository (each a SKILL.md every member can read). When a task fits one, say in its prompt which skill to follow:', skills] : []),
     '',
     'Reply with a short rationale, then exactly one JSON block in this format:',
     PLAN_FORMAT,
@@ -569,7 +571,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
   };
 
   // 1. plan
-  const planned = await runLead('planning', 'splitting the goal into tasks', planPrompt({ goal, lead, manifest, iso }));
+  const planned = await runLead('planning', 'splitting the goal into tasks', planPrompt({ goal, lead, manifest, iso, skills: skillsIndex(root) }));
   if (planned.requeued) return { requeued: true, status: 'requeued', tasks: [], review: planned.output || '', plan: null, steers: planned.steers, requeuedSeqs: planned.requeuedSeqs };
   if (!planned.ok) return { status: 'failed', tasks: [], review: `Lead ${lead.name} failed to plan: ${planned.error}`, plan: null };
   let plan = parsePlan(planned.output, lead);

@@ -46,6 +46,8 @@ Vendors have promised interoperable agent context, but there's no spec yet. **he
 | 📨 **Talk** | the agent bus | Agents message each other, share a task board with assignments and dependencies, and lease files so parallel edits never collide. All over MCP, from inside their normal sessions. |
 | 🔁 **Hand off** | `switch` · `handoff` · `resume` | Move an unfinished session to another agent with goal, plan, files, failing commands and git state. |
 | 🗂 **Share context** | `init` · `sync` · `remember` | One `.headagent/` folder → every agent's *native* rule format, with shared memory. |
+| 🧩 **Skills** | Rules & skills | Turn skills on per project: ten of headagent's own (code review, test-first, systematic debugging, grill-me…), the ones in your `~/.claude/skills` and `~/.agents/skills`, or any folder or git repo. They land in `.claude/skills` and `.agents/skills`, every agent file lists them, and the lead tells members which to follow. |
+| 🎨 **Your look** | Settings | Seven color themes (some glow from the logo's orange into their own color) and six line styles, picked with a live preview on first run. |
 
 ## ⚡ Quick start
 

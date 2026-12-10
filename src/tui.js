@@ -182,7 +182,7 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
   const sel = selected >= 0 ? selectables(snap)[selected] : null;
 
   // ---- header: brand, what it is, the goal · status pill, audit, time, cost
-  const brand = `${T.depth ? T.pill('headagent') : 'headagent'}${T.muted(' ▸ ')}${T.bold(run ? 'team' : 'top')}${snap.demo ? ` ${T.pill('SIMULATED', PALETTE.muted)}` : ''}${snap.source ? ` ${T.muted(snap.source)}` : ''}`;
+  const brand = `${T.depth ? T.pill('headagent', PALETTE.brand) : 'headagent'}${T.muted(' ▸ ')}${T.bold(run ? 'team' : 'top')}${snap.demo ? ` ${T.pill('SIMULATED', PALETTE.muted)}` : ''}${snap.source ? ` ${T.muted(snap.source)}` : ''}`;
   let right = '';
   if (run) {
     const leadNode = Object.values(run.nodes || {}).find((n) => n.depth === 0 && !n.auditor);

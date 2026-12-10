@@ -13,7 +13,8 @@ import { checkBundle } from './ops.js';
 import { installedAgents } from './runners.js';
 import { agentLabel, listSessions } from './sessions/index.js';
 import { box, columns, cut, keyBar, pad, padLeft, PALETTE, stripAnsi, theme, VENDORS, vlen } from './theme.js';
-import { inputScreen, newRunScreen, quickTaskScreen, relayScreen, runResultScreen, settingsScreen } from './flow.js';
+import { inputScreen, lookScreen, newRunScreen, quickTaskScreen, relayScreen, runResultScreen, settingsScreen, skillsScreen } from './flow.js';
+import { projectSkills } from './skills.js';
 import { modelsByAgent } from './models.js';
 import { syncBundle } from './ops.js';
 import { appendMemory } from './bundle.js';
@@ -188,7 +189,7 @@ export class App {
     const { T, width: W, height: H } = this;
     const s = this.top;
     const crumbs = this.stack.map((x) => x.title).filter(Boolean);
-    const brand = `${T.depth ? T.pill('headagent') : 'headagent'} ${T.faint(this.version)}`;
+    const brand = `${T.depth ? T.pill('headagent', PALETTE.brand) : 'headagent'} ${T.faint(this.version)}`;
     const where = `${crumbs.map((c, i) => (i === crumbs.length - 1 ? T.bold(c) : T.muted(c))).join(T.faint(' › '))}`;
     const repo = `${T.muted(basename(this.cwd))}${this.data.branch() ? T.faint(` · ${this.data.branch()}`) : ''}`;
     const left = `${brand}  ${where}`;
@@ -210,7 +211,8 @@ export class App {
     const tick = setInterval(() => { this.frame++; if (this.top?.live) this.paint(); }, 500);
     const restore = () => this.leave();
     process.once('exit', restore);
-    this.push(first || homeScreen());
+    if (!this.stack.length) this.push(homeScreen());
+    if (first) this.push(first);
     await new Promise((resolve) => { this.resolve = resolve; });
     clearInterval(tick);
     this.out.off?.('resize', onResize);
@@ -331,6 +333,17 @@ const mdStyle = (T, l) => {
 export function renderMarkdown(T, text, width) {
   let lines = String(text || '').replace(/\r/g, '').split('\n');
   if (lines[0] === '---') { const end = lines.indexOf('---', 1); if (end > 0) lines = lines.slice(end + 1); }
+  // Hard-wrapped paragraphs and list items become one line each, so they re-wrap to the width.
+  const joined = [];
+  let fence = false;
+  const special = (x) => !x.trim() || /^\s*(#{1,6}\s|```|\||>|[-*+]\s|\d+[.)]\s|---\s*$|<)/.test(x);
+  for (const l of lines) {
+    if (/^\s*```/.test(l)) fence = !fence;
+    const prev = joined[joined.length - 1];
+    if (!fence && !/^\s*```/.test(l) && prev !== undefined && prev.trim() && !special(l) && !/^\s*(#{1,6}\s|```|\|)/.test(prev) && !/^\s*```/.test(prev)) joined[joined.length - 1] = `${prev} ${l.trim()}`;
+    else joined.push(l);
+  }
+  lines = joined;
   const out = [];
   let code = false;
   for (let i = 0; i < lines.length; i++) {
@@ -347,7 +360,10 @@ export function renderMarkdown(T, text, width) {
       cells.forEach((c, r) => out.push(cut(widths.map((w, k) => pad(r === 0 ? T.bold(c[k] || '') : c[k] || '', w)).join('  '), width)));
       continue;
     }
-    for (const w of wrap(l, width)) out.push(mdStyle(T, w.replace(/^(\s*)[-*] \[ \]/, `$1${T.muted('☐')}`).replace(/^(\s*)[-*] \[x\]/i, `$1${T.green('☑')}`).replace(/^(\s*)[-*] (?!\[)/, '$1• ')));
+    // List items hang: their wrapped lines line up under the text, not under the bullet.
+    const item = l.match(/^(\s*)([-*+]|\d+[.)])\s+/);
+    const parts = item ? wrap(l.slice(item[0].length), width - item[0].length).map((w, k) => (k ? ' '.repeat(item[0].length) : item[0]) + w) : wrap(l, width);
+    for (const w of parts) out.push(mdStyle(T, w.replace(/^(\s*)[-*] \[ \]/, `$1${T.muted('☐')}`).replace(/^(\s*)[-*] \[x\]/i, `$1${T.green('☑')}`).replace(/^(\s*)[-*] (?!\[)/, '$1• ')));
   }
   while (out.length && !stripAnsi(out[out.length - 1]).trim()) out.pop();
   return out;
@@ -374,7 +390,7 @@ export function homeScreen() {
         { key: '4', label: 'Agents', badge: T.muted(`${agents.length} found`), hint: 'Which agent CLIs are on this machine, their models, how to sign in, connecting headagent over MCP.', preview: previewAgents, run: (a) => a.push(agentsScreen()) },
         { key: '5', label: 'Quick task', hint: 'One task for one agent, the same question to several at once, or a plan → build → review relay.', run: (a) => a.push(quickScreen()) },
         { key: '6', label: 'Hand off a session', hint: 'Continue an unfinished Claude Code, Codex or Antigravity session in another agent.', preview: previewSessions, run: (a) => a.push(sessionsScreen()) },
-        { key: '7', label: 'Project rules', badge: bundle ? (bundle.drift?.length ? T.yellow(`${bundle.drift.length} drifted`) : T.green('in sync')) : T.muted('not set up'), hint: 'One .headagent/ folder written out as CLAUDE.md, AGENTS.md, GEMINI.md, Cursor and Copilot rules.', preview: previewRules, run: (a) => a.push(rulesScreen()) },
+        { key: '7', label: 'Rules & skills', badge: bundle ? (bundle.drift?.length ? T.yellow(`${bundle.drift.length} drifted`) : T.green('in sync')) : T.muted('not set up'), hint: 'One .headagent/ folder written out as CLAUDE.md, AGENTS.md, GEMINI.md, Cursor and Copilot rules, and the skills every agent here can use.', preview: previewRules, run: (a) => a.push(rulesScreen()) },
         { key: '8', label: 'Settings', hint: 'Your default agents and lead, the intro animation, and checking which agents are ready again.', run: (a) => a.push(settingsScreen(a)) },
         { key: '9', label: 'Try the demo', hint: 'A simulated team run on the live dashboard. No agents, no cost.', run: (a) => a.suspend(() => a.commands.team?.({ _: [], demo: true }, a.cwd), { pauseAfter: false }) },
       ];
@@ -614,9 +630,19 @@ function sessionsScreen() {
 
 // ---- Project rules
 
+function skillsItem(app, key) {
+  const on = projectSkills(app.cwd);
+  return {
+    key, label: 'Skills', badge: on.length ? app.T.green(`${on.length} on`) : app.T.muted('none on'),
+    hint: 'Teach every agent here one kind of job: code review, test-first, debugging… headagent\'s own, yours, or any from a folder or git repo.',
+    preview: (x, w) => (on.length ? on.map((s) => `  ${x.T.green('◉')} ${pad(x.T.bold(s.name), 22)} ${x.T.muted(cut(s.description, w - 28))}`) : [x.T.muted('None on yet.')]),
+    run: (a) => a.push(skillsScreen(a)),
+  };
+}
+
 function rulesScreen() {
   return menuScreen({
-    title: 'Project rules',
+    title: 'Rules & skills',
     intro: (app) => {
       const b = app.data.bundle();
       return [b ? (b.drift?.length ? app.T.yellow(`${b.drift.length} agent file(s) drifted from .headagent/`) : app.T.green('Every agent file matches .headagent/')) : app.T.muted('No .headagent/ folder in this repo yet.')];
@@ -628,8 +654,10 @@ function rulesScreen() {
         { key: '2', label: 'Check', hint: 'Which agent files differ from .headagent/ (what CI would flag).', run: (a) => { try { const res = syncBundle(a.cwd, { dryRun: true }); a.push(textScreen('Check', (x) => syncLines(x.T, res, true))); } catch (e) { a.say(a.T.red(e.message)); } } },
         { key: '3', label: 'Read the shared context', hint: 'What every agent is told about this project.', run: (a) => a.push(textScreen('Context', (x, w) => { try { return renderMarkdown(x.T, readFileSync(join(x.cwd, '.headagent', 'context.md'), 'utf8').replace(/<!--[\s\S]*?-->/g, ''), w); } catch { return ['(empty)']; } })) },
         { key: '4', label: 'Remember something', hint: 'Add a fact to shared memory, for every agent.', run: (a) => a.push(inputScreen({ title: 'Remember something', prompt: 'A fact every agent should know about this project, e.g. "tests run with node --test". It goes into .headagent/memory.md and every agent\'s file on the next sync.', placeholder: 'e.g. Use pnpm, not npm', onSubmit: (fact, x) => { try { appendMemory(x.cwd, fact); x.pop(); x.say(x.T.green('✓ remembered; sync to share it with every agent')); } catch (e) { x.say(x.T.red(e.message)); } } })) },
+        skillsItem(app, '5'),
       ] : [
         { key: '1', label: 'Set up', hint: 'Import CLAUDE.md, AGENTS.md, GEMINI.md, Cursor/Copilot/Windsurf/Antigravity rules into one .headagent/ folder.', run: (a) => a.suspend(() => a.commands.init?.({ _: [] }, a.cwd)) },
+        skillsItem(app, '2'),
       ];
     },
   });
@@ -660,6 +688,11 @@ function helpScreen() {
 /** Start the app (interactive terminal only). */
 export async function runApp(cwd, opts = {}) {
   const app = new App(cwd, opts);
+  // First run: after the agents are set up, pick a look, then your skills, then home.
+  if (opts.firstRun) {
+    app.push(homeScreen());
+    app.push(lookScreen(app, { first: true, onDone: (a) => { a.pop(); a.push(skillsScreen(a, { defaults: true, first: true, onDone: (b) => { b.pop(); b.say(b.T.green('✓ all set. Press 1 to start a team run.')); } })); } }));
+  }
   if (opts.readiness) opts.readiness().then((r) => { app.data.readiness = r; app.paint(); }).catch(() => {});
   await app.run();
 }

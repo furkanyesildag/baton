@@ -3,11 +3,14 @@
 // ship), a quick task with live activity, and settings. Everything here renders into App screens
 // (see app.js): render(app, W, H) → lines, onKey(key, app) → true when handled.
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { box, columns, cut, pad, PALETTE, VENDORS } from './theme.js';
+import { applyLook, box, BRAND, columns, currentLook, cut, keyBar, LINES, mix, pad, PALETTE, theme, THEMES, VENDORS } from './theme.js';
 import { autoAuditor, chatLog, followUpRun, normalizeTeam, orgChart, runPeople, runTeam, talkTo } from './team.js';
 import { postSteer, readState } from './bus.js';
+import { disableSkill, enableSkill, librarySkills, personalSkills, projectSkills, skillsFrom, skillText } from './skills.js';
+import { syncBundle } from './ops.js';
 import { runBrief } from './brief.js';
 import { defaultChain, delegate, manifestOf, relay } from './orchestrate.js';
 import { modelsByAgent } from './models.js';
@@ -162,7 +165,7 @@ export function newRunScreen(app) {
       : st.step === 3 ? (st.audit.kind === 'none' ? 0 : st.audit.kind === 'auto' ? 1 : 2 + Math.max(0, agents.findIndex((a) => a.id === st.audit.agent))) : 0;
   };
   const optRows = () => [
-    ...(st.git && writers() > 1 ? ['worktrees'] : []), 'grill', 'after',
+    ...(st.git && writers() > 1 ? ['worktrees'] : []), 'grill', 'after', 'skills',
   ];
 
   const screen = {
@@ -233,7 +236,9 @@ export function newRunScreen(app) {
           if (r === 'worktrees') st.worktrees = !st.worktrees;
           if (r === 'grill') st.grill = !st.grill;
           if (r === 'after') st.after = cycle(AFTER.map(([k]) => k), st.after, lr || 1);
-        } else if (key === '\r') go(5);
+          if (r === 'skills' && key === ' ') a.push(skillsScreen(a));
+        } else if (key === '\r' && rows[st.row] === 'skills') a.push(skillsScreen(a));
+        else if (key === '\r') go(5);
         return true;
       }
       if (st.step === 5) {
@@ -334,6 +339,7 @@ export function newRunScreen(app) {
         if (r === 'worktrees') lines.push(`${st.worktrees ? T.green('◉') : T.faint('○')} ${T.bold('Writers work at the same time')}  ${T.muted('each in its own git worktree; changes merge back')}`);
         if (r === 'grill') lines.push(`${st.grill ? T.green('◉') : T.faint('○')} ${T.bold('The lead asks me first')}  ${T.muted('decisions only, each with its recommended answer')}`);
         if (r === 'after') lines.push(`${T.accent('▸')} ${T.bold('When it is done')}  ${chooser(T, AFTER.find(([k]) => k === st.after)[1], st.row === rows.indexOf('after'))}`);
+        if (r === 'skills') { const on = projectSkills(a.cwd); lines.push(`${T.accent('▸')} ${T.bold('Skills')}  ${on.length ? T.green(`${on.length} on`) : T.muted('none on')} ${T.muted(on.length ? cut(on.map((x) => x.name).join(', '), Math.max(10, w - 30)) : 'the lead can point members at them')}  ${T.faint('enter')}`); }
       }
       if (!st.git) lines.push('', T.faint('Not a git repository: writers run one at a time, and nothing can be committed.'));
       else if (writers() < 2) lines.push('', T.faint('One writer: worktrees are not needed.'));
@@ -835,7 +841,7 @@ export function settingsScreen(app) {
   const all = (app.data.agents() || []).filter((a) => a.installed);
   const st = { row: 0, cfg: loadConfig() || { agents: all.map((a) => a.id) }, models: null };
   modelsByAgent(all.map((a) => a.id)).then((m) => { st.models = m; app.paint(); }).catch(() => { st.models = {}; });
-  const rows = () => [...all.map((a) => ({ kind: 'agent', a })), { kind: 'lead' }, { kind: 'model' }, { kind: 'anim' }, { kind: 'check' }];
+  const rows = () => [{ kind: 'look' }, { kind: 'skills' }, ...all.map((a) => ({ kind: 'agent', a })), { kind: 'lead' }, { kind: 'model' }, { kind: 'anim' }, { kind: 'check' }];
   const save = (a, patch, msg) => { st.cfg = { ...st.cfg, ...patch }; saveConfig(patch); a.say(a.T.green(`✓ ${msg}`)); };
   return {
     title: 'Settings',
@@ -860,19 +866,25 @@ export function settingsScreen(app) {
         save(a, { lead: { agent, model: cycle(modelChoices(st.models, agent), st.cfg.lead?.model ?? null, lr || 1) } }, 'default model saved');
       } else if (r.kind === 'anim' && (key === ' ' || key === '\r' || lr)) save(a, { animation: st.cfg.animation === false }, `intro animation ${st.cfg.animation === false ? 'on' : 'off'}`);
       else if (r.kind === 'check' && key === '\r') a.suspend(() => a.commands.onboard?.({ _: [] }, a.cwd));
+      else if (r.kind === 'look' && (key === '\r' || key === ' ')) a.push(lookScreen(a));
+      else if (r.kind === 'skills' && (key === '\r' || key === ' ')) a.push(skillsScreen(a, { defaults: true }));
       else if (key === '\u001b') return false;
       return true;
     },
     render(a, W, H) {
       const T = a.T;
       const list = rows();
-      const lines = [T.muted('Your defaults for new team runs. Saved as you change them.'), '', T.bold('Agents headagent uses by default')];
+      const lines = [T.muted('Your defaults, saved as you change them.'), ''];
       const idx = [];
       for (const r of list) {
+        if (r.kind === 'look') lines.push(T.bold('Look and skills'));
+        if (r.kind === 'agent' && r.a === all[0]) lines.push('', T.bold('Agents headagent uses by default'));
         if (r.kind === 'lead') lines.push('', T.bold('Default lead'));
         if (r.kind === 'anim') lines.push('', T.bold('Other'));
         idx.push(lines.length);
         const on = list[st.row] === r;
+        if (r.kind === 'look') { const lk = currentLook(); lines.push(`${T.accent('▸')} ${pad(T.bold('Look'), 16)} ${T.muted(`${THEMES[lk.theme].label} · ${LINES[lk.lines].label.toLowerCase()} lines`)}  ${T.faint('enter')}`); }
+        if (r.kind === 'skills') { const n = (loadConfig()?.skills || []).length; lines.push(`${T.accent('▸')} ${pad(T.bold('Default skills'), 16)} ${T.muted(n ? `${n} picked` : 'none')}  ${T.faint('enter')}`); }
         if (r.kind === 'agent') lines.push(`${(st.cfg.agents || []).includes(r.a.id) ? T.green('◉') : T.faint('○')} ${pad(vend(T, r.a.id, T.bold(r.a.label)), 16)} ${statusOf(a, r.a.id)}`);
         if (r.kind === 'lead') { const id = st.cfg.lead?.agent || all[0]?.id; lines.push(`${T.accent('▸')} ${pad('agent', 8)} ${chooser(T, all.find((x) => x.id === id)?.label || id, on)}`); }
         if (r.kind === 'model') lines.push(`${T.accent('▸')} ${pad('model', 8)} ${chooser(T, st.models ? modelLabel(st.cfg.lead?.model ?? null) : `${spin(a)} models…`, on)}`);
@@ -1012,6 +1024,217 @@ function relayRunScreen(st, goal) {
       const scroll = Math.min(this.scroll || 0, Math.max(0, body.length - room));
       const end = body.length - scroll;
       return box(T, { title: T.bold('Relay'), right: st.res ? T.muted('done') : `${T.accent(spin(a))} ${T.muted('working')}`, lines: body.slice(Math.max(0, end - room), end), width: W, height: H, active: true });
+    },
+  };
+}
+
+// ---------------------------------------------------------------- 8. your look
+
+/**
+ * Pick a color theme and a line style. The whole app changes as you move, so you see the real
+ * thing; enter keeps it (saved to your config), esc puts the old one back.
+ */
+export function lookScreen(app, { first = false, onDone = null } = {}) {
+  const before = currentLook();
+  const themes = Object.keys(THEMES);
+  const lines = Object.keys(LINES);
+  const st = { section: 'theme', look: { ...before } };
+  const use = (a, look) => { st.look = applyLook(look); a.T = theme(a.T.depth ? true : false); };
+  const done = (a, keep) => {
+    if (keep) { saveConfig({ look: st.look }); a.say(a.T.green(`✓ ${THEMES[st.look.theme].label}, ${LINES[st.look.lines].label.toLowerCase()} lines`)); }
+    else use(a, before);
+    if (onDone) onDone(a, keep); else a.pop();
+  };
+  return {
+    title: first ? 'Your look' : 'Look',
+    live: true,
+    keys: () => [['↑↓', st.section === 'theme' ? 'theme' : 'lines'], ['tab', st.section === 'theme' ? 'line style' : 'color theme'], ['enter', first ? 'keep it, next' : 'keep it'], ['esc', first ? 'skip' : 'cancel']],
+    onKey(key, a) {
+      if (key === '\t' || key === '\u001b[C' || key === '\u001b[D') { st.section = st.section === 'theme' ? 'lines' : 'theme'; return true; }
+      const list = st.section === 'theme' ? themes : lines;
+      const cur = st.look[st.section];
+      if (key === '\u001b[A' || key === 'k') use(a, { ...st.look, [st.section]: list[(list.indexOf(cur) - 1 + list.length) % list.length] });
+      else if (key === '\u001b[B' || key === 'j') use(a, { ...st.look, [st.section]: list[(list.indexOf(cur) + 1) % list.length] });
+      else if (/^[1-9]$/.test(key) && list[Number(key) - 1]) use(a, { ...st.look, [st.section]: list[Number(key) - 1] });
+      else if (key === '\r') done(a, true);
+      else if (key === '\u001b') done(a, false);
+      return true;
+    },
+    render(a, W, H) {
+      const T = a.T;
+      const LW = W >= 100 ? Math.min(46, Math.floor(W * 0.4)) : W;
+      const swatch = (th) => {
+        const c = THEMES[th];
+        const glow = Array.isArray(c.active) ? [0, 0.25, 0.5, 0.75, 1].map((t) => T.fg(mix(c.active[0], c.active[1], t))('█')).join('') : T.fg(c.active)('█████');
+        return `${T.fg(BRAND)('●')} ${glow} ${T.fg(c.accent)('▲')}`;
+      };
+      const left = [
+        ...para(T, first ? 'Make it yours. The logo keeps its orange; the panels, the borders and the highlights are up to you. Everything here changes as you move.' : 'The whole app changes as you move. The logo keeps its orange.', LW - 4),
+        '',
+        `${st.section === 'theme' ? T.accent('❯') : ' '} ${T.bold('Color theme')}`,
+      ];
+      const tRow = left.length;
+      themes.forEach((th, i) => {
+        const on = st.look.theme === th;
+        left.push(`  ${on ? T.accent('◉') : T.faint('○')} ${T.faint(`${i + 1}`)} ${pad(on ? T.bold(THEMES[th].label) : THEMES[th].label, 10)} ${swatch(th)}`);
+      });
+      left.push('', `${st.section === 'lines' ? T.accent('❯') : ' '} ${T.bold('Lines')}`);
+      const lRow = left.length;
+      lines.forEach((ln, i) => {
+        const on = st.look.lines === ln;
+        const L = LINES[ln];
+        left.push(`  ${on ? T.accent('◉') : T.faint('○')} ${T.faint(`${i + 1}`)} ${pad(on ? T.bold(L.label) : L.label, 14)} ${T.muted(`${L.tl}${L.h}${L.h}${L.tr} ${L.v}  ${L.v}`)}`);
+      });
+      left.push('', ...para(T, THEMES[st.look.theme].note, LW - 4));
+      const selectRow = st.section === 'theme' ? tRow + themes.indexOf(st.look.theme) : lRow + lines.indexOf(st.look.lines);
+      const leftBox = box(T, { title: T.bold(first ? 'Your look' : 'Look'), right: T.muted(first ? 'step 2 of 3' : ''), lines: left, width: LW, height: H, active: true, selectRow });
+      if (W < 100) return leftBox;
+      // A preview: an idle panel, a pick, pills, the agents' colors and a key bar.
+      const pw = W - LW - 1;
+      const iw = pw - 4; // the sample panels sit inside the preview panel
+      const sample = [
+        ...box(T, { title: `${T.bold('Organization')}`, right: T.muted('2 vendors'), width: iw, active: false, lines: [
+          `${T.accent('★')} lead     ${T.vendor('claude', 'Claude Code')} ${T.muted('· claude-fable-5-2')}  ${T.yellow('◇ supervising')}`,
+          `${T.faint('├─')} backend ${T.vendor('codex', 'Codex CLI')}   ${T.accent('⠙')} ${T.muted('working 0:42')}`,
+          `${T.faint('└─')} ui      ${T.vendor('opencode', 'OpenCode')}    ${T.green('✓ done')}`,
+        ] }),
+        ...box(T, { title: `${T.bold('Result')}`, right: T.muted('the panel you are in'), width: iw, active: true, selectRow: 2, lines: [
+          `${T.pill('APPROVED', PALETTE.green)} ${T.muted('3/3 tasks done · $0.41')}   ${T.pill('RUNNING')}`,
+          '',
+          `${T.accent(T.bold('2'))}  ${T.bold('Ask for changes')}`,
+          `${T.accent(T.bold('3'))}  ${T.bold('Talk to the team')} ${T.muted('3 agents')}`,
+          `${T.accent(T.bold('5'))}  ${T.bold('See the changes')} ${T.muted('4 file(s)')}`,
+          '',
+          `${T.green('+ export function pad(text, width) {')}`,
+          `${T.red('- // TODO')}`,
+        ] }),
+        keyBar(T, [['↑↓', 'move'], ['enter', 'open'], ['esc', 'back']], T.muted('the key bar'), iw),
+      ];
+      return columns(leftBox, box(T, { title: T.bold('Preview'), width: pw, height: H, lines: ['', ...sample] }), LW);
+    },
+  };
+}
+
+// ---------------------------------------------------------------- 9. skills
+
+const SOURCE_LABEL = { project: 'on here', headagent: 'headagent' };
+
+/**
+ * Skills for this project: what is on, headagent's library, and the ones you already have; space
+ * turns one on or off here, a adds more from a folder or a git repo. With defaults: true (first run,
+ * or Settings) you pick the skills to suggest for every new project instead.
+ */
+export function skillsScreen(app, { defaults = false, first = false, onDone = null } = {}) {
+  const st = { row: 0, scroll: 0, list: [], extra: [], cfg: new Set(loadConfig()?.skills || []), view: null };
+  const refresh = () => {
+    const proj = new Set(projectSkills(app.cwd).map((s) => s.name));
+    const seen = new Set();
+    const all = [...(defaults ? [] : projectSkills(app.cwd)), ...librarySkills(), ...personalSkills(), ...st.extra];
+    st.list = all.filter((s) => (seen.has(s.name) ? false : seen.add(s.name))).map((s) => ({ ...s, on: defaults ? st.cfg.has(s.name) : proj.has(s.name) }));
+    st.row = Math.min(st.row, Math.max(0, st.list.length - 1));
+  };
+  refresh();
+  const resync = (a) => { try { syncBundle(a.cwd); a.data.bundle?.reset?.(); } catch { /* no .headagent/ yet: the skills are still where the agents look */ } };
+  const toggle = (a, s) => {
+    const keepPick = () => { st.row = Math.max(0, st.list.findIndex((x) => x.name === s.name)); };
+    if (defaults) {
+      if (st.cfg.has(s.name)) st.cfg.delete(s.name); else st.cfg.add(s.name);
+      saveConfig({ skills: [...st.cfg] });
+      refresh(); return keepPick();
+    }
+    try {
+      if (s.on) { const r = disableSkill(a.cwd, s.name); a.say(r.kept.length ? a.T.yellow(`${s.name} off; left ${r.kept.join(', ')} (edited by hand)`) : a.T.green(`✓ ${s.name} is off here`)); }
+      else { const r = enableSkill(a.cwd, s); a.say(r.skipped.length ? a.T.yellow(`${s.name} on; ${r.skipped.join(', ')} already exists and was left alone`) : a.T.green(`✓ ${s.name} is on: ${r.written.join(', ')}`)); }
+      resync(a);
+    } catch (e) { a.say(a.T.red(e.message)); }
+    refresh(); keepPick(); // the pick follows the skill as it moves between groups
+  };
+  const addFrom = (a) => a.push(inputScreen({
+    title: 'Add skills',
+    prompt: 'A folder with a SKILL.md (or with skill folders inside it), or a git repository: a URL, or owner/repo on GitHub. Nothing runs: headagent only copies the files, so read a skill before you turn it on.',
+    placeholder: 'e.g. ~/my-skills   or   someone/their-skills',
+    onSubmit: (where, x) => {
+      x.say(x.T.muted('looking…'));
+      setTimeout(() => {
+        try {
+          const { skills, cleanup } = skillsFrom(where);
+          if (!skills.length) { cleanup(); return x.say(x.T.yellow('No SKILL.md found there.')); }
+          // Keep a copy, so they can be turned on after the temporary clone is gone.
+          const keep = mkdtempSync(join(tmpdir(), 'headagent-found-'));
+          for (const s of skills) cpSync(s.dir, join(keep, s.name), { recursive: true, filter: (p) => !p.endsWith('/.git') });
+          cleanup();
+          const found = skills.map((s) => ({ ...s, dir: join(keep, s.name), source: where }));
+          st.extra = [...found, ...st.extra.filter((e) => !found.some((f) => f.name === e.name))];
+          refresh();
+          st.row = Math.max(0, st.list.findIndex((s) => s.name === found[0].name));
+          x.pop();
+          x.say(x.T.green(`found ${skills.length} skill(s): ${skills.map((s) => s.name).join(', ')}. Read one, then space turns it on.`));
+        } catch (e) { x.say(x.T.red(e.message)); }
+      }, 10);
+    },
+  }));
+  const groupOf = (s) => (s.on && !defaults ? 'On in this project' : s.source === 'headagent' ? 'headagent\'s library' : st.extra.some((e) => e.name === s.name) ? 'Just added' : 'Yours');
+  return {
+    title: defaults ? (first ? 'Your skills' : 'Default skills') : 'Skills',
+    live: false,
+    keys: () => (st.view ? [['↑↓', 'scroll'], ['space', st.list[st.row]?.on ? 'turn off' : 'turn on'], ['esc', 'back']]
+      : [['↑↓', 'move'], ['space', 'on/off'], ['enter', 'read it'], ['a', 'add from a folder or git'], ...(defaults ? [] : [['d', 'add my defaults']]), ['esc', first ? 'next' : 'back']]),
+    onKey(key, a) {
+      const s = st.list[st.row];
+      if (st.view) {
+        if (key === '\u001b' || key === '\r' || key === 'q') st.view = null;
+        else if (key === '\u001b[A' || key === 'k') st.scroll = Math.max(0, st.scroll - 1);
+        else if (key === '\u001b[B' || key === 'j') st.scroll++;
+        else if (key === ' ' && s) { toggle(a, s); }
+        return true;
+      }
+      if (key === '\u001b[A' || key === 'k') st.row = (st.row - 1 + st.list.length) % Math.max(1, st.list.length);
+      else if (key === '\u001b[B' || key === 'j') st.row = (st.row + 1) % Math.max(1, st.list.length);
+      else if (key === ' ' && s) toggle(a, s);
+      else if (key === '\r' && s) { st.view = s; st.scroll = 0; }
+      else if (key === 'a') addFrom(a);
+      else if (key === 'd' && !defaults) {
+        const want = st.list.filter((x) => st.cfg.has(x.name) && !x.on);
+        if (!want.length) return a.say(a.T.muted(st.cfg.size ? 'Your default skills are already on.' : 'No default skills yet: pick them in Settings → Default skills.')), true;
+        for (const x of want) { try { enableSkill(a.cwd, x); } catch { /* skip */ } }
+        resync(a); refresh();
+        a.say(a.T.green(`✓ turned on ${want.map((x) => x.name).join(', ')}`));
+      } else if (key === '\u001b') { if (onDone) onDone(a); else a.pop(); }
+      return true;
+    },
+    render(a, W, H) {
+      const T = a.T;
+      const LW = W >= 100 ? Math.min(60, Math.floor(W * 0.5)) : W;
+      const on = st.list.filter((s) => s.on).length;
+      const intro = defaults
+        ? (first ? 'Skills teach an agent one kind of job: a review checklist, test-first, a debugging routine. Pick the ones you want suggested in every project. You can skip this; nothing is used unless you turn it on.' : 'The skills suggested for every new project (press d in a project\'s Skills to add them).')
+        : 'Skills teach every agent in this project one kind of job. On means: copied to .claude/skills and .agents/skills (Claude Code, Codex, OpenCode read them), listed in every agent file, and the lead tells members which to follow.';
+      const lines = [...para(T, intro, LW - 4), ''];
+      const rowAt = [];
+      let group = null;
+      st.list.forEach((s, i) => {
+        const g = groupOf(s);
+        if (g !== group) { if (group) lines.push(''); lines.push(T.bold(g)); group = g; }
+        rowAt[i] = lines.length;
+        const src = s.source === 'headagent' || s.source === 'project' ? '' : T.faint(` ${s.source}`);
+        lines.push(`${s.on ? T.green('◉') : T.faint('○')} ${pad(s.on ? T.bold(s.name) : s.name, 22)} ${T.muted(cut(s.description, Math.max(10, LW - 32)))}${src}`);
+      });
+      if (!st.list.length) lines.push(T.faint('No skills found. Press a to add some.'));
+      // Keep the pick in view.
+      const room = H - 2;
+      const pickLine = rowAt[st.row] ?? 0;
+      const start = lines.length > room ? Math.max(0, Math.min(pickLine - Math.floor(room / 2), lines.length - room)) : 0;
+      const leftBox = box(T, { title: T.bold(defaults ? (first ? 'Your skills' : 'Default skills') : 'Skills'), right: T.muted(first ? 'step 3 of 3' : `${on} on`), lines: lines.slice(start, start + room), width: LW, height: H, active: !st.view, selectRow: pickLine - start });
+      const s = st.view || st.list[st.row];
+      const body = s ? renderMarkdown(T, skillText(s).replace(/^---[\s\S]*?---\n/, ''), (W >= 100 ? W - LW - 1 : W) - 4) : [];
+      const head = s ? [`${s.on ? T.green('◉ on') : T.faint('○ off')}  ${T.muted(s.source === 'headagent' ? 'from headagent\'s library' : s.source === 'project' ? 'in .headagent/skills' : `from ${s.source}`)}${s.files > 1 ? T.muted(` · ${s.files} files`) : ''}`, ''] : [];
+      if (st.view) {
+        const room2 = H - 2 - head.length;
+        st.scroll = Math.min(st.scroll, Math.max(0, body.length - room2));
+        return box(T, { title: T.bold(s.name), right: T.muted(`${st.scroll + 1}–${Math.min(body.length, st.scroll + room2)} of ${body.length}`), lines: [...head, ...body.slice(st.scroll, st.scroll + room2)], width: W, height: H, active: true });
+      }
+      if (W < 100) return leftBox;
+      return columns(leftBox, box(T, { title: s ? T.bold(s.name) : '', lines: [...head, ...body], width: W - LW - 1, height: H }), LW);
     },
   };
 }

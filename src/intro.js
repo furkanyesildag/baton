@@ -45,7 +45,7 @@ const easeOutBounce = (x) => {
  * The mark as MARK_H strings of MARK_W cells. headDy: the head's offset in pixel rows (0 = resting,
  * negative = above, clipped at the top). bodyRows: how many pixel rows of the body show, from the bottom.
  */
-export function markLines(T, { headDy = 0, bodyRows = BODY.length, headColor = PALETTE.accent } = {}) {
+export function markLines(T, { headDy = 0, bodyRows = BODY.length, headColor = PALETTE.brand } = {}) {
   const px = Array.from({ length: MARK_H * 2 }, () => Array(MARK_W).fill(null));
   BODY.forEach((row, i) => {
     if (i < BODY.length - bodyRows) return;
@@ -103,7 +103,7 @@ export function frameLines(t, { first = true, agents = [], version = '', width =
   const p = clamp((t - dropStart) / dropLen);
   const headDy = t < dropStart ? -9 : -7 * (1 - easeOutBounce(p));
   const glow = p >= 1 && t < dropStart + dropLen + (first ? 160 : 80);
-  const mark = markLines(T, { headDy, bodyRows, headColor: glow ? HEAD_BRIGHT : PALETTE.accent });
+  const mark = markLines(T, { headDy, bodyRows, headColor: glow ? HEAD_BRIGHT : PALETTE.brand });
 
   // Name, then tagline, typed with a little cursor.
   const nameT = clamp((t - 380) / 170); const tagT = clamp((t - 560) / 420);

@@ -11,6 +11,7 @@
     "bin",
     "src",
     "spec",
+    "skills",
     "llms.txt",
     "server.json",
     "README.md",

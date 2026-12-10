@@ -39,7 +39,11 @@ export function loadBundle(root) {
       return normalizeRule({ name: f.replace(/\.md$/, ''), ...data, body });
     });
   const memory = parseMemory(readText(bundlePath(root, 'memory.md')) || '');
-  return { root, manifest, context, rules, memory };
+  const skills = listDir(bundlePath(root, 'skills')).filter((d) => !d.startsWith('.')).sort().map((d) => {
+    const { data } = parseFrontmatter(readText(bundlePath(root, 'skills', d, 'SKILL.md')) || '');
+    return data.name ? { name: String(data.name), description: String(data.description || '') } : null;
+  }).filter(Boolean);
+  return { root, manifest, context, rules, memory, skills };
 }
 
 export function normalizeRule(r) {
@@ -152,6 +156,9 @@ export function renderUnified(bundle, { scoped = true, memory = true, filePath }
       : r.globs.length ? `\n\n_Applies to: ${r.globs.map((g) => `\`${g}\``).join(', ')}_`
         : '\n\n_Apply when relevant to the task._';
     parts.push(`## ${title}${scope}\n\n${demoteHeadings(r.body)}`);
+  }
+  if (bundle.skills?.length) {
+    parts.push('## Skills\n\nThis project has these skills. When a task matches one, read its SKILL.md first and follow it.\n\n' + bundle.skills.map((s) => `- **${s.name}**: ${s.description} (\`.agents/skills/${s.name}/SKILL.md\`)`).join('\n'));
   }
   if (memory && bundle.memory.length) {
     parts.push('## Project memory\n\n' + bundle.memory.map((m) => `- ${m.text}`).join('\n'));

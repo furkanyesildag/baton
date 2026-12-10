@@ -22,9 +22,12 @@ import { checkBundle, importFiles, initBundle, syncBundle } from './ops.js';
 import { agentLabel, listSessions, resolveSession } from './sessions/index.js';
 import { TARGETS, TARGET_IDS } from './targets.js';
 import { VERSION } from './version.js';
-import { theme } from './theme.js';
+import { applyLook, PALETTE, theme } from './theme.js';
 import { hasRemote, shipRun, teamChanges, findRun } from './ship.js';
 import { isGitRepo } from './worktree.js';
+
+// Your look (color theme and line style) for every screen, before anything is drawn.
+try { applyLook(loadConfig()?.look); } catch { /* defaults */ }
 
 const tty = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
 const T = theme(tty ? true : false);
@@ -34,7 +37,7 @@ const row = (cmd, desc, flags = '') => `  ${cmd.length > 32 ? `${T.accent(cmd)}\
 const group = (title, note = '') => `\n ${T.bold(title)}${note ? `  ${T.muted(note)}` : ''}`;
 
 const HELP = [
-  ` ${tty ? T.pill('headagent') : 'headagent'} ${T.muted(VERSION)}   ${T.bold('Put one coding agent in charge of the others.')}`,
+  ` ${tty ? T.pill('headagent', PALETTE.brand) : 'headagent'} ${T.muted(VERSION)}   ${T.bold('Put one coding agent in charge of the others.')}`,
   ` ${T.muted('Claude Code · Codex · Antigravity · OpenCode — one lead, one team, one terminal.')}`,
   group('Start here'),
   row('headagent', 'the app: start a team, watch runs, ship them, check your agents — press a number'),
@@ -526,12 +529,13 @@ const COMMANDS = {
   /** `headagent` alone: the intro (onboarding on the first run), then the interactive app. */
   async home(args, cwd) {
     if (loadConfig()?.animation === false) process.env.HEADAGENT_NO_ANIMATION = '1';
-    if (!loadConfig()) await runOnboarding();
+    const firstRun = !loadConfig();
+    if (firstRun) await runOnboarding();
     else await playIntro({ first: false, version: VERSION, roster: rosterOf(loadConfig()) });
     const { runApp } = await import('./app.js');
     const commands = { ...COMMANDS, team: (a, c) => COMMANDS.team({ ...a, fromApp: true }, c) };
     await runApp(cwd, {
-      commands, version: VERSION,
+      commands, version: VERSION, firstRun,
       readiness: async () => Object.fromEntries((await checkAgents({})).map((r) => [r.id, r])),
     });
   },
