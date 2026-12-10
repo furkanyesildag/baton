@@ -10,6 +10,7 @@ import { C, confirm, input, select } from './prompt.js';
 import { installedAgents } from './runners.js';
 import { autoAuditor, normalizeTeam, orgChart } from './team.js';
 import { isGitRepo } from './worktree.js';
+import { markLines, TAGLINE } from './intro.js';
 import { box, VENDORS } from './theme.js';
 import { loadConfig } from './config.js';
 import { readText, truncate, writeText } from './util/fs.js';
@@ -81,10 +82,17 @@ export async function startWizard(cwd, { goal: givenGoal, io = {}, config = load
   const width = Math.min((out.columns || 80) - 1, 92);
   let { pool, hidden } = agentPool(agents, config);
   if (header) {
-    out.write(`\n${box(T, { width, active: true, lines: [
-      `${T.depth ? T.pill('headagent') : 'headagent'}  ${T.bold('Put one coding agent in charge of the others.')}`,
-      `${T.muted('on this machine:')} ${agents.map((a) => T.fg(VENDORS[a.id] || '#D8DEE9')(a.label)).join(T.faint(' · '))}`,
-    ] }).join('\n')}\n`);
+    const mark = markLines(T, {});
+    const hero = [
+      `${T.bold(T.cream('headagent'))}`,
+      `${T.bold(TAGLINE)}`,
+      '',
+      `${T.muted('on this machine')}  ${agents.map((a) => T.fg(VENDORS[a.id] || '#D8DEE9')(a.label)).join(T.faint(' · '))}`,
+      '',
+      '',
+    ];
+    const lines = mark.map((m, i) => `  ${m}  ${hero[i] || ''}`.trimEnd());
+    out.write(`\n${lines.join('\n')}\n`);
   }
   // A list of agents with "Show all agents…" at the end while some are hidden; picking it shows them all.
   const pickAgents = async (title, opts = {}) => {
@@ -100,7 +108,10 @@ export async function startWizard(cwd, { goal: givenGoal, io = {}, config = load
       if (opts.multi) opts = { ...opts, picked: r.filter((x) => x !== SHOW_ALL) };
     }
   };
-  const step = (n, title) => `\n${T.accent(T.bold(`${n}`))}${T.faint('/6')}  ${T.bold(title)}`;
+  const step = (n, title) => {
+    const bar = `${T.accent('●'.repeat(n))}${T.faint('○'.repeat(6 - n))}`;
+    return `\n${T.muted(`STEP ${n}/6`)}  ${bar}  ${T.bold(title)}`;
+  };
 
   let goal = givenGoal;
   while (!goal) goal = await input(`${step(1, 'What should the team do?')}\n${C.accent('›')} `, io);
@@ -142,7 +153,13 @@ export async function startWizard(cwd, { goal: givenGoal, io = {}, config = load
     : false;
   const grill = await confirm('Let the lead ask you about the goal first, so nothing is guessed?', { def: true, ...io });
 
-  out.write(`${step(6, 'Your team')}\n${box(T, { width, title: T.muted(truncate(goal, width - 12)), lines: [...orgChart(team, manifest, T).split('\n'), '', T.muted(`worktrees ${worktrees ? T.green('on') : 'off'}  ·  questions first ${grill ? T.green('yes') : 'no'}`)] }).join('\n')}\n`);
+  const auditLine = team.auditor ? `${T.magenta('◎')} ${T.bold(team.auditor.name)}  ${T.vendor(team.auditor.agent, team.auditor.agent)}` : T.faint('no auditor');
+  const statusLine = [
+    `worktrees ${worktrees ? T.green('on') : 'off'}`,
+    `questions first ${grill ? T.green('yes') : 'no'}`,
+    auditLine,
+  ].join(T.faint('  ·  '));
+  out.write(`${step(6, 'Your team')}\n${box(T, { width, title: T.muted(truncate(goal, width - 12)), lines: [...orgChart(team, manifest, T).split('\n'), '', T.muted(statusLine), `${T.green('✓')} ${T.muted('ready — Enter to start')}`] }).join('\n')}\n`);
   if (!(await confirm('Start?', { def: true, ...io }))) return null;
 
   if (hasBundle(cwd) && await confirm('Save this team as the default for this repo (.headagent/headagent.json)?', { def: false, ...io })) saveDefaultTeam(cwd, def, audit, team);

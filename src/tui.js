@@ -120,9 +120,27 @@ export function steerTarget(snap, sel) {
   return { to: t.assignee, task: t.id };
 }
 
+/** Whom `r` would re-queue for this pick: a task (running, waiting, done or failed) or its assignee. Else null. */
+export function reviseTarget(snap, sel) {
+  const run = snap?.run;
+  if (!run || run.ended || !sel || snap.demo) return null;
+  if (sel.type === 'node') {
+    const mine = (run.tasks || []).filter((x) => x.assignee === sel.id);
+    if (!mine.length) return null;
+    const t = mine.find((x) => x.status === 'running') || mine.find((x) => x.status === 'waiting') || mine[mine.length - 1]; // else its latest task
+    return { to: sel.id, task: t.id };
+  }
+  if (sel.type === 'task') {
+    const t = (run.tasks || []).find((x) => x.id === sel.id);
+    if (!t) return null;
+    return { to: t.assignee, task: t.id };
+  }
+  return null;
+}
+
 /** The one-line message input that replaces the key bar while you write to an agent. */
 function composeBar(T, compose, W) {
-  const head = ` ${T.accent('✉')} ${T.muted('to')} ${T.bold(compose.to)}${compose.task ? T.muted(` on ${compose.task}`) : ''} ${T.accent('›')} `;
+  const head = ` ${T.accent(compose.revise ? '↺' : '✉')} ${T.muted(compose.revise ? 'revise' : 'to')} ${T.bold(compose.to)}${compose.task ? T.muted(` on ${compose.task}`) : ''} ${T.accent('›')} `;
   const keys = `${T.accent(T.bold('⏎'))} ${T.muted('send')}${T.faint('  ·  ')}${T.accent(T.bold('esc'))} ${T.muted('cancel')} `;
   const room = Math.max(8, W - vlen(head) - vlen(keys) - 2);
   const chars = [...compose.text];
@@ -279,18 +297,19 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
       : run.status === 'audit-rejected' ? T.red('The auditor rejected the result: see the report.') : T.yellow(`Run ${run.status}.`)
     : '';
   const canSteer = interactive && steer && steerTarget(snap, sel);
+  const canRevise = interactive && steer && reviseTarget(snap, sel);
   const keys = interactive && run
-    ? [['↑↓', 'select'], ['⏎', 'open'], ...(canSteer ? [['m', 'message']] : []), ...(run.brief ? [['b', 'brief']] : []), ['q', 'quit']]
+    ? [['↑↓', 'select'], ['⏎', 'open'], ...(canSteer ? [['m', 'message']] : []), ...(canRevise ? [['r', 'revise']] : []), ...(run.brief ? [['b', 'brief']] : []), ['q', 'quit']]
     : [['q', 'quit'], ...(run ? [] : [['headagent', 'start a team']])];
   const bar = compose ? composeBar(T, compose, W) : keyBar(T, keys, notice || endMsg || (run ? T.faint(run.ended ? 'report in .headagent/runs/' : 'headagent log -f for every message') : ''), W);
   return [header, ...body.slice(0, bodyH), bar].map((l) => cut(l, W)).join('\n');
 }
 
 /** Keys in the live dashboard → next view state. Pure, for tests. */
-export function dashKey(state, key, count, tabs = 1, target = null) {
+export function dashKey(state, key, count, tabs = 1, target = null, revise = null) {
   const s = { tab: 0, ...state };
   delete s.send;
-  // Writing a message to an agent (m): the keys are text until Enter sends it or Esc cancels.
+  // Writing a message to an agent (m) or a revision (r): the keys are text until Enter sends it or Esc cancels.
   if (s.compose) {
     if (key === '\u001b' || key === '\u0003') return { ...s, compose: null };
     if (key.startsWith('\u001b')) return s; // arrows and other escape sequences
@@ -305,12 +324,13 @@ export function dashKey(state, key, count, tabs = 1, target = null) {
     }
     if (!submit) return { ...s, compose: { ...s.compose, text } };
     const msg = text.trim();
-    return msg ? { ...s, compose: null, send: { to: s.compose.to, task: s.compose.task, text: msg } } : { ...s, compose: null };
+    return msg ? { ...s, compose: null, send: { to: s.compose.to, task: s.compose.task, text: msg, ...(s.compose.revise ? { revise: true } : {}) } } : { ...s, compose: null };
   }
   const up = key === '\u001b[A' || key === 'k';
   const down = key === '\u001b[B' || key === 'j';
   if (key === 'q' || key === '\u0003') return { ...s, quit: true };
   if (key === 'm' && target) return { ...s, compose: { to: target.to, task: target.task || null, text: '' } };
+  if (key === 'r' && revise) return { ...s, compose: { to: revise.to, task: revise.task || null, text: '', revise: true } };
   if (s.view === 'main') {
     if (key === '\u001b') return { ...s, quit: true };
     if (!count) return s;
@@ -427,7 +447,7 @@ export function renderDetail(snap, sel, { width = 100, height = 34, color = true
         body.push(...(t.prompt ? wrapText(t.prompt, IW, '').map((l) => md(T, l)) : [T.muted('(not recorded)')]));
         if (t.steers?.length) {
           heading('Steering', `messages that reached ${t.assignee} while it worked`);
-          for (const s of t.steers) body.push(...wrapText(`✉ ${s.from}: ${s.text}`, IW, '').map((l) => T.accent(l)), T.faint(`  ${new Date(s.at).toLocaleTimeString([], { hour12: false })} · ${s.how === 'resume' ? 'resumed its session' : 'restarted with it (no session to resume)'}`));
+          for (const s of t.steers) body.push(...wrapText(`${s.revise ? '↺' : '✉'} ${s.from}: ${s.text}`, IW, '').map((l) => T.accent(l)), T.faint(`  ${new Date(s.at).toLocaleTimeString([], { hour12: false })} · ${s.how === 'revise' ? 're-queued for a revision' : s.how === 'resume' ? 'resumed its session' : 'restarted with it (no session to resume)'}`));
         }
         if (t.result) { heading('Report', `${t.assignee}'s answer`); body.push(...wrapText(t.result, IW, '').map((l) => md(T, l))); }
         if (t.merge) { heading('Worktree'); body.push(...wrapText(t.merge, IW, '')); }
@@ -447,7 +467,7 @@ export function renderDetail(snap, sel, { width = 100, height = 34, color = true
   const lines = [...(tabBar ? [tabBar, T.faint('─'.repeat(IW))] : []), ...page];
   const scrollInfo = body.length > room ? T.muted(`${top + 1}–${Math.min(body.length, top + room)} of ${body.length}`) : '';
   const panel = box(T, { title, right, lines, width: W, height: H - 1, active: true });
-  const keys = [['esc', 'back'], ...(tabs.length > 1 ? [['tab', 'switch tab']] : []), ['↑↓', 'scroll'], ...(steer && view === 'detail' && steerTarget(snap, sel) ? [['m', 'message']] : []), ['q', 'quit']];
+  const keys = [['esc', 'back'], ...(tabs.length > 1 ? [['tab', 'switch tab']] : []), ['↑↓', 'scroll'], ...(steer && view === 'detail' && steerTarget(snap, sel) ? [['m', 'message']] : []), ...(steer && view === 'detail' && reviseTarget(snap, sel) ? [['r', 'revise']] : []), ['q', 'quit']];
   return [...panel, compose ? composeBar(T, compose, W) : keyBar(T, keys, notice || scrollInfo, W)].map((l) => cut(l, W)).join('\n');
 }
 
@@ -492,11 +512,16 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
     const sel = current && ui.selected >= 0 ? selectables(current)[ui.selected] : null;
     // steer: a live run you can message (m); never a replay or the demo.
     const target = steer && current?.root && ui.view !== 'brief' ? steerTarget(current, sel) : null;
-    ui = dashKey(ui, String(k), current ? selectables(current).length : 0, detailTabs(sel, ui.view).length, target);
+    const revise = steer && current?.root && ui.view !== 'brief' ? reviseTarget(current, sel) : null;
+    ui = dashKey(ui, String(k), current ? selectables(current).length : 0, detailTabs(sel, ui.view).length, target, revise);
     if (ui.send) {
       try {
-        const r = postSteer(current.root, { to: ui.send.to, text: ui.send.text, from, runId: current.run?.id });
-        notice = { text: T.green(`✉ sent to ${ui.send.to}${r.busy ? ': it takes it in and carries on' : `, but it is ${r.node.status} now`}`), until: Date.now() + 5000 };
+        const r = postSteer(current.root, { to: ui.send.to, text: ui.send.text, from, runId: current.run?.id, revise: ui.send.revise });
+        const label = ui.send.revise ? 're-queued' : 'sent';
+        const note = ui.send.revise
+          ? (r.task ? ': it re-plans and runs again with your message as the revision' : ': no task for that agent right now, nothing will change')
+          : (r.busy ? ': it takes it in and carries on' : `, but it is ${r.node.status} now`);
+        notice = { text: T.green(`${ui.send.revise ? '↺' : '✉'} ${label} to ${ui.send.to}${note}`), until: Date.now() + 5000 };
       } catch (e) { notice = { text: T.red(`not sent: ${e.message}`), until: Date.now() + 6000 }; }
       delete ui.send;
     }

@@ -9,7 +9,7 @@ import { newManifest, saveBundle } from '../src/bundle.js';
 import { latestRun, postSteer, readLog, sleep, updateRun } from '../src/bus.js';
 import { RUNNERS, activityOf, getRunner, resumePromptFor, runAgent, runSteerable, sessionOf, steerMarker, steerPrompt } from '../src/runners.js';
 import { normalizeTeam, runTeam } from '../src/team.js';
-import { dashKey, liveDashboard, renderDashboard, renderDetail, snapshot, steerTarget, stripAnsi } from '../src/tui.js';
+import { dashKey, liveDashboard, renderDashboard, renderDetail, reviseTarget, snapshot, steerTarget, stripAnsi } from '../src/tui.js';
 import { EventEmitter } from 'node:events';
 import { TOOLS, callTool } from '../src/mcp.js';
 
@@ -318,4 +318,96 @@ test('live dashboard: pick a working member, press m, type, Enter posts the stee
   await live;
   const m = readLog(root).find((x) => x.kind === 'steer');
   assert.deepEqual([m.from, m.to, m.text, m.data], ['human', 'builder', 'add a summary', { run: 'live-1', task: 'T1' }]);
+});
+
+test('runSteerable: a revise steer re-queues instead of resuming', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'headagent-steerable-'));
+  const manifest = { agents: { f: { command: [process.execPath, FAKE, 'f', '{prompt}'], resume: [process.execPath, FAKE, 'f', '--resume={session}', '{prompt}'], output: 'json:result' } } };
+  const queue = [];
+  const seen = [];
+  const t0 = Date.now();
+  setTimeout(() => queue.push({ seq: 42, from: 'human', text: 'also add a summary', data: { revise: true } }), 400);
+  const r = await runSteerable('f', 'task FAKE_SLOW 8000', { cwd: dir, manifest }, {
+    pollMs: 50, nextSteers: () => queue.splice(0), onSteer: (e) => seen.push(e),
+  });
+  assert.ok(Date.now() - t0 < 7000, 'the slow first run was cut short');
+  assert.equal(r.requeued, true);
+  assert.deepEqual(r.requeuedSeqs, [42]);
+  assert.deepEqual(r.steers.map((s) => [s.from, s.how, s.revise]), [['human', 'revise', true]]);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].how, 'revise');
+  assert.ok(!/^resumed fake-f-/.test(String(r.output)), 'the CLI was stopped, not resumed');
+});
+
+test('postSteer: revise finds the non-running task and marks the message', () => {
+  const { root } = repo();
+  const now = new Date().toISOString();
+  updateRun(root, 'rev-1', (r) => Object.assign(r, {
+    kind: 'team', goal: 'G', status: 'running', started: now, ended: null, round: 1, rounds: 1, costUsd: 0,
+    nodes: { builder: { name: 'builder', agent: 'beta', label: 'beta', depth: 1, parent: 'lead', last: true, prefix: '', status: 'done', mode: 'write' } },
+    order: ['builder'],
+    tasks: [{ id: 'T1', key: 't1', title: 'Build', assignee: 'builder', status: 'done', mode: 'write', dependsOn: [], startedAt: now }],
+  }));
+  const r = postSteer(root, { to: 'builder', text: 'also add a summary', revise: true });
+  assert.equal(r.revise, true);
+  assert.equal(r.task.id, 'T1', 'a done task is still re-revisable');
+  const msg = readLog(root).find((m) => m.kind === 'steer' && m.text === 'also add a summary');
+  assert.equal(msg.data.revise, true);
+  assert.equal(msg.data.task, 'T1');
+  const r2 = postSteer(root, { to: 'builder', text: 'hello?' });
+  assert.equal(r2.task, null, 'a plain steer finds no task when the agent is not busy');
+  assert.equal(r2.busy, false);
+});
+
+test('dashboard: r on a done task composes a revise line; Enter sends it with revise: true', () => {
+  const run = {
+    id: 'r1', goal: 'G', status: 'running', started: new Date().toISOString(), ended: null, round: 1, rounds: 1, costUsd: 0,
+    nodes: {
+      lead: { name: 'lead', agent: 'claude', label: 'Claude Code', depth: 0, parent: null, last: true, prefix: '', status: 'supervising', mode: 'read' },
+      builder: { name: 'builder', agent: 'codex', label: 'Codex CLI', depth: 1, parent: 'lead', last: true, prefix: '', status: 'done', mode: 'write' },
+    },
+    order: ['lead', 'builder'],
+    tasks: [{ id: 'T1', key: 't1', title: 'Build', assignee: 'builder', status: 'done', mode: 'write', dependsOn: [], startedAt: new Date().toISOString() }],
+  };
+  const snap = { run, root: '/x', messages: [] };
+  assert.deepEqual(reviseTarget(snap, { type: 'node', id: 'builder' }), { to: 'builder', task: 'T1' });
+  assert.deepEqual(reviseTarget(snap, { type: 'task', id: 'T1' }), { to: 'builder', task: 'T1' });
+  assert.equal(reviseTarget({ ...snap, run: { ...run, ended: new Date().toISOString() } }, { type: 'node', id: 'builder' }), null);
+  const revise = reviseTarget(snap, { type: 'node', id: 'builder' });
+  let s = dashKey({ view: 'main', selected: 1, scroll: 0 }, 'r', 2, 1, null, revise);
+  assert.deepEqual(s.compose, { to: 'builder', task: 'T1', text: '', revise: true });
+  for (const k of ['a', 's', 'k']) s = dashKey(s, k, 2, 1, null, revise);
+  s = dashKey(s, '\r', 2, 1, null, revise);
+  assert.deepEqual(s.send, { to: 'builder', task: 'T1', text: 'ask', revise: true });
+  assert.equal(s.compose, null);
+  const bar = stripAnsi(renderDashboard(snap, { width: 120, height: 30, color: false, selected: 1, interactive: true, steer: true, compose: { to: 'builder', task: 'T1', text: 'ask', revise: true } })).split('\n').at(-1);
+  assert.match(bar, /↺ revise builder on T1 › ask/);
+});
+
+test('team run: a revise steer re-queues the task and re-runs it', async () => {
+  const { root, put } = repo();
+  put('plan.json', { tasks: [{ id: 't1', title: 'Write notes', assignee: 'builder', mode: 'write', prompt: 'Write notes. FAKE_SLOW 6000' }] });
+  const team = normalizeTeam({ lead: 'alpha', members: ['builder=beta'] });
+  const job = runTeam(root, { goal: 'Notes', team, rounds: 0 });
+  await until(() => latestRun(root)?.nodes?.builder?.status === 'working');
+  await sleep(300);
+  postSteer(root, { to: 'builder', text: 'also add a summary', revise: true });
+  const res = await job;
+  assert.equal(res.tasks[0].status, 'done', 'the re-run finished');
+  assert.equal(res.tasks[0].requeues, 1);
+  assert.ok(res.tasks[0].steers.some((s) => s.revise), 'the revise steer is recorded');
+  assert.match(res.tasks[0].prompt, /<revision>/, 'the revision note is added to the prompt');
+});
+
+test('headagent steer --revise: re-queues the task', async () => {
+  const { root, put } = repo();
+  put('plan.json', { tasks: [{ id: 't1', title: 'Quick', assignee: 'builder', mode: 'write', prompt: 'Quick. FAKE_SLOW 6000' }] });
+  const job = runTeam(root, { goal: 'Quick', team: normalizeTeam({ lead: 'alpha', members: ['builder=beta'] }), rounds: 0 });
+  await until(() => latestRun(root)?.nodes?.builder?.status === 'working');
+  await sleep(300);
+  const out = spawnSync(process.execPath, [BIN, 'steer', 'builder', 'also add a summary', '--revise'], { cwd: root, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1' } });
+  assert.equal(out.status, 0, out.stderr);
+  assert.match(out.stdout, /re-queued|re-queue/i);
+  const res = await job;
+  assert.ok(res.tasks[0].requeues >= 1, 'the task was re-queued and re-run');
 });

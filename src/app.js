@@ -380,8 +380,16 @@ export function homeScreen() {
 function previewStart(app, w) {
   const { T } = app;
   const agents = (app.data.agents() || []).filter((a) => a.installed);
+  const steps = [
+    ['goal', 'type what you want'],
+    ['lead', 'plans, assigns and reviews'],
+    ['team', 'who builds it'],
+    ['auditor', 'a second opinion on the lead'],
+    ['options', 'worktrees · questions first'],
+    ['go', 'the lead asks, then plans'],
+  ];
   return [
-    `${T.accent('1')} ${T.muted('goal')}  ${T.accent('2')} ${T.muted('lead')}  ${T.accent('3')} ${T.muted('team')}  ${T.accent('4')} ${T.muted('auditor')}  ${T.accent('5')} ${T.muted('options')}  ${T.accent('6')} ${T.muted('go')}`,
+    ...steps.map(([label, hint], i) => `  ${T.accent(`${i + 1}`)}  ${T.bold(label)}  ${T.muted(hint)}`),
     '',
     T.bold('On this machine'),
     ...agents.map((a) => `  ${T.green('●')} ${T.fg(VENDORS[a.id] || PALETTE.text)(a.label)}`),

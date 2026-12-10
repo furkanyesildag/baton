@@ -91,13 +91,14 @@ export const TOOLS = [
   },
   {
     name: 'headagent_steer',
-    description: 'Steer an agent of a running headagent team while it works (e.g. the user wants to add or change something mid-task): its CLI is stopped, the same session is resumed with your message, and it carries on with its task. Works for members on a task, and for the lead while it plans or reviews. Agent names are the ones in the run (see `headagent top`).',
+    description: 'Steer an agent of a running headagent team while it works (e.g. the user wants to add or change something mid-task): its CLI is stopped, the same session is resumed with your message, and it carries on with its task. Works for members on a task, and for the lead while it plans or reviews. Agent names are the ones in the run (see `headagent top`). Pass revise=true to re-queue the task instead: its task is stopped, re-queued and re-run with your message as the revision note.',
     inputSchema: {
       type: 'object',
       properties: {
         agent: str('Name of the agent in the run, e.g. "backend".'),
         message: str('What it should take into account.'),
         run: str('Run id; omit for the active (or latest) run.'),
+        revise: { type: 'boolean', description: 'True to re-queue the task (it is re-run with your message as the revision). Default false: steer it mid-task.' },
       },
       required: ['agent', 'message'],
     },
@@ -328,7 +329,12 @@ export async function callTool(name, args = {}, ctx = {}) {
       return text(`Sent #${m.seq} to ${m.to}.`);
     }
     case 'headagent_steer': {
-      const r = postSteer(cwd, { to: args.agent, text: args.message, from: me(), runId: args.run });
+      const r = postSteer(cwd, { to: args.agent, text: args.message, from: me(), runId: args.run, revise: Boolean(args.revise) });
+      if (r.revise) {
+        return text(r.task
+          ? `Revise #${r.msg.seq} posted for ${args.agent} (on ${r.task.id}) in run ${r.run.id}: its task will be stopped, re-queued and re-run with your message as the revision.`
+          : `Revise #${r.msg.seq} posted for ${args.agent} in run ${r.run.id}, but it has no task right now: a revision needs a task to re-queue.`);
+      }
       return text(r.busy
         ? `Steer #${r.msg.seq} posted for ${args.agent}${r.task ? ` (on ${r.task.id})` : ''} in run ${r.run.id}: it will be stopped, get your message and carry on in the same session.`
         : `Steer #${r.msg.seq} posted, but ${args.agent} is ${r.node.status || 'idle'} right now: a steer only reaches an agent while it works. Use headagent_send for a regular message.`);

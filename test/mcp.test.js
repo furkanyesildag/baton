@@ -10,7 +10,9 @@ const BIN = fileURLToPath(new URL('../bin/headagent.js', import.meta.url));
 
 function rpc(cwd, messages) {
   return new Promise((resolve, reject) => {
-    const p = spawn(process.execPath, [BIN, 'mcp'], { cwd, env: { ...process.env, CLAUDE_CONFIG_DIR: join(cwd, '.noclaude'), CODEX_HOME: join(cwd, '.nocodex') } });
+    const clean = { ...process.env };
+    for (const k of Object.keys(clean)) if (k.startsWith('HEADAGENT_')) delete clean[k];
+    const p = spawn(process.execPath, [BIN, 'mcp'], { cwd, env: { ...clean, CLAUDE_CONFIG_DIR: join(cwd, '.noclaude'), CODEX_HOME: join(cwd, '.nocodex') } });
     let out = '';
     p.stdout.on('data', (d) => { out += d; });
     p.on('error', reject);

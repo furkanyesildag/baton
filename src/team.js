@@ -356,7 +356,20 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
   if (worktrees && !iso) send(root, { from: 'headagent', to: '*', kind: 'status', text: 'Worktrees were requested, but this folder is not a git repository: writers will run one at a time.', data: { run: runId } });
   if (iso) updateRun(root, runId, (r) => { r.worktrees = true; });
 
-  let result = await leadLoop(root, { goal: fullGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso });
+  let runGoal = fullGoal;
+  let result = await leadLoop(root, { goal: runGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso });
+  // The lead can be asked to revise: it re-plans (with the revision note) and the work runs again,
+  // bounded so a loop of revisions cannot spin forever.
+  let leadRequeues = 0;
+  while (result.requeued && leadRequeues < 3) {
+    leadRequeues += 1;
+    const notes = (result.steers || []).filter((s) => s.revise).map((s) => `- ${s.from}: ${s.text}`).join('\n');
+    runGoal = `${fullGoal}\n\n<revision>\nThe human asked for a revision of this run:\n${notes}\n</revision>`;
+    result = await leadLoop(root, { goal: runGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso });
+  }
+  if (result.requeued) {
+    result = { ...result, status: 'failed', review: `The lead was re-queued more than 3 times already.\n\n${result.review || ''}` };
+  }
   let audit = null;
   if (lead.auditor && result.status !== 'failed') {
     const allTasks = [...result.tasks];
@@ -368,7 +381,17 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
       // Back to the lead: plan and run follow-ups for the auditor's points, then audit again.
       const followGoal = `${fullGoal}\n\nThe team already worked on this goal (see the repository and its uncommitted changes). An independent auditor (${lead.auditor.name}) rejected the result:\n\n<auditor-findings>\n${truncate(audit.output, 4000)}\n</auditor-findings>\n\nPlan ONLY the follow-up tasks needed to address every finding.`;
       send(root, { from: lead.auditor.name, to: lead.name, kind: 'audit', text: `Sending the result back to ${lead.name} with ${audit.findings} finding(s).` });
-      const again = await leadLoop(root, { goal: followGoal, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `a${i + 1}`, iso });
+      let followGoal2 = followGoal;
+      let again = await leadLoop(root, { goal: followGoal2, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `a${i + 1}`, iso });
+      // A revise during the follow-up: the lead re-plans and runs again (bounded).
+      let againRequeues = 0;
+      while (again.requeued && againRequeues < 3) {
+        againRequeues += 1;
+        const notes = (again.steers || []).filter((s) => s.revise).map((s) => `- ${s.from}: ${s.text}`).join('\n');
+        followGoal2 = `${followGoal}\n\n<revision>\nThe human asked for a revision of this follow-up:\n${notes}\n</revision>`;
+        again = await leadLoop(root, { goal: followGoal2, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `a${i + 1}`, iso });
+      }
+      if (again.requeued) again = { ...again, status: 'failed' };
       allTasks.push(...again.tasks);
       result = { ...again, tasks: allTasks, review: again.review };
       if (again.status === 'failed') break;
@@ -411,6 +434,13 @@ async function runAudit(root, { goal, lead, tasks, review, manifest, runId, emit
   const r = await steerableRun(root, { runId, node: a, sink, emit }, auditPrompt({ goal, lead, tasks, review, manifest, auditor: a }), {
     cwd: root, mode: 'check', timeoutMs, manifest, from: 'headagent', model: a.model, name: a.name,
   });
+  if (r.requeued) {
+    // A revise steer reached the auditor: there is no task to re-queue, so treat the audit as failed.
+    setNode(root, runId, a.name, { status: 'failed', task: 'failed: re-queued mid-audit' });
+    updateRun(root, runId, (r2) => { if (r2.audit) r2.audit.status = 'failed'; });
+    emit({ type: 'audit', phase: 'end', auditor: a.name, verdict: null, ok: false });
+    return { ok: false, verdict: null, findings: 0, output: 'audit aborted: the human asked for a revision', auditor: a.name };
+  }
   const verdict = r.ok ? verdictOf(r.output) : null;
   const findings = (String(r.output || '').match(/^\s*\d+[.)]\s/gm) || []).length;
   setNode(root, runId, a.name, { status: !r.ok ? 'failed' : 'done', task: !r.ok ? `failed: ${truncate(r.error, 80)}` : `verdict ${verdict || 'none'}${verdict === 'CHANGES' ? `, ${findings} finding(s)` : ''}` }, r.usage || { costUsd: 0 });
@@ -452,16 +482,16 @@ async function steerableRun(root, { runId, node, sink, emit, task, sync }, promp
     pollMs: STEER_POLL_MS(),
     onSteer({ steers, how }) {
       const at = new Date().toISOString();
-      const recs = steers.map((s) => ({ from: s.from || 'human', text: s.text, at, how }));
+      const recs = steers.map((s) => ({ from: s.from || 'human', text: s.text, at, how, revise: Boolean(s.data?.revise) }));
       for (const s of recs) sink.write(steerMarker(s));
       if (task) { task.steers = [...(task.steers || []), ...recs]; sync?.(); }
       updateRun(root, runId, (r) => {
         const n = r.nodes?.[node.name];
         if (n) n.steers = [...(n.steers || []), ...recs].slice(-20);
       });
-      const what = how === 'resume' ? 'stopped it and resumed its session with the message' : 'it had no session to resume yet (or its CLI cannot resume), so it was restarted with the message';
+      const what = how === 'revise' ? 'was stopped, re-queued and re-run with the message' : how === 'resume' ? 'stopped it and resumed its session with the message' : 'it had no session to resume yet (or its CLI cannot resume), so it was restarted with the message';
       try {
-        send(root, { from: 'headagent', to: steers[0]?.from || '*', kind: 'status', text: `Steered ${node.name}${task?.busId ? ` on ${task.busId}` : ''}: ${what}.`, data: { run: runId, steer: true, agent: node.name, task: task?.busId, how } });
+        send(root, { from: 'headagent', to: steers[0]?.from || '*', kind: 'status', text: `Steered ${node.name}${task?.busId ? ` on ${task.busId}` : ''}: ${what}.`, data: { run: runId, steer: true, revise: how === 'revise', agent: node.name, task: task?.busId, how } });
       } catch { /* the bus is best-effort here */ }
       emit?.({ type: 'steer', agent: node.name, task: task?.busId, how, steers: recs });
     },
@@ -492,12 +522,14 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
     if (top) updateRun(root, runId, (r) => { r.status = status; });
     emit({ type: 'lead', lead: lead.name, status });
     const r = await steerableRun(root, { runId, node: lead, sink, emit }, prompt, { cwd: root, mode, timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name });
+    if (r.requeued) return r; // the lead was re-queued: nothing else may happen
     setNode(root, runId, lead.name, { status: r.ok ? 'idle' : 'failed', task: r.ok ? null : `failed: ${truncate(r.error, 80)}` }, r.usage || { costUsd: 0 });
     return r;
   };
 
   // 1. plan
   const planned = await runLead('planning', 'splitting the goal into tasks', planPrompt({ goal, lead, manifest, iso }));
+  if (planned.requeued) return { requeued: true, status: 'requeued', tasks: [], review: planned.output || '', plan: null, steers: planned.steers, requeuedSeqs: planned.requeuedSeqs };
   if (!planned.ok) return { status: 'failed', tasks: [], review: `Lead ${lead.name} failed to plan: ${planned.error}`, plan: null };
   let plan = parsePlan(planned.output, lead);
   if (plan && keyPrefix) plan = plan.map((t) => ({ ...t, key: `${keyPrefix}${t.key}`, dependsOn: t.dependsOn.map((d) => `${keyPrefix}${d}`) }));
@@ -518,6 +550,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
     all.push(...tasks);
     // 3. review
     const rv = await runLead('reviewing', `reviewing round ${round}`, reviewPrompt({ goal, lead, tasks: all, round, rounds, manifest }), 'check');
+    if (rv.requeued) return { requeued: true, status: 'requeued', tasks: all, review: '', plan, steers: rv.steers, requeuedSeqs: rv.requeuedSeqs };
     if (!rv.ok) { review = `Lead review failed: ${rv.error}`; status = 'failed'; break; }
     review = rv.output;
     const verdict = verdictOf(review);
@@ -564,9 +597,54 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
     if (mine.length) setNode(root, runId, m.name, { status: 'waiting', task: `${mine[0].busId} ${mine[0].title}` });
   }
 
+  const resetTask = (t) => {
+    t.status = 'waiting';
+    t.result = undefined;
+    t.error = undefined;
+    t.durationMs = undefined;
+    t.startedAt = undefined;
+    t.log = undefined;
+    t.merge = undefined;
+    t.patch = undefined;
+    t.isolated = undefined;
+  };
+  const requeueTask = (t, note, seqs) => {
+    t.requeuedSeqs = new Set([...(t.requeuedSeqs || []), ...(seqs || [])]);
+    t.requeues = (t.requeues || 0) + 1;
+    if (t.requeues > 3) {
+      t.status = 'failed';
+      t.error = `re-queued ${t.requeues - 1} times already`;
+      t.result = `FAILED: ${t.error}`;
+      syncTasks();
+      return t;
+    }
+    if (note) t.prompt = `${t.prompt}\n\n<revision>\n${note}\n</revision>`;
+    resetTask(t);
+    // Dependents already ran on the old result: put them back too (a running one finishes).
+    for (const d of tasks) {
+      if (!d.dependsOn.includes(t.key)) continue;
+      if (d.status === 'running') continue;
+      d.requeuedSeqs = new Set([...(d.requeuedSeqs || []), ...(seqs || [])]);
+      d.prompt = `${d.prompt}\n\n<revision>\n${t.busId} was re-queued for a revision:\n${truncate(note || '(see the revision on ' + t.busId + ')', 300)}\n</revision>`;
+      resetTask(d);
+    }
+    syncTasks();
+    return t;
+  };
   const running = new Map();
   const busy = new Set();
+  let reviseOffset = logOffset(root);
   for (;;) {
+    // A revise steer for a task that is not running (waiting/done/failed) re-queues it.
+    // A running task is handled by runTask itself (it aborts the CLI).
+    const rr = readLogFrom(root, reviseOffset);
+    reviseOffset = rr.offset;
+    for (const m of rr.messages) {
+      if (m.kind !== 'steer' || !m.data?.revise) continue;
+      const t = tasks.find((x) => x.assignee === m.to && x.status !== 'running' && !(x.requeuedSeqs || new Set()).has(m.seq));
+      if (!t) continue;
+      requeueTask(t, `The human asked for a revision of this task:\n- ${m.from}: ${m.text}`, [m.seq]);
+    }
     for (const t of tasks) {
       if (t.status === 'waiting' && t.dependsOn.some((d) => ['failed', 'skipped'].includes(byKey[d].status))) {
         t.status = 'skipped';
@@ -587,7 +665,7 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
       busy.add(t.assignee);
       t.status = 'running';
       t.startedAt = nowIso();
-      const p = runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit, rounds, depth, sync: syncTasks, iso })
+      const p = runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit, rounds, depth, sync: syncTasks, iso, requeueTask })
         .finally(() => { running.delete(t.key); busy.delete(t.assignee); syncTasks(); });
       running.set(t.key, p);
     }
@@ -598,7 +676,7 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
   return tasks;
 }
 
-async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit, rounds, depth, sync, iso = false }) {
+async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit, rounds, depth, sync, iso = false, requeueTask }) {
   const node = lead.members.find((m) => m.name === t.assignee);
   try { claimTask(root, node.name, t.busId); } catch { /* already claimed */ }
   setNode(root, runId, node.name, { status: 'working', task: `${t.busId} ${t.title}` });
@@ -612,6 +690,10 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
   if (node.members.length) {
     // Sub-team: this member leads its own team on the task.
     const sub = await leadLoop(root, { goal: `${t.title}\n\n${t.prompt}${depResults ? `\n\nContext:\n${depResults}` : ''}`, lead: node, rounds: Math.min(rounds, 1), timeoutMs, manifest, runId, emit, depth: depth + 1, iso });
+    if (sub.requeued) {
+      const notes = (sub.steers || []).filter((s) => s.revise).map((s) => `- ${s.from}: ${s.text}`).join('\n');
+      return requeueTask(t, `The human asked for a revision of this sub-team task:\n${notes}`, sub.requeuedSeqs);
+    }
     ok = !['failed'].includes(sub.status);
     output = `Sub-team ${node.name} finished: ${sub.status}\n\n${sub.review}`;
     error = ok ? undefined : sub.review;
@@ -635,6 +717,13 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
       // A read task may still run the tests to verify (check mode), but never edits.
       cwd: wt ? wt.path : root, busRoot: root, mode: t.mode === 'read' ? 'check' : t.mode, timeoutMs, manifest, from: lead.name, model: node.model, name: node.name,
     });
+    if (r.requeued) {
+      // The human asked for a revision: drop the worktree, release the files and put the task back.
+      if (wt) { try { removeWorktree(root, wt); } catch { /* ignore */ } }
+      try { releaseFiles(root, node.name); } catch { /* ignore */ }
+      const notes = (r.steers || []).filter((s) => s.revise).map((s) => `- ${s.from}: ${s.text}`).join('\n');
+      return requeueTask(t, `The human asked for a revision of this task:\n${notes}`, r.requeuedSeqs);
+    }
     ({ ok, output, error, usage } = r);
     if (base) {
       try {

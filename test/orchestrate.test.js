@@ -56,6 +56,9 @@ test('built-in runners use each CLI\'s headless flags', () => {
 });
 
 test('runAgent: success, child env, missing binary, failure, timeout, depth guard', async () => {
+  const savedDepth = process.env.HEADAGENT_DEPTH;
+  process.env.HEADAGENT_DEPTH = '0';
+  try {
   const { root } = team();
   const manifest = JSON.parse(readFileSync(join(root, '.headagent/headagent.json'), 'utf8'));
   const ok = await runAgent('alpha', 'hello', { cwd: root, manifest });
@@ -78,7 +81,8 @@ test('runAgent: success, child env, missing binary, failure, timeout, depth guar
   try {
     const deep = await runAgent('alpha', 'hi', { cwd: root, manifest });
     assert.match(deep.error, /nesting depth/);
-  } finally { delete process.env.HEADAGENT_DEPTH; }
+  } finally { process.env.HEADAGENT_DEPTH = '0'; }
+  } finally { if (savedDepth === undefined) delete process.env.HEADAGENT_DEPTH; else process.env.HEADAGENT_DEPTH = savedDepth; }
 });
 
 test('delegate + fanout log to the bus and run in parallel', async () => {
@@ -174,7 +178,9 @@ test('bus lock holds under concurrent writers (separate processes)', async () =>
 
 function mcp(cwd, messages, env = {}) {
   return new Promise((resolve, reject) => {
-    const p = spawn(process.execPath, [BIN, 'mcp'], { cwd, env: { ...process.env, ...env } });
+    const clean = { ...process.env };
+    for (const k of Object.keys(clean)) if (k.startsWith('HEADAGENT_')) delete clean[k];
+    const p = spawn(process.execPath, [BIN, 'mcp'], { cwd, env: { ...clean, ...env } });
     let out = '';
     p.stdout.on('data', (d) => { out += d; });
     p.on('error', reject);

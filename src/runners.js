@@ -626,10 +626,15 @@ export async function runSteerable(agent, prompt, opts = {}, { nextSteers = () =
       try { if (r.ok) caught = nextSteers() || []; } catch { caught = []; }
     }
     if (!caught.length) return { ...r, usage, session: session || undefined, steers: applied, durationMs: Date.now() - started };
-    const how = runner?.resumable && session ? 'resume' : 'restart';
+    const revise = caught.some((s) => s.data?.revise);
+    const how = revise ? 'revise' : runner?.resumable && session ? 'resume' : 'restart';
     const at = new Date().toISOString();
-    for (const s of caught) applied.push({ from: s.from || 'human', text: s.text, at, how });
+    for (const s of caught) applied.push({ from: s.from || 'human', text: s.text, at, how, revise: Boolean(s.data?.revise) });
     try { onSteer?.({ steers: caught, how, session }); } catch { /* UI only */ }
+    // A revise is not a resume: the task is re-queued, so no second segment of this CLI runs.
+    if (revise) {
+      return { ...r, usage, session: session || undefined, steers: applied, durationMs: Date.now() - started, requeued: true, requeuedSeqs: caught.map((s) => s.seq).filter(Boolean) };
+    }
     if (how === 'resume') { resume = session; current = resumePromptFor(caught); }
     else {
       // Start over with everything said so far; tell it what it had already reported.

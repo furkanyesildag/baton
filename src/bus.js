@@ -261,7 +261,7 @@ const BUSY = new Set(['working', 'planning', 'reviewing']);
  * Steer an agent of a team run while it works: post a 'steer' message the run picks up. It stops the
  * agent's CLI and resumes the same session with the message. Returns { msg, run, node, busy }.
  */
-export function postSteer(root, { to, text, from = 'human', runId } = {}) {
+export function postSteer(root, { to, text, from = 'human', runId, revise = false } = {}) {
   if (!to) throw new Error('Steer whom? Give an agent name from the run.');
   if (!text?.trim()) throw new Error('The steering message is empty.');
   const run = runId ? loadState(root).runs[runId] : latestRun(root);
@@ -269,9 +269,11 @@ export function postSteer(root, { to, text, from = 'human', runId } = {}) {
   if (run.ended) throw new Error(`Run ${run.id} has ended (${run.status}); there is nobody to steer.`);
   const node = run.nodes?.[to];
   if (!node) throw new Error(`No agent "${to}" in run ${run.id}. Agents: ${Object.keys(run.nodes || {}).join(', ')}`);
-  const task = (run.tasks || []).find((t) => t.assignee === to && t.status === 'running');
-  const msg = send(root, { from, to, kind: 'steer', text, data: { run: run.id, ...(task ? { task: task.id } : {}) } });
-  return { msg, run, node, task: task || null, busy: BUSY.has(node.status) };
+  // A revise is for any task of the agent, not only the one currently running.
+  const task = (run.tasks || []).find((t) => t.assignee === to && t.status === 'running')
+    || (revise ? (run.tasks || []).find((t) => t.assignee === to && t.status !== 'running') : null);
+  const msg = send(root, { from, to, kind: 'steer', text, data: { run: run.id, ...(task ? { task: task.id } : {}), ...(revise ? { revise: true } : {}) } });
+  return { msg, run, node, task: task || null, busy: BUSY.has(node.status), revise };
 }
 
 // ------------------------------------------------------------------ file leases

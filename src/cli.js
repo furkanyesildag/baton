@@ -42,7 +42,7 @@ const HELP = [
   row('headagent top', 'watch a run: org chart, tasks, live activity; ↑↓ + Enter to look inside, m to message a working agent', '--replay <run> · --demo · --once'),
   row('headagent team --demo', 'a simulated run, no agents or API calls needed'),
   row('headagent ship', 'commit a finished run (only the team\'s changes) to a new branch, switch to it', '--run <id> · --branch <name> · --stay · --push · --pr (push + draft PR via gh) · --force'),
-  row('headagent steer <agent> "<msg>"', 'tell an agent something while it works: it takes it in and carries on', '--run <id> · --as <name> · or press m on it in the dashboard'),
+  row('headagent steer <agent> "<msg>"', 'tell an agent something while it works: it takes it in and carries on', '--run <id> · --as <name> · --revise to re-queue its task · or press m / r in the dashboard'),
   group('Team runs', 'flags for headagent team'),
   row('--lead / --members', 'agent[@model][:role], e.g. codex@gpt-6-luna:backend; roles like review make a member read-only'),
   row('--audit <agent@model|auto>', 'an independent auditor from another vendor checks the lead\'s result', '--audit-rounds 1'),
@@ -82,7 +82,7 @@ const HELP = [
 
 function parseArgs(argv) {
   const args = { _: [] };
-  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees', 'no-grill', 'pr', 'push', 'stay', 'no-draft']);
+  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees', 'no-grill', 'pr', 'push', 'stay', 'no-draft', 'revise']);
   const optional = new Set(['branch']); // --branch alone, or --branch <name>
   const alias = { h: 'help', v: 'version', n: 'dry-run', f: 'follow' };
   for (let i = 0; i < argv.length; i++) {
@@ -372,7 +372,7 @@ const COMMANDS = {
       if (e.type === 'lead') console.log(`${cyan('◆')} ${bold(e.lead)} ${e.status}`);
       if (e.type === 'audit' && e.phase === 'start') console.log(`${cyan('◎')} ${bold(e.auditor)} auditing the lead's result${e.round > 1 ? ' again' : ''}`);
       if (e.type === 'audit' && e.phase === 'end') console.log(`${e.verdict === 'APPROVE' ? green('✓') : e.ok ? yellow('!') : red('✗')} ${bold(e.auditor)} ${e.verdict || (e.ok ? 'no verdict' : 'failed')}`);
-      if (e.type === 'steer') for (const s of e.steers) console.log(`${cyan('✉')} ${bold(e.agent)}${e.task ? dim(` ${e.task}`) : ''} ${dim(`${s.from}:`)} ${s.text} ${dim(e.how === 'resume' ? '(resumed its session)' : '(restarted with it)')}`);
+      if (e.type === 'steer') for (const s of e.steers) console.log(`${cyan(s.revise ? '↺' : '✉')} ${bold(e.agent)}${e.task ? dim(` ${e.task}`) : ''} ${dim(`${s.from}:`)} ${s.text} ${dim(s.revise ? '(re-queued for a revision)' : e.how === 'resume' ? '(resumed its session)' : '(restarted with it)')}`);
       if (e.type === 'task' && e.phase === 'start') console.log(`${cyan('▶')} ${e.task.busId} ${bold(e.member)} ${dim(`(${e.task.mode})`)} ${e.task.title}`);
       if (e.type === 'task' && e.phase === 'end') {
         console.log(`${e.task.status === 'done' ? green('✓') : red('✗')} ${e.task.busId} ${bold(e.member)} ${dim(`${Math.round((e.task.durationMs || 0) / 1000)}s`)}`);
@@ -459,9 +459,14 @@ const COMMANDS = {
 
   steer(args, cwd) {
     const [to, ...rest] = args._;
-    if (!to || !rest.length) throw new Error('Usage: headagent steer <agent> "<message>" [--run <id>] [--as <name>]');
-    const r = postSteer(cwd, { to, text: rest.join(' '), from: args.as || 'human', runId: args.run });
+    if (!to || !rest.length) throw new Error('Usage: headagent steer <agent> "<message>" [--run <id>] [--as <name>] [--revise]');
+    const r = postSteer(cwd, { to, text: rest.join(' '), from: args.as || 'human', runId: args.run, revise: Boolean(args.revise) });
     console.log(`${green('✓')} #${r.msg.seq} → ${bold(to)}${r.task ? dim(` on ${r.task.id}`) : ''} ${dim(`· run ${r.run.id}`)}`);
+    if (r.revise) {
+      if (r.task) console.log(dim(`  ${to}'s task ${r.task.id} will be re-queued with your message as the revision and re-run.`));
+      else console.log(`${yellow('!')} ${to} has no task right now; a revision needs a task for it to re-queue.`);
+      return;
+    }
     if (r.busy) console.log(dim(`  ${to} is stopped, gets your message, and carries on in the same session.`));
     else console.log(`${yellow('!')} ${to} is ${r.node.status || 'idle'} right now. A steer only reaches an agent while it works; for a regular message use ${cyan(`headagent send ${to} "…"`)}.`);
   },
@@ -616,16 +621,35 @@ function printShip(cwd, out) {
 async function offerShip(cwd, args, res, { interactive }) {
   const asked = args.branch || args.pr || args.push;
   let opts = null;
-  if (asked) {
-    if (!['approved', 'done'].includes(res.status)) {
-      console.log(`\n${yellow('!')} Not committing: the run ended ${bold(res.status)}. Check the changes, then ${cyan(`headagent ship --run ${res.runId} --force`)}.`);
+  const shippable = ['approved', 'done'].includes(res.status);
+  if (interactive && !asked) {
+    console.log('');
+    if (!shippable) {
+      console.log(`${yellow('!')} The run did not finish cleanly (${bold(res.status)}). Check the report, then ${cyan(`headagent ship --run ${res.runId} --force`)} to commit anyway.`);
       return;
     }
+    if (!(await askYes(`The run is ${bold(res.status)}. Approve this output?`, { def: true }))) {
+      console.log(dim('  Not approved. The changes are still in the working tree — review them, then commit yourself or re-run.'));
+      return;
+    }
+  } else if (asked && !shippable) {
+    console.log(`\n${yellow('!')} Not committing: the run ended ${bold(res.status)}. Check the changes, then ${cyan(`headagent ship --run ${res.runId} --force`)}.`);
+    return;
+  }
+  if (!shippable) return;
+  if (asked) {
     opts = shipOptions(args, { runId: res.runId });
-  } else if (interactive && res.status === 'approved' && isGitRepo(cwd)) {
+  } else if (interactive && isGitRepo(cwd)) {
     let files = [];
-    try { files = teamChanges(cwd, findRun(cwd, res.runId)).files; } catch { return; }
-    if (!files.length) return;
+    try { files = teamChanges(cwd, findRun(cwd, res.runId)).files; } catch (e) {
+      console.log(dim(`  Could not tell which files the team changed: ${e.message}`));
+      console.log(dim(`  Commit them yourself, or later: headagent ship --run ${res.runId}`));
+      return;
+    }
+    if (!files.length) {
+      console.log(dim('  Nothing changed — there is nothing to commit.'));
+      return;
+    }
     console.log('');
     if (!(await askYes(`Commit this to a new branch? ${dim(`(${files.length} file(s) the team changed)`)}`, { def: true }))) {
       console.log(dim(`  Left uncommitted. Later: headagent ship --run ${res.runId}`));
@@ -633,6 +657,9 @@ async function offerShip(cwd, args, res, { interactive }) {
     }
     const pr = hasRemote(cwd) && await askYes('Push it and open a draft pull request?', { def: false });
     opts = shipOptions(args, { runId: res.runId, push: pr, pr });
+  } else if (interactive) {
+    console.log(dim('  Not a git repository — nothing to commit.'));
+    return;
   }
   if (!opts) return;
   try {
