@@ -15,9 +15,9 @@ Local-first · zero dependencies · MCP server included · MIT
 
 [Quick start](#-quick-start) · [Teams](#-teams-one-lead-any-models) · [Orchestration](#-orchestration-agents-working-together) · [Agent bus](#-the-agent-bus) · [Handoffs](#-handoffs) · [Shared context](#-one-context-every-agent) · [MCP](#-mcp-server) · [Safety](#-safety-model) · [Examples](examples/) · [Spec](spec/HEADAGENT-SPEC.md) · [Website](https://furkanyesildag.github.io/headagent/)
 
-<img src="docs/assets/team-demo.svg" alt="headagent top: the org chart of an AI team on the left (lead Claude Fable 5.2, Codex, a Gemini sub-team with Antigravity and Claude Haiku, a Claude Sonnet reviewer), tasks and messages below it, and on the right what the picked agent is doing right now" width="100%">
+<img src="docs/assets/promo.gif" alt="A 46-second tour of headagent: the intro while Claude Code, Codex, Antigravity and OpenCode check in; the home menu; setting up a team (Claude Fable leads Codex, Antigravity and a local OpenCode model, with a Codex auditor); the lead's questions with recommended answers; the live dashboard; messaging a working agent; a task's instructions and activity; approving and shipping to a branch" width="100%">
 
-<sub><code>headagent team --demo</code>: the live dashboard with a mixed-vendor team. This one is <b>simulated</b> (no API calls), so you can try it without installing anything.<br>The same view during a real run is in <a href="#-verified-with-real-agents">Verified with real agents</a>.</sub>
+<sub>Every screen is headagent's own; the team run in the middle is the <b>simulated</b> demo (<code>headagent team --demo</code>, no API calls), so you can try it before installing anything. Real runs with real numbers are in <a href="#-verified-with-real-agents">Verified with real agents</a>. <a href="docs/assets/promo.mp4">MP4</a></sub>
 
 </div>
 
@@ -165,6 +165,8 @@ Keep your org in `.headagent/headagent.json` and run it with `headagent team "<g
 A member with its own `members` is a **sub-team**. It plans and reviews its part exactly the way the top lead does.
 
 ### `headagent top`: watch the org work
+
+<img src="docs/assets/team-demo.svg" alt="headagent top: the org chart of an AI team on the left, tasks and messages below it, and on the right what the picked agent is doing right now" width="100%">
 
 ```bash
 headagent top                 # live: org chart, status, current task, progress, file leases, messages, cost
