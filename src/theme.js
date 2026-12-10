@@ -104,8 +104,8 @@ export const padLeft = (s, w) => { const c = cut(s, w); return ' '.repeat(Math.m
 export function box(T, { title = '', right = '', lines = [], width, height, active = false, selectRow = -1 }) {
   const inner = Math.max(4, width - 4);
   const bc = active ? T.accent : T.border;
-  const head = title ? ` ${title} ` : '';
-  const tail = right ? ` ${right} ` : '';
+  const tail = right ? ` ${cut(right, Math.max(0, Math.floor(width / 2)))} ` : '';
+  const head = title ? ` ${cut(title, Math.max(1, width - 8 - vlen(tail)))} ` : ''; // long titles are cut, the corner stays
   const fill = Math.max(0, width - 2 - vlen(head) - vlen(tail) - 1);
   const top = `${bc('╭─')}${head}${bc('─'.repeat(fill))}${tail}${bc('╮')}`;
   const rows = height ? Math.max(0, height - 2) : lines.length;
