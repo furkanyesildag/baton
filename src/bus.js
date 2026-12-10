@@ -8,7 +8,7 @@
 //   .headagent/bus/state.json       { seq, cursors, agents: {name: presence}, tasks: [...], runs: {id: live team run}, leases: {path: lease} }
 //   .headagent/runs/<id>.timeline.jsonl   every state change of a team run (for `headagent top --replay`)
 
-import { mkdirSync, rmSync, statSync, appendFileSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readSync, rmSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { join } from 'node:path';
 import { HEADAGENT_DIR, ensureIgnored } from './bundle.js';
@@ -79,6 +79,28 @@ export function readLog(root, { since = 0, limit = Infinity } = {}) {
   }
   return out.slice(-limit);
 }
+
+/** Messages appended since byte `offset` (only whole lines): { messages, offset }. Cheap to poll. */
+export function readLogFrom(root, offset = 0) {
+  let size = 0;
+  try { size = statSync(logPath(root)).size; } catch { return { messages: [], offset }; }
+  if (size < offset) offset = 0; // the log was replaced
+  if (size === offset) return { messages: [], offset };
+  let buf;
+  const fd = openSync(logPath(root), 'r');
+  try { buf = Buffer.alloc(size - offset); readSync(fd, buf, 0, buf.length, offset); } finally { closeSync(fd); }
+  const end = buf.lastIndexOf(0x0a);
+  if (end < 0) return { messages: [], offset };
+  const messages = [];
+  for (const line of buf.subarray(0, end).toString('utf8').split('\n')) {
+    if (!line.trim()) continue;
+    try { messages.push(JSON.parse(line)); } catch { /* skip */ }
+  }
+  return { messages, offset: offset + end + 1 };
+}
+
+/** Current end of the bus log, for readLogFrom. */
+export const logOffset = (root) => { try { return statSync(logPath(root)).size; } catch { return 0; } };
 
 // ------------------------------------------------------------------ presence
 
@@ -229,6 +251,27 @@ export function latestRun(root) {
   const active = runs.filter((r) => !r.ended);
   const pool = active.length ? active : runs;
   return pool.sort((a, b) => Date.parse(b.updated || 0) - Date.parse(a.updated || 0))[0] || null;
+}
+
+// ------------------------------------------------------------------ steering
+
+const BUSY = new Set(['working', 'planning', 'reviewing']);
+
+/**
+ * Steer an agent of a team run while it works: post a 'steer' message the run picks up. It stops the
+ * agent's CLI and resumes the same session with the message. Returns { msg, run, node, busy }.
+ */
+export function postSteer(root, { to, text, from = 'human', runId } = {}) {
+  if (!to) throw new Error('Steer whom? Give an agent name from the run.');
+  if (!text?.trim()) throw new Error('The steering message is empty.');
+  const run = runId ? loadState(root).runs[runId] : latestRun(root);
+  if (!run) throw new Error(runId ? `No run "${runId}".` : 'No team run found. Start one with `headagent team "<goal>"`.');
+  if (run.ended) throw new Error(`Run ${run.id} has ended (${run.status}); there is nobody to steer.`);
+  const node = run.nodes?.[to];
+  if (!node) throw new Error(`No agent "${to}" in run ${run.id}. Agents: ${Object.keys(run.nodes || {}).join(', ')}`);
+  const task = (run.tasks || []).find((t) => t.assignee === to && t.status === 'running');
+  const msg = send(root, { from, to, kind: 'steer', text, data: { run: run.id, ...(task ? { task: task.id } : {}) } });
+  return { msg, run, node, task: task || null, busy: BUSY.has(node.status) };
 }
 
 // ------------------------------------------------------------------ file leases

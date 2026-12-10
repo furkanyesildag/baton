@@ -109,15 +109,39 @@ const ACTIVITY = {
 /** Readable steps from a chunk of a CLI's raw output (JSONL). Unknown agents and plain text give []. */
 export function activityOf(agent, text) {
   const fn = ACTIVITY[agent];
-  if (!fn) return [];
   const steps = [];
   for (const line of String(text).split('\n')) {
     if (!line.startsWith('{')) continue;
     let e;
     try { e = JSON.parse(line); } catch { continue; }
-    for (const s of fn(e)) if (s) steps.push(s);
+    // headagent's own marker in a task log: someone steered the agent at this point (see steerMarker).
+    if (e.type === STEER_EVENT) { steps.push(`✉ ${e.from || 'human'}: ${firstLine(e.text)}`); continue; }
+    if (fn) for (const s of fn(e)) if (s) steps.push(s);
   }
   return steps;
+}
+
+export const STEER_EVENT = 'headagent.steer';
+
+/** The line written into an agent's log when a steering message reaches it (shown inline in Activity). */
+export const steerMarker = ({ from, text, at = new Date().toISOString(), how }) => `${JSON.stringify({ type: STEER_EVENT, from, text, at, how })}\n`;
+
+// ---- session ids while the CLI runs: each runner's streamed events → the id to resume later
+
+const SESSION = {
+  claude: (e) => (e.type === 'system' && e.session_id ? e.session_id : null), // first line: { type: 'system', subtype: 'init', session_id }
+  codex: (e) => (e.type === 'thread.started' ? e.thread_id : null),
+  antigravity: (e) => e.conversation_id || e.step_update?.conversation_id || e.result?.conversation_id || null, // first: { event: 'init', conversation_id }
+  opencode: (e) => e.sessionID || null, // every event carries it
+};
+/** Custom runners: the usual keys, in any streamed JSON line. */
+const anySession = (e) => pick(e, 'session_id', 'sessionID', 'sessionId', 'thread_id', 'conversation_id');
+
+/** The session id in one streamed JSON event of a CLI, or null. */
+export function sessionOf(agent, e, runner) {
+  if (!e || typeof e !== 'object') return null;
+  const fn = runner?.sessionFrom || SESSION[agent] || anySession;
+  try { return fn(e) || null; } catch { return null; }
 }
 
 const modelFlag = (flag, model) => (model ? [flag, model] : []);
@@ -139,6 +163,26 @@ export function usageOf(j) {
   return u.costUsd === undefined && !u.inputTokens && !u.outputTokens ? undefined : u;
 }
 
+/** A Claude stream that ended before its result line: the last text, tokens summed per assistant message. */
+function claudePartial(stdout) {
+  const seen = new Map();
+  let text = ''; let session;
+  for (const line of stdout.split('\n')) {
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    session ||= e.session_id;
+    if (e.type !== 'assistant' || !e.message) continue;
+    for (const c of e.message.content || []) if (c.type === 'text' && c.text?.trim()) text = c.text.trim();
+    if (e.message.usage) seen.set(e.message.id || seen.size, e.message.usage);
+  }
+  const usage = { costUsd: undefined, inputTokens: 0, outputTokens: 0 };
+  for (const u of seen.values()) {
+    usage.inputTokens += (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.cache_read_input_tokens || 0);
+    usage.outputTokens += u.output_tokens || 0;
+  }
+  return { output: text, isError: true, session, usage: seen.size ? usage : undefined };
+}
+
 export const RUNNERS = {
   claude: {
     label: 'Claude Code',
@@ -146,7 +190,10 @@ export const RUNNERS = {
     // read: normal permissions with every editing tool removed (anything needing approval is
     // denied in -p mode). Verified against Claude Code 2.1: edits and shell writes are refused.
     // stream-json (JSONL): the dashboard follows its tool calls live; the last line is the same result object as json.
-    args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'stream-json', '--verbose', ...modelFlag('--model', ctx.model), ...{
+    // Resume (steering): `claude -p <prompt> --resume <session-id>` continues that conversation.
+    resumable: true,
+    sessionFrom: SESSION.claude,
+    args: (prompt, mode, ctx = {}) => ['-p', prompt, ...(ctx.resume ? ['--resume', ctx.resume] : []), '--output-format', 'stream-json', '--verbose', ...modelFlag('--model', ctx.model), ...{
       read: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_GIT_READ],
       check: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_VERIFY_TOOLS],
       write: ['--permission-mode', 'acceptEdits', '--allowedTools', CLAUDE_VERIFY_TOOLS],
@@ -155,18 +202,23 @@ export const RUNNERS = {
     parse(stdout) {
       const j = lastJson(stdout);
       if (!j) return { output: stdout.trim() };
+      if (j.type && j.type !== 'result') return claudePartial(stdout); // stopped before its result line (steered or killed)
       return { output: pick(j, 'result', 'text') ?? stdout.trim(), isError: Boolean(j.is_error), session: j.session_id, usage: usageOf(j) };
     },
   },
   codex: {
     label: 'Codex CLI',
     bin: 'codex',
+    // Resume (steering): `codex exec [options] resume <thread-id> <prompt>`. The `resume` subcommand
+    // has no --sandbox of its own (codex-cli 0.175), so every option goes before it.
+    resumable: true,
+    sessionFrom: SESSION.codex,
     args(prompt, mode, ctx) {
       ctx.outFile = join(ctx.tmp, 'last-message.txt');
       const perms = mode === 'yolo'
         ? ['--dangerously-bypass-approvals-and-sandbox']
         : ['--sandbox', mode === 'write' ? 'workspace-write' : 'read-only']; // check: commands run, the filesystem stays read-only
-      return ['exec', '--skip-git-repo-check', '--json', ...perms, ...modelFlag('--model', ctx.model), '--output-last-message', ctx.outFile, prompt];
+      return ['exec', '--skip-git-repo-check', '--json', ...perms, ...modelFlag('--model', ctx.model), '--output-last-message', ctx.outFile, ...(ctx.resume ? ['resume', ctx.resume] : []), prompt];
     },
     parse(stdout, ctx) {
       // --json: JSONL events (thread.started, item.completed, turn.completed with usage, error / turn.failed)
@@ -193,7 +245,10 @@ export const RUNNERS = {
     bin: 'agy',
     // Headless agy can't ask for approval: an action without an allow-rule is denied, and if the
     // model's first step is denied it stops with an empty response. Allow the verify commands.
-    args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'stream-json', ...modelFlag('--model', ctx.model),
+    // Resume (steering): `agy -p <prompt> --conversation <conversation-id>`.
+    resumable: true,
+    sessionFrom: SESSION.antigravity,
+    args: (prompt, mode, ctx = {}) => ['-p', prompt, ...(ctx.resume ? ['--conversation', ctx.resume] : []), '--output-format', 'stream-json', ...modelFlag('--model', ctx.model),
       '--mode', { read: 'plan', check: 'plan', write: 'accept-edits', yolo: 'auto' }[mode],
       ...(mode === 'yolo' ? [] : ['--settings', agySettings(mode)])],
     parse(stdout) {
@@ -216,7 +271,10 @@ export const RUNNERS = {
     bin: 'opencode',
     // Permissions come from OPENCODE_PERMISSION (see env below). Without --auto, `opencode run`
     // rejects anything that would ask for approval, so only yolo passes it.
-    args: (prompt, mode, ctx = {}) => ['run', '--format', 'json', ...modelFlag('--model', ctx.model), ...(mode === 'yolo' ? ['--auto'] : []), prompt],
+    // Resume (steering): `opencode run --session <session-id> <prompt>`.
+    resumable: true,
+    sessionFrom: SESSION.opencode,
+    args: (prompt, mode, ctx = {}) => ['run', '--format', 'json', ...(ctx.resume ? ['--session', ctx.resume] : []), ...modelFlag('--model', ctx.model), ...(mode === 'yolo' ? ['--auto'] : []), prompt],
     env: (mode) => (mode === 'yolo' ? {} : { OPENCODE_PERMISSION: JSON.stringify(opencodePermission(mode)) }),
     parse(stdout) {
       // JSONL events: { type: 'text' | 'tool_use' | 'step_start' | 'step_finish' | 'error', part?, error? }
@@ -246,6 +304,8 @@ export const RUNNERS = {
   gemini: {
     label: 'Gemini CLI',
     bin: 'gemini',
+    // Not resumable here: its JSON arrives only at the end, so there is no session id while it runs.
+    // A steered Gemini run is stopped and started again with the steering message (see steerPrompt).
     args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'json', ...modelFlag('--model', ctx.model),
       '--approval-mode', { read: 'default', check: 'default', write: 'auto_edit', yolo: 'yolo' }[mode]],
     parse(stdout) {
@@ -309,28 +369,43 @@ export function getRunner(agent, manifest = {}) {
       args: (prompt, mode, ctx) => {
         const add = Array.isArray(extra) ? extra : extra[mode] || [];
         const a = base.args(prompt, mode, ctx);
-        // Keep the prompt last for CLIs that take it positionally (codex exec).
+        // Keep the prompt last for CLIs that take it positionally (codex exec), and codex's options before `resume <id>`.
+        if (agent === 'codex' && ctx?.resume) { const i = a.lastIndexOf('resume'); return [...a.slice(0, i), ...add, ...a.slice(i)]; }
         return a.at(-1) === prompt && agent === 'codex' ? [...a.slice(0, -1), ...add, prompt] : [...a, ...add];
       },
     };
   }
   const [bin, ...tmpl] = ov.command;
+  // Optional "resume": ["mycli", "--resume={session}", "{prompt}"] continues a session (used for steering).
+  // The session id is read from the CLI's streamed JSON lines: "session": "<key>", else the usual keys.
+  const resume = Array.isArray(ov.resume) && ov.resume.length ? ov.resume : null;
+  const sessionFrom = ov.session ? (e) => pick(e, ov.session) : anySession;
+  const fill = (list, prompt, mode, ctx) => list.flatMap((a) => {
+    if (a.includes('{model}') && !ctx.model) return []; // e.g. "--model={model}" disappears when no model is set
+    return [a.replace('{prompt}', prompt).replace('{mode}', mode).replace('{model}', ctx.model || '').replace('{session}', ctx.resume || '')];
+  });
   return {
     id: agent,
     label: ov.label || base?.label || agent,
     bin,
-    args: (prompt, mode, ctx = {}) => tmpl.flatMap((a) => {
-      if (a.includes('{model}') && !ctx.model) return []; // e.g. "--model={model}" disappears when no model is set
-      return [a.replace('{prompt}', prompt).replace('{mode}', mode).replace('{model}', ctx.model || '')];
-    }),
+    resumable: Boolean(resume),
+    sessionFrom,
+    // A resume template may name another binary: runAgent asks binFor(ctx).
+    binFor: (ctx = {}) => (ctx.resume && resume ? resume[0] : bin),
+    args: (prompt, mode, ctx = {}) => (ctx.resume && resume ? fill(resume.slice(1), prompt, mode, ctx) : fill(tmpl, prompt, mode, ctx)),
     parse(stdout) {
       const out = ov.output || 'text';
+      let session;
+      for (const l of stdout.split('\n')) {
+        if (session) break;
+        if (l.startsWith('{')) { try { session = sessionFrom(JSON.parse(l)); } catch { /* not JSON */ } }
+      }
       if (out.startsWith('json:')) {
         const j = lastJson(stdout);
         const v = out.slice(5).split('.').reduce((o, k) => (o == null ? o : o[k]), j);
-        return { output: typeof v === 'string' ? v : stdout.trim(), usage: usageOf(j) };
+        return { output: typeof v === 'string' ? v : stdout.trim(), usage: usageOf(j), session: session || undefined };
       }
-      return { output: stdout.trim() };
+      return { output: stdout.trim(), session: session || undefined };
     },
   };
 }
@@ -366,9 +441,12 @@ export function delegatePrompt({ task, agent, from, mode = 'read', role, context
 
 /**
  * Run one agent to completion.
- * @returns {Promise<{agent, ok, output, exitCode, durationMs, stderr, error?}>}
+ *   resume     continue this session id instead of starting fresh (runners with `resumable`)
+ *   onSession  called once with the session id as soon as the CLI streams it (before the run ends)
+ *   signal     an AbortSignal: stop the CLI (SIGTERM, then SIGKILL after 5s); the result has stopped: true
+ * @returns {Promise<{agent, ok, output, exitCode, durationMs, stderr, session?, usage?, stopped?, error?}>}
  */
-export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name, busRoot, onOutput } = {}) {
+export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', timeoutMs = 15 * 60_000, manifest = {}, from, onStart, model, name, busRoot, onOutput, onSession, resume, signal } = {}) {
   const started = Date.now();
   const depth = currentDepth();
   const fail = (error) => Promise.resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error });
@@ -377,8 +455,10 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
   let runner;
   try { runner = getRunner(agent, manifest); } catch (e) { return fail(e.message); }
 
-  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model };
+  if (resume && !runner.resumable) return fail(`${runner.label} cannot resume a session.`);
+  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model, resume };
   const args = runner.args(prompt, mode, ctx);
+  const bin = runner.binFor?.(ctx) || runner.bin;
   const env = {
     ...process.env,
     // Some CLIs (OpenCode) take the project directory from $PWD, not the process cwd.
@@ -391,14 +471,14 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
   };
 
   return new Promise((resolve) => {
-    let command = runner.bin;
+    let command = bin;
     let argv = args;
     let shell = false;
     if (process.platform === 'win32') {
-      const r = resolveWindowsCommand(runner.bin, args);
+      const r = resolveWindowsCommand(bin, args);
       if (!r) {
         rmSync(ctx.tmp, { recursive: true, force: true });
-        return resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error: `\`${runner.bin}\` is not installed or not on PATH.` });
+        return resolve({ agent, ok: false, output: '', exitCode: null, durationMs: 0, stderr: '', error: `\`${bin}\` is not installed or not on PATH.` });
       }
       ({ command, args: argv } = r);
       shell = Boolean(r.shell);
@@ -406,37 +486,162 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
     let stdout = '';
     let stderr = '';
     let timedOut = false;
+    let stopped = false;
+    let session = null;
+    let pending = ''; // a partial JSONL line between chunks
     const child = spawn(command, argv, { cwd, env, shell, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     onStart?.(child);
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const kill = () => {
       child.kill('SIGTERM');
-      setTimeout(() => child.kill('SIGKILL'), 5000).unref();
-    }, timeoutMs);
-    child.stdout.on('data', (d) => { stdout += d; try { onOutput?.(String(d)); } catch { /* a viewer must not stop the agent */ } });
+      setTimeout(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); }, 5000).unref();
+    };
+    const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
+    const onAbort = () => { if (!stopped) { stopped = true; kill(); } };
+    if (signal?.aborted) onAbort(); else signal?.addEventListener('abort', onAbort, { once: true });
+    const watchSession = (chunk) => {
+      if (session) return;
+      const lines = (pending + chunk).split('\n');
+      pending = lines.pop().slice(-100_000);
+      for (const l of lines) {
+        if (!l.startsWith('{')) continue;
+        let e;
+        try { e = JSON.parse(l); } catch { continue; }
+        const id = sessionOf(agent, e, runner);
+        if (id) { session = id; try { onSession?.(id); } catch { /* a listener must not stop the agent */ } return; }
+      }
+    };
+    child.stdout.on('data', (d) => {
+      const s = String(d);
+      stdout += s;
+      watchSession(s);
+      try { onOutput?.(s); } catch { /* a viewer must not stop the agent */ }
+    });
     child.stderr.on('data', (d) => { stderr += d; if (stderr.length > 200_000) stderr = stderr.slice(-100_000); });
+    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
     child.on('error', (e) => {
-      clearTimeout(timer);
+      done();
       rmSync(ctx.tmp, { recursive: true, force: true });
       resolve({
         agent, ok: false, output: '', exitCode: null, durationMs: Date.now() - started, stderr,
-        error: e.code === 'ENOENT' ? `\`${runner.bin}\` is not installed or not on PATH.` : e.message,
+        error: e.code === 'ENOENT' ? `\`${bin}\` is not installed or not on PATH.` : e.message,
       });
     });
     child.on('close', (code) => {
-      clearTimeout(timer);
+      done();
+      if (pending) watchSession('\n');
       let parsed;
       try { parsed = runner.parse(stdout, ctx); } catch (e) { parsed = { output: stdout.trim(), isError: true, parseError: e.message }; }
       rmSync(ctx.tmp, { recursive: true, force: true });
-      const ok = code === 0 && !timedOut && !parsed.isError;
+      const ok = code === 0 && !timedOut && !stopped && !parsed.isError;
       resolve({
         agent, ok, output: parsed.output || '', exitCode: code, durationMs: Date.now() - started,
-        stderr: stderr.trim().slice(-4000), session: parsed.session, usage: parsed.usage, model,
-        error: timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : ok ? undefined : (stderr.trim().split('\n').slice(-5).join('\n') || `exit code ${code}`),
+        stderr: stderr.trim().slice(-4000), session: parsed.session || session || undefined, usage: parsed.usage, model,
+        raw: stopped ? stdout.slice(-200_000) : undefined, ...(stopped ? { stopped: true } : {}),
+        error: stopped ? 'Stopped' : timedOut ? `Timed out after ${Math.round(timeoutMs / 1000)}s` : ok ? undefined : (stderr.trim().split('\n').slice(-5).join('\n') || `exit code ${code}`),
       });
     });
   });
 }
+
+// ------------------------------------------------------------------ steering
+
+/** What a resumed agent is told when a message reaches it mid-task. */
+export function resumePromptFor(steers) {
+  const msgs = steers.map((s) => `Message from ${s.from || 'human'} while you were working: ${s.text.trim()}`).join('\n\n');
+  return [
+    msgs,
+    '',
+    'Take it into account and continue the task; you were in the middle of it (you were stopped to receive this, so check the current state of the files before you go on).',
+    'When you finish, give your complete final answer exactly as the original instructions asked: your earlier partial answer was not kept.',
+  ].join('\n');
+}
+
+/** For CLIs that cannot resume: the original prompt again, the steering message, and what it had done so far. */
+export function steerPrompt(original, steers, sofar = []) {
+  const msgs = steers.map((s) => `- ${s.from || 'human'}: ${s.text.trim()}`).join('\n');
+  const done = sofar.length ? sofar.slice(-40).map((s) => `- ${s}`).join('\n') : '(nothing it reported before it was stopped)';
+  return [
+    original,
+    '',
+    '<steering>',
+    'You already started on this task and were stopped to receive a message. Your earlier session cannot be continued, so you start again here, but the repository keeps whatever you already changed: check its current state first and do not redo finished work.',
+    'Messages that arrived while you were working:',
+    msgs,
+    '',
+    'What you had reported before you were stopped:',
+    done,
+    '</steering>',
+    '',
+    'Take the messages into account and carry on with the task.',
+  ].join('\n');
+}
+
+const addUsage = (a, b) => {
+  if (!b) return a;
+  const u = a || { costUsd: undefined, inputTokens: 0, outputTokens: 0 };
+  return {
+    costUsd: b.costUsd === undefined ? u.costUsd : (u.costUsd || 0) + b.costUsd,
+    inputTokens: (u.inputTokens || 0) + (b.inputTokens || 0),
+    outputTokens: (u.outputTokens || 0) + (b.outputTokens || 0),
+  };
+};
+
+/**
+ * runAgent that can be steered while it works. `nextSteers()` is polled every `pollMs`; when it
+ * returns messages ([{ from, text }]) the CLI is stopped and the same session resumed with them
+ * (resumePromptFor), or, for CLIs that cannot resume, run again with steerPrompt. A steer that
+ * lands just as the CLI finishes still gets a resumed turn. Usage adds up over every segment.
+ *   onSteer({ steers, how, session })  before each resumed segment (how: 'resume' | 'restart')
+ * @returns runAgent's result plus steers: [{ from, text, at, how }]
+ */
+export async function runSteerable(agent, prompt, opts = {}, { nextSteers = () => [], onSteer, pollMs = 500 } = {}) {
+  let runner = null;
+  try { runner = getRunner(agent, opts.manifest || {}); } catch { /* runAgent reports it */ }
+  const applied = [];
+  let usage;
+  let session = opts.resume || null;
+  let current = prompt;
+  let resume = opts.resume;
+  let raw = '';
+  const started = Date.now();
+  for (;;) {
+    const ac = new AbortController();
+    let caught = [];
+    const poll = setInterval(() => {
+      if (ac.signal.aborted) return;
+      let got = [];
+      try { got = nextSteers() || []; } catch { /* the bus is best-effort */ }
+      if (got.length) { caught = got; ac.abort(); }
+    }, pollMs);
+    const r = await runAgent(agent, current, {
+      ...opts, resume, signal: ac.signal,
+      onSession: (id) => { session = id; opts.onSession?.(id); },
+      onOutput: (chunk) => { raw = (raw + chunk).slice(-400_000); opts.onOutput?.(chunk); },
+    });
+    clearInterval(poll);
+    usage = addUsage(usage, r.usage);
+    if (r.session) session = r.session;
+    if (!caught.length && !r.stopped) {
+      // A steer that arrived as it finished: give it a turn too, unless the run failed outright.
+      try { if (r.ok) caught = nextSteers() || []; } catch { caught = []; }
+    }
+    if (!caught.length) return { ...r, usage, session: session || undefined, steers: applied, durationMs: Date.now() - started };
+    const how = runner?.resumable && session ? 'resume' : 'restart';
+    const at = new Date().toISOString();
+    for (const s of caught) applied.push({ from: s.from || 'human', text: s.text, at, how });
+    try { onSteer?.({ steers: caught, how, session }); } catch { /* UI only */ }
+    if (how === 'resume') { resume = session; current = resumePromptFor(caught); }
+    else {
+      // Start over with everything said so far; tell it what it had already reported.
+      const steps = activityOf(agent, raw);
+      resume = undefined;
+      const text = String(r.output || '').trim();
+      current = steerPrompt(prompt, applied, steps.length ? steps : text && !text.startsWith('{') ? [truncateLine(text)] : []);
+    }
+  }
+}
+
+const truncateLine = (s) => { const t = String(s).replace(/\s+/g, ' ').trim(); return t.length > 400 ? `${t.slice(0, 399)}…` : t; };
 
 export function runMany(agents, promptFor, opts) {
   return Promise.all(agents.map((a) => runAgent(a, promptFor(a), opts)));

@@ -7,7 +7,7 @@
 
 import { createInterface } from 'node:readline';
 import { appendMemory, hasBundle, loadBundle, renderUnified } from './bundle.js';
-import { claimFiles, claimTask, completeTask, createTask, heartbeat, listAgents, listLeases, listTasks, releaseFiles, send, waitInbox } from './bus.js';
+import { claimFiles, claimTask, completeTask, createTask, heartbeat, listAgents, listLeases, listTasks, postSteer, releaseFiles, send, waitInbox } from './bus.js';
 import { orgChart, resolveTeam, runTeam } from './team.js';
 import { buildHandoff, gitSnapshot, listHandoffs, readHandoff, renderHandoff, resumePrompt, saveHandoff } from './handoff.js';
 import { delegate, fanout, manifestOf } from './orchestrate.js';
@@ -86,6 +86,19 @@ export const TOOLS = [
       type: 'object',
       properties: { to: str('Recipient agent name, or "*" for everyone.'), text: str('Message.'), thread: str('Optional thread id to group a conversation.') },
       required: ['to', 'text'],
+    },
+  },
+  {
+    name: 'headagent_steer',
+    description: 'Steer an agent of a running headagent team while it works (e.g. the user wants to add or change something mid-task): its CLI is stopped, the same session is resumed with your message, and it carries on with its task. Works for members on a task, and for the lead while it plans or reviews. Agent names are the ones in the run (see `headagent top`).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        agent: str('Name of the agent in the run, e.g. "backend".'),
+        message: str('What it should take into account.'),
+        run: str('Run id; omit for the active (or latest) run.'),
+      },
+      required: ['agent', 'message'],
     },
   },
   {
@@ -295,6 +308,12 @@ export async function callTool(name, args = {}, ctx = {}) {
       const m = send(cwd, { from: me(), to: args.to || '*', text: args.text, thread: args.thread });
       return text(`Sent #${m.seq} to ${m.to}.`);
     }
+    case 'headagent_steer': {
+      const r = postSteer(cwd, { to: args.agent, text: args.message, from: me(), runId: args.run });
+      return text(r.busy
+        ? `Steer #${r.msg.seq} posted for ${args.agent}${r.task ? ` (on ${r.task.id})` : ''} in run ${r.run.id}: it will be stopped, get your message and carry on in the same session.`
+        : `Steer #${r.msg.seq} posted, but ${args.agent} is ${r.node.status || 'idle'} right now: a steer only reaches an agent while it works. Use headagent_send for a regular message.`);
+    }
     case 'headagent_inbox': {
       const msgs = await waitInbox(cwd, me(), Number(args.wait_seconds) || 0, { peek: Boolean(args.peek), signal: ctx.signal });
       if (!msgs.length) return text('No new messages.');
@@ -382,7 +401,7 @@ const INSTRUCTIONS = `headagent connects you with the other coding agents on thi
 - Session start: call headagent_latest_handoff and headagent_inbox; call headagent_get_context if you lack project instructions.
 - Save durable learnings with headagent_remember.
 - Need help or a second opinion? headagent_delegate (one agent, waits for the answer) or headagent_fanout (several in parallel).
-- Big job? headagent_team runs a lead + members (any vendor/model) end to end; or split it yourself with headagent_task_create and follow with headagent_task_list / headagent_inbox.
+- Big job? headagent_team runs a lead + members (any vendor/model) end to end (headagent_steer tells one of them something mid-task); or split it yourself with headagent_task_create and follow with headagent_task_list / headagent_inbox.
 - Working alongside other agents? headagent_claim_files before editing, headagent_release_files after.
 - Before stopping with unfinished work, call headagent_write_handoff.`;
 

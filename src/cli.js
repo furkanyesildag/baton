@@ -10,7 +10,7 @@ import { installedAgents } from './runners.js';
 import { parseAgentSpec } from './spec.js';
 import { orgChart, resolveTeam, runTeam } from './team.js';
 import { demoRun, liveDashboard, loadTimeline, renderDashboard, snapshot } from './tui.js';
-import { claimFiles, listLeases, releaseFiles } from './bus.js';
+import { claimFiles, listLeases, postSteer, releaseFiles } from './bus.js';
 import { doctor, setup } from './setup.js';
 import { runBrief } from './brief.js';
 import { askRound, startWizard } from './start.js';
@@ -34,8 +34,9 @@ const HELP = [
   group('Start here'),
   row('headagent', 'the start screen: your goal, who leads, who is on the team, the lead\'s questions, go'),
   row('headagent team "<goal>"', 'the same in one line', '--lead claude@claude-fable-5-2 --members codex@gpt-6-luna,antigravity:tests --audit auto --worktrees'),
-  row('headagent top', 'watch a run: org chart, tasks, live activity; ↑↓ + Enter to look inside', '--replay <run> · --demo · --once'),
+  row('headagent top', 'watch a run: org chart, tasks, live activity; ↑↓ + Enter to look inside, m to message a working agent', '--replay <run> · --demo · --once'),
   row('headagent team --demo', 'a simulated run, no agents or API calls needed'),
+  row('headagent steer <agent> "<msg>"', 'tell an agent something while it works: it takes it in and carries on', '--run <id> · --as <name> · or press m on it in the dashboard'),
   group('Team runs', 'flags for headagent team'),
   row('--lead / --members', 'agent[@model][:role], e.g. codex@gpt-6-luna:backend; roles like review make a member read-only'),
   row('--audit <agent@model|auto>', 'an independent auditor from another vendor checks the lead\'s result', '--audit-rounds 1'),
@@ -360,6 +361,7 @@ const COMMANDS = {
       if (e.type === 'lead') console.log(`${cyan('◆')} ${bold(e.lead)} ${e.status}`);
       if (e.type === 'audit' && e.phase === 'start') console.log(`${cyan('◎')} ${bold(e.auditor)} auditing the lead's result${e.round > 1 ? ' again' : ''}`);
       if (e.type === 'audit' && e.phase === 'end') console.log(`${e.verdict === 'APPROVE' ? green('✓') : e.ok ? yellow('!') : red('✗')} ${bold(e.auditor)} ${e.verdict || (e.ok ? 'no verdict' : 'failed')}`);
+      if (e.type === 'steer') for (const s of e.steers) console.log(`${cyan('✉')} ${bold(e.agent)}${e.task ? dim(` ${e.task}`) : ''} ${dim(`${s.from}:`)} ${s.text} ${dim(e.how === 'resume' ? '(resumed its session)' : '(restarted with it)')}`);
       if (e.type === 'task' && e.phase === 'start') console.log(`${cyan('▶')} ${e.task.busId} ${bold(e.member)} ${dim(`(${e.task.mode})`)} ${e.task.title}`);
       if (e.type === 'task' && e.phase === 'end') {
         console.log(`${e.task.status === 'done' ? green('✓') : red('✗')} ${e.task.busId} ${bold(e.member)} ${dim(`${Math.round((e.task.durationMs || 0) / 1000)}s`)}`);
@@ -378,7 +380,7 @@ const COMMANDS = {
       .finally(() => { finished = true; });
     if (ui) {
       while (!runId && !finished) await sleep(50);
-      const { frame, quit } = await liveDashboard(() => snapshot(cwd, { runId }), { done: () => finished, holdMs: 1200 });
+      const { frame, quit } = await liveDashboard(() => snapshot(cwd, { runId }), { done: () => finished, holdMs: 1200, steer: true, from: args.as || 'human' });
       if (quit && !finished) { plain = true; console.log(dim('Dashboard closed — the team keeps working. Watch again with `headagent top`.')); }
       else console.log(frame);
     }
@@ -408,7 +410,7 @@ const COMMANDS = {
       return;
     }
     if (!process.stdout.isTTY || args.once) { console.log(renderDashboard(snapshot(cwd, { runId: args.run }), { width, color: Boolean(tty) })); return; }
-    await liveDashboard(() => snapshot(cwd, { runId: args.run }), {});
+    await liveDashboard(() => snapshot(cwd, { runId: args.run }), { steer: true, from: args.as || 'human' });
   },
 
   locks(args, cwd) {
@@ -436,6 +438,15 @@ const COMMANDS = {
     if (!to || !rest.length) throw new Error('Usage: headagent send <agent|*> "<message>" [--as <name>]');
     const m = send(cwd, { from: args.as || 'human', to, text: rest.join(' ') });
     console.log(`${green('✓')} #${m.seq} → ${to}`);
+  },
+
+  steer(args, cwd) {
+    const [to, ...rest] = args._;
+    if (!to || !rest.length) throw new Error('Usage: headagent steer <agent> "<message>" [--run <id>] [--as <name>]');
+    const r = postSteer(cwd, { to, text: rest.join(' '), from: args.as || 'human', runId: args.run });
+    console.log(`${green('✓')} #${r.msg.seq} → ${bold(to)}${r.task ? dim(` on ${r.task.id}`) : ''} ${dim(`· run ${r.run.id}`)}`);
+    if (r.busy) console.log(dim(`  ${to} is stopped, gets your message, and carries on in the same session.`));
+    else console.log(`${yellow('!')} ${to} is ${r.node.status || 'idle'} right now. A steer only reaches an agent while it works; for a regular message use ${cyan(`headagent send ${to} "…"`)}.`);
   },
 
   async inbox(args, cwd) {
