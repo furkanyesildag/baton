@@ -6,6 +6,7 @@ const ESC = '\x1b[';
 
 export const PALETTE = {
   accent: '#E0714F', // the logo's head
+  cream: '#F5F2EA', // the logo's h
   text: '#D8DEE9',
   muted: '#7C8494',
   faint: '#4C5361',
@@ -66,7 +67,7 @@ export function theme(depth = true) {
     depth: d,
     fg, bg,
     bold: wrap(1, 22), dim: wrap(2, 22), italic: wrap(3, 23), under: wrap(4, 24),
-    accent: fg(PALETTE.accent), muted: fg(PALETTE.muted), faint: fg(PALETTE.faint), border: fg(PALETTE.border),
+    accent: fg(PALETTE.accent), cream: fg(PALETTE.cream), muted: fg(PALETTE.muted), faint: fg(PALETTE.faint), border: fg(PALETTE.border),
     green: fg(PALETTE.green), yellow: fg(PALETTE.yellow), red: fg(PALETTE.red), magenta: fg(PALETTE.magenta), cyan: fg(PALETTE.cyan), blue: fg(PALETTE.blue),
     vendor: (agent, s) => fg(VENDORS[agent] || PALETTE.text)(s),
     /** A short label on a colored background: ` RUNNING `. */

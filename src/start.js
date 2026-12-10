@@ -11,6 +11,7 @@ import { installedAgents } from './runners.js';
 import { autoAuditor, normalizeTeam, orgChart } from './team.js';
 import { isGitRepo } from './worktree.js';
 import { box, VENDORS } from './theme.js';
+import { loadConfig } from './config.js';
 import { readText, truncate, writeText } from './util/fs.js';
 import { join } from 'node:path';
 
@@ -41,12 +42,13 @@ export async function askRound(questions, { round, maxRounds }, io = {}) {
   return answers;
 }
 
-/** Pick a model for one agent (or its default). */
-async function pickModel(agent, models, io, title) {
+/** Pick a model for one agent (or its default). preferred: a model id to start on. */
+async function pickModel(agent, models, io, title, preferred) {
   const list = models[agent.id] || [];
   if (!list.length) return undefined;
   const items = [...list.map((m) => ({ label: m.id, hint: m.label, value: m.id })), { label: 'its default model', value: undefined }];
-  return select(title || `  ${agent.label}: which model?`, items, { initial: 0, ...io });
+  const at = preferred ? items.findIndex((it) => it.value === preferred) : -1;
+  return select(title || `  ${agent.label}: which model?`, items, { initial: Math.max(0, at), ...io });
 }
 
 const agentItems = (agents, models) => agents.map((a) => {
@@ -54,18 +56,50 @@ const agentItems = (agents, models) => agents.map((a) => {
   return { label: a.label, hint: list.length ? `${list.length} model(s)` : 'default model', value: a };
 });
 
+const SHOW_ALL = Symbol('show all agents');
+const showAllItem = (hidden) => ({ label: 'Show all agents…', hint: `${hidden.length} more on this machine, not in your defaults`, value: SHOW_ALL });
+
+/**
+ * Your saved defaults (headagent onboard) applied to the installed agents: the ones you chose, the saved
+ * lead first; the rest stay one "Show all agents…" away. Pure, for tests.
+ */
+export function agentPool(agents, config) {
+  const chosen = config?.agents?.length ? agents.filter((a) => config.agents.includes(a.id)) : [];
+  const pool = chosen.length ? chosen : agents;
+  const lead = config?.lead?.agent;
+  const ordered = lead && pool.some((a) => a.id === lead) ? [pool.find((a) => a.id === lead), ...pool.filter((a) => a.id !== lead)] : pool;
+  return { pool: ordered, hidden: agents.filter((a) => !ordered.includes(a)) };
+}
+
 /** Ask everything a team run needs. Returns { goal, team, worktrees, grill } or null when not started. */
-export async function startWizard(cwd, { goal: givenGoal, io = {} } = {}) {
+export async function startWizard(cwd, { goal: givenGoal, io = {}, config = loadConfig(), header = true } = {}) {
   const out = io.out || process.stdout;
   const manifest = manifestOf(cwd);
   const agents = installedAgents(manifest).filter((a) => a.installed);
   if (!agents.length) throw new Error('No agent CLI found on PATH (claude, codex, agy, gemini, opencode). Install one and sign in, then run headagent again.');
   const T = C.T;
-  const width = Math.min(out.columns || 80, 92);
-  out.write(`\n${box(T, { width, active: true, lines: [
-    `${T.depth ? T.pill('headagent') : 'headagent'}  ${T.bold('Put one coding agent in charge of the others.')}`,
-    `${T.muted('on this machine:')} ${agents.map((a) => T.fg(VENDORS[a.id] || '#D8DEE9')(a.label)).join(T.faint(' · '))}`,
-  ] }).join('\n')}\n`);
+  const width = Math.min((out.columns || 80) - 1, 92);
+  let { pool, hidden } = agentPool(agents, config);
+  if (header) {
+    out.write(`\n${box(T, { width, active: true, lines: [
+      `${T.depth ? T.pill('headagent') : 'headagent'}  ${T.bold('Put one coding agent in charge of the others.')}`,
+      `${T.muted('on this machine:')} ${agents.map((a) => T.fg(VENDORS[a.id] || '#D8DEE9')(a.label)).join(T.faint(' · '))}`,
+    ] }).join('\n')}\n`);
+  }
+  // A list of agents with "Show all agents…" at the end while some are hidden; picking it shows them all.
+  const pickAgents = async (title, opts = {}) => {
+    for (;;) {
+      const items = [...agentItems(pool, models), ...(hidden.length ? [showAllItem(hidden)] : [])];
+      const picked = opts.multi ? (opts.picked || []).map((a) => pool.indexOf(a)).filter((i) => i >= 0) : undefined;
+      const r = await select(title, items, { ...opts, ...(picked ? { picked } : {}), ...io });
+      const all = opts.multi ? r.includes(SHOW_ALL) : r === SHOW_ALL;
+      if (!all) return r;
+      // Take back the "Show all agents…" answer line and ask again with everyone.
+      if ((io.out || process.stdout).isTTY && (io.inp || process.stdin).isTTY) out.write(`\x1b[${title.split('\n').length}A\r\x1b[J`);
+      pool = [...pool, ...hidden]; hidden = [];
+      if (opts.multi) opts = { ...opts, picked: r.filter((x) => x !== SHOW_ALL) };
+    }
+  };
   const step = (n, title) => `\n${T.accent(T.bold(`${n}`))}${T.faint('/6')}  ${T.bold(title)}`;
 
   let goal = givenGoal;
@@ -74,13 +108,14 @@ export async function startWizard(cwd, { goal: givenGoal, io = {} } = {}) {
   out.write(C.dim('Looking up the models each agent can use…\n'));
   const models = await modelsByAgent(agents.map((a) => a.id));
 
-  const leadAgent = await select(`${step(2, 'Who leads?')} ${T.muted('it plans, assigns and reviews')}`, agentItems(agents, models), { initial: Math.max(0, agents.findIndex((a) => a.id === 'claude')), ...io });
-  const leadModel = await pickModel(leadAgent, models, io, `  ${leadAgent.label}: which model leads?`);
+  const leadFirst = config?.lead?.agent ? 0 : Math.max(0, pool.findIndex((a) => a.id === 'claude'));
+  const leadAgent = await pickAgents(`${step(2, 'Who leads?')} ${T.muted('it plans, assigns and reviews')}`, { initial: leadFirst });
+  const leadModel = await pickModel(leadAgent, models, io, `  ${leadAgent.label}: which model leads?`, config?.lead?.agent === leadAgent.id ? config.lead.model : undefined);
 
-  // By default: one member from every other vendor (Gemini CLI only if Antigravity isn't here: it serves the same models).
-  const others = agents.filter((a) => a.id !== leadAgent.id && !(a.id === 'gemini' && agents.some((x) => x.id === 'antigravity')));
-  const defaults = (others.length ? others : [leadAgent]).map((a) => agents.indexOf(a));
-  const memberAgents = await select(`${step(3, 'Who is on the team?')}`, agentItems(agents, models), { multi: true, picked: defaults, ...io });
+  // By default: your saved agents, or else one member from every other vendor (Gemini CLI only if
+  // Antigravity isn't here: it serves the same models).
+  const others = pool.filter((a) => a.id !== leadAgent.id && (config?.agents?.length || !(a.id === 'gemini' && pool.some((x) => x.id === 'antigravity'))));
+  const memberAgents = await pickAgents(`${step(3, 'Who is on the team?')}`, { multi: true, picked: others.length ? others : [leadAgent] });
   const members = [];
   for (const a of memberAgents) {
     const model = await pickModel(a, models, io, `  ${a.label}: which model?`);
@@ -91,7 +126,7 @@ export async function startWizard(cwd, { goal: givenGoal, io = {} } = {}) {
   const auditChoices = [
     { label: 'No auditor', value: null },
     { label: 'Pick one from another vendor for me', hint: 'checks the lead after it signs off', value: 'auto' },
-    ...agents.map((a) => ({ label: a.label, value: a })),
+    ...pool.map((a) => ({ label: a.label, value: a })),
   ];
   const auditPick = await select(`${step(4, 'An auditor?')} ${T.muted('a second opinion on the lead\'s result')}`, auditChoices, { initial: 1, ...io });
   const audit = auditPick && auditPick !== 'auto' ? { agent: auditPick.id, model: await pickModel(auditPick, models, io, `  ${auditPick.label}: which model audits?`) } : auditPick;

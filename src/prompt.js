@@ -3,7 +3,7 @@
 // Without a TTY they fall back to plain numbered input, so they also work in pipes and tests.
 
 import { createInterface } from 'node:readline';
-import { theme } from './theme.js';
+import { cut, theme, vlen } from './theme.js';
 
 const ESC = '\x1b[';
 const tty = (input, out) => Boolean(input?.isTTY && out?.isTTY && input.setRawMode);
@@ -50,6 +50,35 @@ export function selectKey(state, key) {
 }
 
 /**
+ * The lines select() draws for a state: the title (one line per row it has), the visible window of
+ * items and a "more" line. Pure, for tests. Every line is cut to `width` cells, and the window is
+ * sized so that all of it fits in `height` rows: a line that wrapped, or a list taller than the
+ * terminal, would break the cursor-up redraw and make the text crawl on every keypress.
+ */
+export function selectLines(title, items, state, { width = 79, height = 24, multi = false, help = '' } = {}) {
+  const head = String(title).split('\n');
+  head[head.length - 1] = `${C.bold(head[head.length - 1])}${help ? `  ${C.faint(help)}` : ''}`;
+  const room = Math.max(1, height - head.length - 2); // title rows, the "more" line, the cursor's row
+  const rows = Math.min(items.length, 12, room);
+  const scroll = items.length > rows;
+  const top = scroll ? Math.max(0, Math.min(state.index - Math.floor(rows / 2), items.length - rows)) : 0;
+  const view = items.slice(top, top + rows);
+  const more = scroll ? C.dim(`  ${top > 0 ? '↑ ' : '  '}${items.length - top - view.length > 0 ? '↓ ' : '  '}${items.length} in all`) : '';
+  const lines = [...head, ...view.map((it, j) => {
+    const i = top + j;
+    const cur = i === state.index;
+    const mark = multi ? (state.picked.has(i) ? C.green('◉') : C.faint('○')) : '';
+    const text = cut(` ${cur ? C.accent('❯') : ' '} ${mark ? `${mark} ` : ''}${cur ? C.bold(it.label) : it.label}${it.hint ? `  ${C.dim(it.hint)}` : ''}`, width);
+    if (!cur || !T.depth) return text;
+    return T.select(`${text.replace(/\x1b\[0m/g, `\x1b[0m${T.selectOpen}`)}${' '.repeat(Math.max(0, width - vlen(text)))}`);
+  }), ...(more ? [more] : [])];
+  return lines.map((l) => cut(l, width));
+}
+
+/** Rows these lines take on a terminal `cols` wide (a line longer than that wraps). */
+const rowsOf = (lines, cols) => lines.reduce((n, l) => n + Math.max(1, Math.ceil(vlen(l) / Math.max(1, cols))), 0);
+
+/**
  * Pick one item (or several with multi). items: [{ label, hint?, value }].
  * Returns the value (or an array of values for multi).
  */
@@ -58,36 +87,35 @@ export async function select(title, items, { multi = false, initial = 0, picked 
   if (!tty(inp, out)) return selectPlain(title, items, { multi, initial, inp, out });
   let state = { index: Math.min(initial, items.length - 1), picked: new Set(picked), multi, count: items.length };
   const help = multi ? '↑↓ move · space pick · a all · ⏎ done' : '↑↓ move · ⏎ choose';
-  let drawn = 0;
-  const rows = Math.max(5, Math.min(12, (out.rows || 24) - 6));
+  let prev = [];
+  const size = () => ({ width: Math.max(10, (out.columns || 80) - 1), height: Math.max(3, out.rows || 24) });
+  const up = (cols) => { const n = rowsOf(prev, cols); return n ? `\r${ESC}${n}A` : ''; };
   const draw = () => {
-    if (drawn) out.write(`${ESC}${drawn}A`);
-    const top = Math.max(0, Math.min(state.index - Math.floor(rows / 2), items.length - rows));
-    const view = items.length > rows ? items.slice(top, top + rows) : items;
-    const more = items.length > rows ? C.dim(`  ${top > 0 ? '↑ ' : '  '}${items.length - top - view.length > 0 ? '↓ ' : '  '}${items.length} in all`) : '';
-    const width = Math.min(out.columns || 80, 100);
-    const lines = [`${C.bold(title)}  ${C.faint(help)}`, ...view.map((it, j) => {
-      const i = items.length > rows ? top + j : j;
-      const cur = i === state.index;
-      const mark = multi ? (state.picked.has(i) ? C.green('◉') : C.faint('○')) : '';
-      const text = `${cur ? C.accent('❯') : ' '} ${mark ? `${mark} ` : ''}${cur ? C.bold(it.label) : it.label}${it.hint ? `  ${C.dim(it.hint)}` : ''}`;
-      if (!cur || !T.depth) return ` ${text}`;
-      const len = [...text.replace(/\x1b\[[0-9;]*m/g, '')].length;
-      return T.select(` ${text.replace(/\x1b\[0m/g, `\x1b[0m${T.selectOpen}`)}${' '.repeat(Math.max(0, width - len - 2))}`);
-    }), ...(more ? [more] : [])];
-    out.write(lines.map((l) => `${ESC}2K${l}`).join('\n') + '\n');
-    drawn = lines.length;
+    const { width, height } = size();
+    const lines = selectLines(title, items, state, { width, height, multi, help });
+    out.write(`${up(width + 1)}${ESC}J${lines.join('\n')}\n`);
+    prev = lines;
   };
   return new Promise((resolve, reject) => {
+    const onResize = () => draw();
+    const restore = () => { out.write(`${ESC}?25h`); };
     inp.setRawMode(true); inp.resume(); out.write(`${ESC}?25l`);
-    const finish = (fn) => { inp.off('data', onKey); inp.setRawMode(false); inp.pause(); out.write(`${ESC}?25h`); fn(); };
+    process.on('exit', restore);
+    out.on?.('resize', onResize);
+    const finish = (fn) => { inp.off('data', onKey); out.off?.('resize', onResize); process.off('exit', restore); inp.setRawMode(false); inp.pause(); restore(); fn(); };
     const onKey = (buf) => {
-      state = selectKey(state, String(buf));
+      // Keys that arrive together (auto-repeat, a slow terminal) are handled one by one.
+      for (const key of String(buf).match(/\x1b\[[0-9;]*[A-Za-z~]|\x1bO[A-Za-z]|[\s\S]/g) || []) {
+        state = selectKey(state, key === '\x1bOA' ? '\x1b[A' : key === '\x1bOB' ? '\x1b[B' : key);
+        if (state.cancel || state.done) break;
+      }
       if (state.cancel) return finish(() => reject(new Cancelled()));
       if (state.done) {
         const chosen = multi ? [...state.picked].sort((a, b) => a - b).map((i) => items[i]) : [items[state.index]];
-        if (drawn) out.write(`${ESC}${drawn}A${ESC}J`);
-        out.write(`${C.bold(title)}  ${C.accent(chosen.map((c) => c.label).join(', '))}\n`);
+        const { width } = size();
+        out.write(`${up(width + 1)}${ESC}J`);
+        const head = String(title).split('\n'); const last = head.pop();
+        out.write(`${head.map((l) => `${cut(l, width)}\n`).join('')}${cut(`${C.bold(last)}  ${C.accent(chosen.map((c) => c.label).join(', '))}`, width)}\n`);
         return finish(() => resolve(multi ? chosen.map((c) => c.value) : chosen[0].value));
       }
       draw();
