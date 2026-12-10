@@ -38,7 +38,10 @@ Vendors have promised interoperable agent context, but there's no spec yet. **he
 
 | | | |
 |---|---|---|
-| 👥 **Teams** | `team` · `top` | A lead agent on any model splits the goal, assigns tasks to members on other vendors and models (sub-teams too), reviews the result and orders follow-ups. You watch it live. |
+| 🏠 **The app** | `headagent` | Press a number: start a team, watch it, look back at runs, check which agents are ready. First run shows which CLIs are signed in and sets your defaults. |
+| 👥 **Teams** | `team` · `top` | A lead agent on any model asks you first, splits the goal, assigns tasks to members on other vendors and models (sub-teams too), reviews the result and orders follow-ups. You watch it live. |
+| ✉ **Steer** | `m` · `r` · `steer` | Tell a working agent something mid-task (it resumes its own session with your message), or send a task back for a revision. |
+| 🚢 **Ship** | `ship` · `--pr` | Commit only the team's changes to a new branch, push, open a draft PR. |
 | 🎼 **Orchestrate** | `relay` · `delegate` · `fanout` · `work` | Plan with one agent, build with another, review with a third. Fan a question out to all of them. Turn any CLI into a worker. |
 | 📨 **Talk** | the agent bus | Agents message each other, share a task board with assignments and dependencies, and lease files so parallel edits never collide. All over MCP, from inside their normal sessions. |
 | 🔁 **Hand off** | `switch` · `handoff` · `resume` | Move an unfinished session to another agent with goal, plan, files, failing commands and git state. |
@@ -55,13 +58,13 @@ headagent doctor                     # what's installed, what's connected, what 
 cd your-repo
 headagent init                       # import CLAUDE.md, AGENTS.md, Cursor/Copilot/Windsurf/Antigravity rules → .headagent/
 
-headagent                            # the start screen: your goal, who leads, who's on the team, the lead's questions, go
+headagent                            # the app: 1 start a team · 2 watch · 3 runs · 4 agents · 5 quick task · 6 hand off · 7 rules · 8 settings · 9 demo
 
 # or all in one line:
 headagent team "Add rate limiting with tests and docs" \
   --lead claude@claude-fable-5-2 \
-  --members backend=codex@gpt-5.5,frontend=antigravity@gemini-4-hydrogen-medium,docs=opencode@ollama/qwen2.5-coder:14b \
-  --audit auto --worktrees
+  --members backend=codex@gpt-6-luna,frontend=antigravity@gemini-4-hydrogen-medium,docs=opencode@ollama/qwen2.5-coder:14b \
+  --audit auto --worktrees --branch
 headagent top                        # live org chart, tasks, messages and cost (in any terminal)
 headagent team --demo                # see the dashboard with a simulated team, no agents needed
 
@@ -170,6 +173,18 @@ headagent top --once          # one frame, for scripts and CI logs
 ```
 
 **Look inside.** Use ↑↓ to pick an agent or a task and press Enter: you see the exact instructions the lead gave it, what it is doing right now (files read and edited, commands run), its report and how its worktree merged. `b` shows the brief you agreed on with the lead. `Esc` goes back.
+
+**Steer and revise.** Press `m` on a working agent and type: headagent stops its CLI and resumes the same session with your message (Claude Code `--resume`, Codex `exec resume`, Antigravity `--conversation`, OpenCode `--session`), so it takes it in and carries on. Press `r` on any task to send it back with a revision note: it is re-queued and runs again, and tasks that depended on it run again too. Both also work as commands (`headagent steer <agent> "<message>" [--revise]`) and as the MCP tool `headagent_steer`, so a lead agent you're chatting with can do it for you.
+
+### `headagent ship`: from a run to a pull request
+
+```bash
+headagent team "<goal>" --branch       # commit an approved run to headagent/<goal> and switch to it
+headagent team "<goal>" --pr           # …and push it and open a draft pull request (gh)
+headagent ship [--run <id>] [--pr]     # ship a finished run later
+```
+
+Only the team's changes go into the commit. headagent snapshots your working tree when the run starts, so anything you had uncommitted before stays out of the commit (and stays uncommitted); if the team touched the same lines, it refuses instead of mixing them. The commit is yours (your git identity), and its message has the goal, the brief's acceptance criteria, who did what on which vendor and model, the lead's and the auditor's verdicts and the cost. In a terminal, after an approved run, headagent asks before it commits, and asks again before it pushes.
 
 `headagent team` shows the dashboard by itself when run in a terminal. Press `q` to hide it; the team keeps working. `headagent top` in a second terminal shows any activity on the bus, including agents coordinating each other over MCP. The lead can also be an agent you're chatting with: ask Claude Code to *"use headagent_team to have Codex build it and Gemini test it"*.
 

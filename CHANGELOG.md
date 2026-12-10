@@ -4,12 +4,21 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-10
+
+### Added
+- The app: `headagent` alone in a terminal opens a home screen with numbered sections: 1 start a team run, 2 watch, 3 runs (replay, the report rendered as markdown, the changes, ship), 4 agents (live readiness, versions, how to sign in, MCP setup, doctor), 5 quick task (ask one agent, ask several, relay), 6 hand off a session (your sessions first, with their first prompt), 7 project rules, 8 settings, 9 the demo. Numbers jump, Esc goes back, `?` is help.
+- First run: a short animated intro while every agent CLI checks in (ready, needs sign-in, or not installed, with the exact command to fix it; no model is called), then onboarding: pick the agents headagent should use and the default lead, and connect the MCP server. Saved to `~/.config/headagent/config.json`; the start screen starts from it. `headagent onboard` runs it again; `HEADAGENT_NO_ANIMATION=1`, `NO_COLOR` or `CI` turn the animation off.
+- Steering: tell a working agent something and it takes it in and carries on (`m` in the dashboard, `headagent steer <agent> "<message>"`, MCP `headagent_steer`). headagent stops the CLI and resumes the same session with the message (Claude Code `--resume`, Codex `exec resume`, Antigravity `--conversation`, OpenCode `--session`); CLIs that can't resume are restarted with the message and what they had reported. Works for members, the lead while it plans or reviews, and the auditor.
+- Revise: `r` in the dashboard (or `--revise`, or `revise: true` over MCP) sends a task back with a revision note: it is stopped, re-queued and run again, and tasks that depended on it run again too. A revise of the lead re-plans. At most three re-queues per task.
+- Ship: `headagent ship`, `headagent team --branch [name]` and `--pr` commit only the team's changes to a new branch (work that was uncommitted before the run stays out), and optionally push and open a draft pull request with `gh`. In a terminal, an approved run asks "Approve this output?", then whether to commit and whether to push. New MCP tool `headagent_ship`, plus `branch` / `pr` on `headagent_team`.
+
 ### Changed
 - A new look for every screen, on one palette taken from the logo: rounded panels with their titles in the border, status pills, a key bar at the bottom, a highlighted row for your pick, vendor colors that match across screens, 24-bit color where the terminal supports it (256 colors otherwise, none with `NO_COLOR`).
 - The dashboard uses wide terminals: organization, tasks and messages on the left, and on the right a live feed of what the picked agent (or whoever is busy) is doing. The detail view has tabs: Overview (the lead's instructions and the report), Activity, and Diff (the patch each writing task made, recorded for every task in a git repo).
 - The start screen, the lead's questions, `headagent help` and the org chart use the same look.
 
-### Added
+### Added (also in this release)
 - You can look inside a run. In `headagent top` (and the live view of `headagent team`), ↑↓ picks an agent or a task and Enter opens it: for a task, the lead's exact instructions, what the agent is doing right now (files read and edited, commands run, its last words), its report and the worktree merge; for an agent, its status, cost and tasks. `b` shows the agreed brief. Activity comes from each CLI's streamed events (Claude Code and Antigravity now run with `stream-json`; Codex `--json`; OpenCode JSON events), saved per task under `.headagent/runs/<run>/`. The `--demo` run has all of this, simulated.
 - A start screen: `headagent` alone in a terminal (or `headagent team` with no goal) asks for the goal, the lead (agent, then model, listed from the CLIs themselves), the members and their roles, an auditor and worktrees, shows the org chart and starts the run. It can save the team as the repo's default.
 - The lead asks before it plans. In a terminal, `headagent team` first lets the lead study the repo and ask you its questions in rounds: only decisions (facts it looks up itself), at most five a round, never two that hinge on each other, each with its recommended answer (Enter accepts it, a number picks an option, `?` leaves it to the lead, `done` stops). It then writes a brief with acceptance criteria that you approve or correct; the plan, member prompts, the lead's review and the auditor are all held to it, and it is in the report. `--no-grill` skips it, `--brief <file>` supplies your own, and MCP `headagent_team` takes `brief`. Inspired by the `grilling` skill in mattpocock/skills.
@@ -20,6 +29,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `headagent doctor` warns when Codex's Linux sandbox can't start. Ubuntu 23.10+ blocks unprivileged user namespaces, so bubblewrap fails and Codex can't run a single command, not even to read a file; it then answers from memory. The warning shows the AppArmor fix.
 
 ### Fixed
+- Arrow-key lists and dashboards no longer make the text crawl on narrow or short terminals: every line fits the terminal with a spare column, lists fit its height and redraw when it is resized.
 - Antigravity in headless `write`/`check` mode: actions without an allow-rule are denied, and when the model's first step (often `ls -la`) was denied it stopped with an empty answer that counted as success. The runner now passes allow-rules through `--settings` (read-only inspection, plus git-read in `read` or tests/linters/builds in `check`/`write`), reports an empty answer as a failure with the denied actions, and notes denied actions in the output.
 - Codex: answers, session ids and token usage come from `codex exec --json` events.
 - Agents now get `PWD` set to their working directory. OpenCode took the project folder from `$PWD`, so a delegated run could work in the caller's folder instead of the target repo.
