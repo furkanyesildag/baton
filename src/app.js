@@ -54,8 +54,12 @@ export function listRuns(cwd) {
       } catch { /* skip unreadable */ }
     }
   }
-  return [...live, ...old].filter((r) => r.goal).sort((a, b) => Date.parse(b.started || 0) - Date.parse(a.started || 0));
+  // Most recently active first: a conversation continued today comes before one started today.
+  return [...live, ...old].filter((r) => r.goal).sort((a, b) => lastActive(b) - lastActive(a));
 }
+
+/** When a run (a conversation) was last active: its latest follow-up, its end, or its start. */
+export const lastActive = (r) => Math.max(Date.parse(r.started || 0) || 0, Date.parse(r.ended || 0) || 0, Date.parse(r.followUps?.at(-1)?.at || 0) || 0);
 
 const STATUS_TEXT = { ready: 'ready', signin: 'needs sign-in', missing: 'not installed', unknown: 'couldn\'t confirm sign-in' };
 const statusText = (r) => [STATUS_TEXT[r.status] || r.status, r.detail].filter(Boolean).join(' · ');
@@ -400,10 +404,18 @@ export function homeScreen() {
       const active = runs.find((r) => !r.ended);
       const agents = (app.data.agents() || []).filter((a) => a.installed);
       const bundle = app.data.bundle();
+      // The conversation you were last in, one key away.
+      const last = !active ? runs.find((r) => r.ended && (r.kind || 'team') === 'team') : null;
       return [
+        ...(last ? [{
+          key: 'c', label: `Continue: ${cut(last.goal, 34)}`, badge: T.muted(ago(new Date(lastActive(last)).toISOString())),
+          hint: 'Pick up where you left off: the same lead and team, and the lead remembers the conversation. Say what is next, talk to an agent, or ship it.',
+          preview: (a, w) => conversationPreview(a, last, w),
+          run: (a) => a.push({ ...runResultScreen(a, { runId: last.id, record: last }), title: cut(last.goal, 40) }),
+        }] : []),
         { key: '1', label: 'Start a team run', hint: 'Type a goal, pick a lead and a team; the lead asks you first, then plans, delegates and reviews.', preview: previewStart, run: (a) => a.push(newRunScreen(a)) },
         { key: '2', label: 'Watch', badge: active ? T.yellow('● running') : '', hint: 'The live dashboard: org chart, tasks, what each agent is doing. ↑↓ + Enter inside to look closer.', preview: previewWatch, run: (a) => { if (active) return a.suspend(() => a.commands.top?.({ _: [], run: active.id }, a.cwd), { pauseAfter: false }); const last = listRuns(a.cwd)[0]; return last ? a.push({ ...runResultScreen(a, { runId: last.id, record: last }), title: cut(last.goal, 40) }) : a.say(a.T.yellow('No team runs here yet: start one with 1.')); } },
-        { key: '3', label: 'Runs', badge: runs.length ? T.muted(`${runs.length}`) : '', hint: 'Past team runs: replay, read the report, see the changes, ship them to a branch or PR.', preview: previewRuns, run: (a) => a.push(runsScreen()) },
+        { key: '3', label: 'Conversations', badge: runs.length ? T.muted(`${runs.length}`) : '', hint: 'Every team run is a conversation you can come back to: continue it with more work or changes, talk to its agents, read the report, ship it.', preview: previewRuns, run: (a) => a.push(runsScreen()) },
         { key: '4', label: 'Agents', badge: T.muted(`${agents.length} found`), hint: 'Which agent CLIs are on this machine, their models, how to sign in, connecting headagent over MCP.', preview: previewAgents, run: (a) => a.push(agentsScreen()) },
         { key: '5', label: 'Quick task', hint: 'One task for one agent, the same question to several at once, or a plan → build → review relay.', run: (a) => a.push(quickScreen()) },
         { key: '6', label: 'Hand off a session', hint: 'Continue an unfinished Claude Code, Codex or Antigravity session in another agent.', preview: previewSessions, run: (a) => a.push(sessionsScreen()) },
@@ -483,16 +495,28 @@ function previewRules(app) {
 
 // ---- Runs
 
+/** A conversation at a glance: its goal, each turn and how it ended. */
+function conversationPreview(app, r, w) {
+  const { T } = app;
+  const turns = [{ text: r.goal, at: r.started }, ...(r.followUps || [])];
+  return [
+    ...wrap(r.goal, w).map((l) => T.bold(l)), '',
+    `${runPill(T, r)} ${T.muted(`${turns.length} turn${turns.length > 1 ? 's' : ''}${r.costUsd ? ` · $${r.costUsd.toFixed(2)}` : ''}`)}`, '',
+    ...turns.slice(-6).flatMap((t, i, all) => wrap(`${i === 0 && turns.length <= 6 ? 'goal' : 'then'}: ${t.text}`, w - 2).slice(0, 2).map((l, j) => `${j ? '  ' : T.faint('· ')}${T.muted(l)}`)),
+    ...(r.leadSession ? ['', T.faint('The lead remembers this conversation.')] : []),
+  ];
+}
+
 function runsScreen() {
   return listScreen({
-    title: 'Runs',
-    empty: 'No team runs in this repo yet. Start one from Home → 1.',
+    title: 'Conversations',
+    empty: 'No conversations in this repo yet. Start a team run from Home → 1.',
     rows: (app) => (app.data.runs() || []).map((r) => {
       const { T } = app;
       const agents = [...new Set(Object.values(r.nodes || {}).map((n) => n.agent))];
       return {
         rec: r, title: cut(r.goal, 60),
-        line: `${pad(runPill(T, r), 12)} ${pad(T.muted(ago(r.started)), 12)} ${pad(r.costUsd ? `$${r.costUsd.toFixed(2)}` : '', 7)} ${agents.map((a) => T.fg(VENDORS[a] || PALETTE.text)('●')).join('')} ${r.goal}`,
+        line: `${pad(runPill(T, r), 12)} ${pad(T.muted(ago(new Date(lastActive(r)).toISOString())), 12)} ${pad(r.costUsd ? `$${r.costUsd.toFixed(2)}` : '', 7)} ${agents.map((a) => T.fg(VENDORS[a] || PALETTE.text)('●')).join('')} ${r.goal}`,
       };
     }),
     onOpen: (row, app) => app.push(runScreen(row.rec)),
@@ -704,6 +728,11 @@ export async function runApp(cwd, opts = {}) {
   if (opts.firstRun) {
     app.push(homeScreen());
     app.push(lookScreen(app, { first: true, onDone: (a) => { a.pop(); a.push(skillsScreen(a, { defaults: true, first: true, onDone: (b) => { b.pop(); b.say(b.T.green('✓ all set. Press 1 to start a team run.')); } })); } }));
+  }
+  // `headagent continue`: straight into that conversation, with Home behind it.
+  if (opts.openRun && !opts.firstRun) {
+    const r = listRuns(cwd).find((x) => x.id === opts.openRun);
+    if (r) { app.push(homeScreen()); app.push({ ...runResultScreen(app, { runId: r.id, record: r }), title: cut(r.goal, 40) }); }
   }
   if (opts.readiness) opts.readiness().then((r) => { app.data.readiness = r; app.paint(); }).catch(() => {});
   await app.run();

@@ -50,10 +50,10 @@ test('app: numbers jump, enter opens, esc goes back, q quits; actions call the c
   const { app, calls, screen, keys } = fakeApp();
   assert.match(screen(), /1 {2}Start a team run[\s\S]*9 {2}Try the demo/);
   keys('3');
-  assert.match(screen(), /Home › Runs/);
+  assert.match(screen(), /Home › Conversations/);
   assert.match(screen(), /APPROVED .*Add a pad helper/);
   keys('\r');
-  assert.match(screen(), /Home › Runs › Add a pad helper/);
+  assert.match(screen(), /Home › Conversations › Add a pad helper/);
   assert.match(screen(), /APPROVED/);
   assert.match(screen(), /3 {2}Talk to the team/);
   keys('5');

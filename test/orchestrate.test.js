@@ -31,7 +31,10 @@ test('built-in runners use each CLI\'s headless flags', () => {
   assert.match(getRunner('claude').args('P', 'write', ctx)[8], /Bash\(npm test:\*\),.*Bash\(git diff:\*\)/);
   assert.ok(!getRunner('claude').args('P', 'write', ctx)[8].includes('Bash(rm'));
   assert.deepEqual(getRunner('claude').args('P', 'read', ctx).slice(5, 9), ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit']);
-  assert.equal(getRunner('claude').args('P', 'read', ctx)[10], 'Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*)');
+  const readAllow = getRunner('claude').args('P', 'read', ctx)[10];
+  assert.match(readAllow, /^Bash\(git status:\*\),Bash\(git diff:\*\),Bash\(git log:\*\),Bash\(git show:\*\),/);
+  assert.match(readAllow, /Bash\(cat:\*\).*mcp__headagent$/, 'plain inspection and the team\'s own tools');
+  assert.doesNotMatch(readAllow, /npm test/, 'read mode runs no tests');
   const extra = { agents: { claude: { args: { write: ['--allowedTools', 'Bash(npm test:*)'] } }, codex: { args: ['-m', 'o4'] } } };
   assert.deepEqual(getRunner('claude', extra).args('P', 'write', ctx).slice(-2), ['--allowedTools', 'Bash(npm test:*)']);
   assert.match(getRunner('claude', extra).args('P', 'read', ctx).at(-1), /git show/);

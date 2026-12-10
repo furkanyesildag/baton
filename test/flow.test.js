@@ -228,7 +228,7 @@ test('a run from the app: the result screen shows the verdict and commits the te
   keys('\r');
   await until(() => /beta replies to: Why\? \(in fake-beta-/.test(screen()));
   keys('\u001b', '\u001b');
-  assert.match(screen(), /Result/);
+  assert.match(screen(), /Conversation/);
   keys('6');
   await until(() => /Shipped/.test(screen()));
   assert.match(screen(), /Committed 1 file\(s\) to headagent\/add-greet/);

@@ -102,6 +102,31 @@ export function diffSince(root, base) {
   return { patch, files };
 }
 
+/** What changed between two snapshot commits: a short `git diff --stat` ('' when nothing did). */
+export function diffStat(root, from, to) {
+  return git(root, ['diff', '--stat=100', '--no-color', from, to]).trim();
+}
+
+/**
+ * Move a run's starting point past changes made outside the team: `base` plus what changed from
+ * `from` to `to` (your edits between two turns), as a new snapshot commit. Then the team's change
+ * (base → end) leaves your edits out. null when they don't apply cleanly on the base.
+ */
+export function rebaseSnapshot(root, base, from, to) {
+  const patch = git(root, ['diff', '--binary', '--no-color', '--no-ext-diff', from, to]);
+  if (!patch.trim()) return base;
+  const tmp = mkdtempSync(join(tmpdir(), 'headagent-idx-'));
+  const env = { GIT_INDEX_FILE: join(tmp, 'index') };
+  try {
+    git(root, ['read-tree', base], { env });
+    git(root, ['apply', '--cached', '--binary', '-'], { env, input: patch });
+    const tree = git(root, ['write-tree'], { env }).trim();
+    return git(root, ['commit-tree', tree, '-p', base, '-m', 'headagent snapshot (your changes between turns)'], { env }).trim();
+  } catch { return null; } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 export function removeWorktree(root, wt) {
   try { git(root, ['worktree', 'remove', '--force', wt.path]); } catch { /* fall back below */ }
   rmSync(wt.path, { recursive: true, force: true });

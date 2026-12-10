@@ -323,7 +323,7 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
   const canChat = interactive && steer && chatTarget(snap, sel);
   const canFollow = interactive && steer && followUpTarget(snap);
   const keys = interactive && run
-    ? [['↑↓', 'select'], ['⏎', 'open'], ...(canSteer ? [['m', 'message']] : []), ...(canRevise ? [['r', 'revise']] : []), ...(canFollow ? [['c', 'ask for changes']] : []), ...(canChat ? [['m', `talk to ${canChat.to}`]] : []), ...(run.brief ? [['b', 'brief']] : []), ['q', quitLabel]]
+    ? [['↑↓', 'select'], ['⏎', 'open'], ...(canSteer ? [['m', 'message']] : []), ...(canRevise ? [['r', 'revise']] : []), ...(canFollow ? [['c', 'continue']] : []), ...(canChat ? [['m', `talk to ${canChat.to}`]] : []), ...(run.brief ? [['b', 'brief']] : []), ['q', quitLabel]]
     : [['q', 'quit'], ...(run ? [] : [['headagent', 'start a team']])];
   const bar = compose ? composeBar(T, compose, W) : keyBar(T, keys, notice || endMsg || (run ? T.faint(run.ended ? 'report in .headagent/runs/' : 'headagent log -f for every message') : ''), W);
   return [header, ...body.slice(0, bodyH), bar].map((l) => cut(l, W)).join('\n');

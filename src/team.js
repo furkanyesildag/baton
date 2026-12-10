@@ -16,9 +16,9 @@ import { join } from 'node:path';
 import { ensureIgnored } from './bundle.js';
 import { claimTask, completeTask, createTask, inbox, logOffset, readLogFrom, readState, releaseFiles, send, updateRun } from './bus.js';
 import { manifestOf, verdictOf } from './orchestrate.js';
-import { MODES, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker } from './runners.js';
+import { MODES, SHELL_HINT, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker } from './runners.js';
 import { slugify, truncate, writeText } from './util/fs.js';
-import { applyPatch, createWorktree, diffSince, isGitRepo, removeWorktree, snapshotCommit, worktreePatch } from './worktree.js';
+import { applyPatch, createWorktree, diffStat, rebaseSnapshot, diffSince, isGitRepo, removeWorktree, snapshotCommit, worktreePatch } from './worktree.js';
 import { parseAgentSpec } from './spec.js';
 import { skillsIndex } from './skills.js';
 
@@ -168,6 +168,7 @@ export function planPrompt({ goal, lead, manifest, iso, skills = '' }) {
     rosterText(lead, manifest),
     '',
     'Study the repository (read-only — do not modify files) and split the goal into tasks for your team.',
+    SHELL_HINT,
     'If the goal comes with a <brief> agreed with the human, it is binding: every acceptance criterion in it must be met.',
     '- Assign each task to the best-suited member by name. Play to their strengths and models; spread the work.',
     '- Every task must be self-contained: a member sees only its own prompt, the results of the tasks it depends on, and the repo.',
@@ -291,6 +292,7 @@ function reviewPrompt({ goal, lead, tasks, round, rounds, manifest }) {
     `<results>\n${results}\n</results>`,
     '',
     'Check the actual state of the repository (`git status`, `git diff`, read the changed files) and run the project\'s tests yourself. Do NOT modify files.',
+    SHELL_HINT,
     'If the goal comes with a <brief> agreed with the human, it is binding: every acceptance criterion in it must be met.',
     'If a command fails only because of your own sandbox (EPERM or "operation not permitted" when spawning processes or opening sockets, a denied command), say so: that is a limit of where you run, not a defect in the code. Judge it from the code, the tests\' source and the other evidence, and do not ask for changes because of it alone.',
     'The FIRST line of your reply must be exactly `VERDICT: APPROVE` or `VERDICT: CHANGES`.',
@@ -318,6 +320,7 @@ export function auditPrompt({ goal, lead, tasks, review, manifest, auditor }) {
     `<lead-final-review>\n${truncate(review || '(none)', 4000)}\n</lead-final-review>`,
     '',
     'Inspect the actual repository yourself (`git status`, `git diff`, read the changed files) and run the tests yourself — do not take the reports\' word for it. Do NOT modify files.',
+    SHELL_HINT,
     'If the goal comes with a <brief> agreed with the human, it is binding: every acceptance criterion in it must be met.',
     'If a command fails only because of your own sandbox (EPERM or "operation not permitted" when spawning processes or opening sockets, a denied command), say so: that is a limit of where you run, not a defect in the code. Judge it from the code, the tests\' source and the other evidence, and do not ask for changes because of it alone.',
     'Check that the change fully meets the goal: correctness, edge cases, tests, security, unrelated changes, and claims in the reports or the lead\'s review that the diff does not back up.',
@@ -350,10 +353,34 @@ export async function followUpRun(root, { runId, feedback, timeoutMs, from = 'hu
   if (!rec || rec.kind !== 'team') throw new Error(`No team run ${runId}.`);
   if (!rec.ended) throw new Error('That run is still going: message the lead or send a task back from the dashboard instead.');
   if (!rec.team) throw new Error('That run is from an older headagent that did not record its team, so it cannot be continued. Start a new run.');
-  return runTeam(root, { goal: rec.goal, team: rec.team, rounds, auditRounds, timeoutMs, from, onEvent, runId, worktrees: rec.worktrees, brief: rec.brief, followUp: feedback.trim() });
+  return runTeam(root, { goal: rec.goal, team: rec.team, rounds, auditRounds, timeoutMs, from, onEvent, runId, worktrees: rec.worktrees, brief: rec.brief, followUp: feedback.trim(), leadSession: rec.leadSession || null });
 }
 
-export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null, followUp = null } = {}) {
+/**
+ * The conversation so far, as a summary any agent can read: the goal, the brief, each turn (what
+ * was asked, who did what, the lead's verdict) and the chats. A lead that cannot resume its own
+ * session (another CLI, an expired session) starts from this instead of from nothing.
+ */
+export function conversationDigest(root, rec) {
+  const turns = [{ n: 0, text: rec.goal }, ...(rec.followUps || [])];
+  // Task keys carry their turn: t1 (the goal), f2t1 (follow-up 2), f2a1t1 (its audit round).
+  const tasksOf = (n) => (rec.tasks || []).filter((t) => (n ? new RegExp(`^f${n}(?!\\d)`) : /^(?!f\d)/).test(String(t.key || '')));
+  const out = [`Goal: ${truncate(rec.goal, 600)}`];
+  if (rec.brief) out.push(`\nBrief agreed with the human:\n${truncate(rec.brief, 2000)}`);
+  for (const t of turns) {
+    const tasks = tasksOf(t.n);
+    out.push(`\n${t.n ? `Follow-up ${t.n} from ${t.from || 'the human'}: ${truncate(t.text, 800)}` : 'First turn: the goal above.'}`);
+    if (tasks.length) out.push(tasks.map((x) => `- ${x.id} ${x.title} (${x.assignee}${x.model ? ` on ${x.model}` : ''}, ${x.status}): ${truncate(String(x.result || '').replace(/\s+/g, ' '), 240)}`).join('\n'));
+  }
+  if (rec.review) out.push(`\nYour last review (verdict ${rec.leadVerdict || rec.status}):\n${truncate(rec.review, 1500)}`);
+  for (const name of Object.keys(rec.nodes || {})) {
+    const chat = chatLog(root, rec.id, name).slice(-6);
+    if (chat.length) out.push(`\nThe human's chat with ${name}:\n${chat.map((m) => `${m.who === 'you' ? 'Human' : name}: ${truncate(String(m.text).replace(/\s+/g, ' '), 300)}`).join('\n')}`);
+  }
+  return out.join('\n');
+}
+
+export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null, followUp = null, leadSession = null } = {}) {
   if (!goal?.trim()) throw new Error('A team needs a goal.');
   const manifest = manifestOf(root);
   const lead = team || resolveTeam(root);
@@ -365,10 +392,24 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
   // uncommitted. `headagent ship` commits exactly that difference (see src/ship.js).
   const inGit = isGitRepo(root);
   let baseSnapshot = null;
+  // Between turns the human (or another tool) may have changed the code: `since` says what, for
+  // the lead, and those edits are moved into the starting point so they never count as the team's.
+  let since = '';
+  let sinceNote = '';
+  let now = null;
+  if (inGit) { try { now = snapshotCommit(root); } catch { /* shipping just won't be possible */ } }
+  if (prev?.endSnapshot && now) { try { since = diffStat(root, prev.endSnapshot, now); } catch { /* not fatal */ } }
   // A follow-up keeps the run's starting point, so shipping it ships the whole change; once the
   // run was shipped, the follow-up starts from now and ships on its own.
-  if (prev && prev.baseSnapshot && !prev.shipped) baseSnapshot = prev.baseSnapshot;
-  else if (inGit) { try { baseSnapshot = snapshotCommit(root); } catch { /* shipping just won't be possible */ } }
+  if (prev && prev.baseSnapshot && !prev.shipped) {
+    baseSnapshot = prev.baseSnapshot;
+    if (since && now) {
+      let moved = null;
+      try { moved = rebaseSnapshot(root, prev.baseSnapshot, prev.endSnapshot, now); } catch { /* keep the old one */ }
+      if (moved) baseSnapshot = moved;
+      else sinceNote = 'Your changes since the last turn overlap the team\'s, so shipping this run will include them too. Commit them yourself first if you want them separate.';
+    }
+  } else baseSnapshot = now;
   try { ensureIgnored(root); } catch { /* best effort: keeps the bus and run logs out of the snapshots */ }
 
   const fuN = prev ? (prev.followUps?.length || 0) + 1 : 0;
@@ -393,6 +434,7 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
       brief: brief ? truncate(brief, 8000) : null,
       baseSnapshot,
       team: lead,
+      leadSession: leadSession || null,
     });
   });
   if (prev) send(root, { from, to: lead.name, kind: 'message', text: `Follow-up ${fuN} on "${truncate(goal, 120)}": ${truncate(followUp, 2000)}`, data: { run: runId, followUp: fuN } });
@@ -407,10 +449,18 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
   if (iso) updateRun(root, runId, (r) => { r.worktrees = true; });
 
   // A follow-up: the team already did the goal; the human looked at the result and wants changes.
-  const baseGoal = prev ? `${fullGoal}\n\nThe team already worked on this goal: the result is in the repository (see its uncommitted changes${prev.shipped ? ' and the last commit' : ''}). Your review of it was:\n\n<previous-review>\n${truncate(prev.review || '(none)', 3000)}\n</previous-review>\n\nThe human (${from}) looked at the result and asks for this:\n\n<follow-up>\n${followUp}\n</follow-up>\n\nThe follow-up is binding and overrides the brief where they disagree. Plan ONLY the tasks it needs; do not redo work that is already fine.` : fullGoal;
+  // Tell the lead what changed between turns, so it plans from the repository as it is now.
+  if (sinceNote) send(root, { from: 'headagent', to: from, kind: 'status', text: sinceNote, data: { run: runId } });
+  const sinceText = since ? `\n\nSince the team's last turn, these files changed outside the team (by the human, another tool, or a commit). Read them before you plan; treat the changes as deliberate unless the follow-up says otherwise:\n<changed-since-last-turn>\n${truncate(since, 3000)}\n</changed-since-last-turn>` : '';
+  if (since) send(root, { from: 'headagent', to: lead.name, kind: 'status', text: `Files changed since the last turn:\n${truncate(since, 1500)}`, data: { run: runId } });
+  const baseGoal = prev ? `${fullGoal}\n\nThe team already worked on this goal: the result is in the repository (see its uncommitted changes${prev.shipped ? ' and the last commit' : ''}). Your review of it was:\n\n<previous-review>\n${truncate(prev.review || '(none)', 3000)}\n</previous-review>\n\nThe human (${from}) looked at the result and asks for this:\n\n<follow-up>\n${followUp}\n</follow-up>\n\nThe follow-up is binding and overrides the brief where they disagree. Plan ONLY the tasks it needs; do not redo work that is already fine.${sinceText}` : fullGoal;
+  // The lead keeps one session for the whole conversation (the brief, every plan and review, the
+  // follow-ups, the chats), so it remembers what it read and decided. If that session cannot be
+  // resumed, it starts fresh from the conversation summary.
+  const thread = { session: leadSession || null, digest: prev ? () => conversationDigest(root, { ...(readState(root).runs?.[runId] || prev), id: runId }) : null };
   const kp = prev ? `f${fuN}` : '';
   let runGoal = baseGoal;
-  let result = await leadLoop(root, { goal: runGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso, keyPrefix: kp });
+  let result = await leadLoop(root, { goal: runGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso, keyPrefix: kp, thread });
   // The lead can be asked to revise: it re-plans (with the revision note) and the work runs again,
   // bounded so a loop of revisions cannot spin forever.
   let leadRequeues = 0;
@@ -418,7 +468,7 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
     leadRequeues += 1;
     const notes = (result.steers || []).filter((s) => s.revise).map((s) => `- ${s.from}: ${s.text}`).join('\n');
     runGoal = `${baseGoal}\n\n<revision>\nThe human asked for a revision of this run:\n${notes}\n</revision>`;
-    result = await leadLoop(root, { goal: runGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso, keyPrefix: kp });
+    result = await leadLoop(root, { goal: runGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso, keyPrefix: kp, thread });
   }
   if (result.requeued) {
     result = { ...result, status: 'failed', review: `The lead was re-queued more than 3 times already.\n\n${result.review || ''}` };
@@ -435,14 +485,14 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
       const followGoal = `${fullGoal}\n\nThe team already worked on this goal (see the repository and its uncommitted changes). An independent auditor (${lead.auditor.name}) rejected the result:\n\n<auditor-findings>\n${truncate(audit.output, 4000)}\n</auditor-findings>\n\nPlan ONLY the follow-up tasks needed to address every finding.`;
       send(root, { from: lead.auditor.name, to: lead.name, kind: 'audit', text: `Sending the result back to ${lead.name} with ${audit.findings} finding(s).` });
       let followGoal2 = followGoal;
-      let again = await leadLoop(root, { goal: followGoal2, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `${kp}a${i + 1}`, iso });
+      let again = await leadLoop(root, { goal: followGoal2, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `${kp}a${i + 1}`, iso, thread });
       // A revise during the follow-up: the lead re-plans and runs again (bounded).
       let againRequeues = 0;
       while (again.requeued && againRequeues < 3) {
         againRequeues += 1;
         const notes = (again.steers || []).filter((s) => s.revise).map((s) => `- ${s.from}: ${s.text}`).join('\n');
         followGoal2 = `${followGoal}\n\n<revision>\nThe human asked for a revision of this follow-up:\n${notes}\n</revision>`;
-        again = await leadLoop(root, { goal: followGoal2, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `${kp}a${i + 1}`, iso });
+        again = await leadLoop(root, { goal: followGoal2, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `${kp}a${i + 1}`, iso, thread });
       }
       if (again.requeued) again = { ...again, status: 'failed' };
       allTasks.push(...again.tasks);
@@ -574,16 +624,37 @@ function setNode(root, runId, name, patch, usage) {
 }
 
 /** One lead with its members: plan → execute waves → review ⟲ follow-ups. Recurses for sub-teams. */
-async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth, keyPrefix = '', iso = false }) {
+async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, emit, depth, keyPrefix = '', iso = false, thread = { session: null } }) {
   const top = depth === 0;
   let leadRuns = 0;
+  let resumable = false;
+  try { resumable = Boolean(getRunner(lead.agent, manifest).resumable); } catch { /* unknown agent: runAgent reports it */ }
   const runLead = async (status, task, prompt, mode = 'read') => {
     const sink = logSink(root, runId, `${keyPrefix || ''}${lead.name}-${status}-${++leadRuns}`);
     setNode(root, runId, lead.name, { status, task, log: sink.name });
     if (top) updateRun(root, runId, (r) => { r.status = status; });
     emit({ type: 'lead', lead: lead.name, status });
-    const r = await steerableRun(root, { runId, node: lead, sink, emit }, prompt, { cwd: root, mode, timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name });
+    const opts = { cwd: root, mode, timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name };
+    // One session for the lead: plan, review, follow-ups and chats continue the same conversation.
+    const resume = resumable && thread.session ? thread.session : undefined;
+    // Without its session (a CLI that cannot resume, or none yet), a lead continuing a conversation
+    // reads the summary of it first.
+    const withHistory = (p) => (thread.digest ? `<conversation-so-far>\n${thread.digest()}\n</conversation-so-far>\n\n${p}` : p);
+    let r = await steerableRun(root, { runId, node: lead, sink, emit }, resume ? prompt : withHistory(prompt), { ...opts, resume });
+    if (resume && !r.ok && !r.requeued && !r.stopped) {
+      // Its session is gone (expired, another machine, a different CLI version): start fresh, from
+      // the conversation so far when there is one.
+      send(root, { from: 'headagent', to: '*', kind: 'status', text: `Could not resume ${lead.name}'s session (${truncate(r.error || 'no answer', 120)}); it starts fresh${thread.digest ? ' from a summary of the conversation' : ''}.`, data: { run: runId } });
+      thread.session = null;
+      const usage = r.usage;
+      r = await steerableRun(root, { runId, node: lead, sink, emit }, withHistory(prompt), opts);
+      if (usage?.costUsd) r.usage = { ...(r.usage || {}), costUsd: (r.usage?.costUsd || 0) + usage.costUsd };
+    }
     if (r.requeued) return r; // the lead was re-queued: nothing else may happen
+    if (r.session) {
+      thread.session = r.session;
+      if (top) updateRun(root, runId, (x) => { x.leadSession = r.session; });
+    }
     setNode(root, runId, lead.name, { status: r.ok ? 'idle' : 'failed', task: r.ok ? null : `failed: ${truncate(r.error, 80)}`, ...(r.session ? { session: r.session } : {}) }, r.usage || { costUsd: 0 });
     return r;
   };
@@ -888,18 +959,19 @@ export function chatLog(root, runId, name) {
   } catch { return []; }
 }
 
-function chatPrompt(rec, person, history, text, fresh) {
+function chatPrompt(rec, person, history, text, fresh, digest = '') {
   const ctx = fresh ? [
     `You are ${person.name}, the ${person.role} of a team run coordinated by headagent. The run has ended.`,
-    `<goal>\n${rec.goal}\n</goal>`,
+    digest ? `<conversation-so-far>\n${digest}\n</conversation-so-far>` : `<goal>\n${rec.goal}\n</goal>`,
     ...(person.task ? [`Your last task was ${person.task.id} "${person.task.title}". You reported:\n<your-report>\n${truncate(person.task.result || '(nothing)', 3000)}\n</your-report>`] : []),
-    ...(person.role === 'lead' && rec.review ? [`Your final review:\n<your-review>\n${truncate(rec.review, 3000)}\n</your-review>`] : []),
+    ...(person.role === 'lead' && rec.review && !digest ? [`Your final review:\n<your-review>\n${truncate(rec.review, 3000)}\n</your-review>`] : []),
     ...(history.length ? [`What the human and you said so far:\n${history.slice(-10).map((m) => `${m.who === 'you' ? 'Human' : 'You'}: ${truncate(m.text, 1200)}`).join('\n')}`] : []),
     '',
   ] : [];
   return [
     ...ctx,
     'The human is talking to you about the work, after the run. Answer them directly and concisely. If they ask you to change something, do it (if you are allowed to edit files here), check it, and say what you changed.',
+    SHELL_HINT,
     `<chat>\n${text}\n</chat>`,
   ].join('\n');
 }
@@ -916,14 +988,22 @@ export async function talkTo(root, { runId, name, text, mode = 'read', timeoutMs
   if (!person) throw new Error(`No ${name} in run ${runId}.`);
   const manifest = manifestOf(root);
   const history = chatLog(root, runId, name);
-  const lastSession = history.filter((m) => m.session).at(-1)?.session || person.session;
+  // The lead has one session for the whole conversation (see runTeam): a chat continues it, and
+  // the next follow-up continues from the chat.
+  const isLead = person.role === 'lead';
+  const lastSession = (isLead && rec.leadSession) || history.filter((m) => m.session).at(-1)?.session || person.session;
   let resumable = false;
   try { resumable = getRunner(person.agent, manifest).resumable; } catch { /* runAgent reports it */ }
   const resume = resumable && lastSession ? lastSession : undefined;
   const path = chatPath(root, runId, name);
   mkdirSync(join(root, '.headagent', 'runs', runId), { recursive: true });
   appendFileSync(path, `${JSON.stringify({ who: 'you', text, at: nowIso(), mode })}\n`);
-  const r = await runSteerable(person.agent, chatPrompt(rec, person, history, text, !resume), { cwd: root, busRoot: root, mode, timeoutMs, manifest, from: 'human', model: person.model || undefined, name: person.name, resume, onOutput });
+  const digest = isLead ? conversationDigest(root, { ...rec, id: runId }) : '';
+  const opts = { cwd: root, busRoot: root, mode, timeoutMs, manifest, from: 'human', model: person.model || undefined, name: person.name, onOutput };
+  let r = await runSteerable(person.agent, chatPrompt(rec, person, history, text, !resume, digest), { ...opts, resume });
+  // Its session could not be resumed: answer fresh, with the task, the report and the chat so far.
+  if (resume && !r.ok && !r.stopped) r = await runSteerable(person.agent, chatPrompt(rec, person, history, text, true, digest), opts);
+  if (isLead && r.session) updateRun(root, runId, (x) => { x.leadSession = r.session; });
   const reply = r.ok ? r.output : `(${r.error || 'failed'})`;
   appendFileSync(path, `${JSON.stringify({ who: 'agent', text: reply, at: nowIso(), session: r.session || null, ok: r.ok, costUsd: r.usage?.costUsd || 0, resumed: Boolean(resume) })}\n`);
   if (r.usage) setNode(root, runId, name, {}, r.usage);

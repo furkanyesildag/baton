@@ -13,7 +13,7 @@ Local-first · zero dependencies · MCP server included · MIT
 ![Linux · macOS · Windows](https://img.shields.io/badge/os-linux%20%C2%B7%20macos%20%C2%B7%20windows-informational)
 ![license: MIT](https://img.shields.io/badge/license-MIT-black)
 
-[Quick start](#quick-start) · [Guide](#the-guide) · [Teams](#teams-one-lead-any-models) · [Skills](#skills) · [Orchestration](#orchestration-agents-working-together) · [Agent bus](#the-agent-bus) · [Handoffs](#handoffs) · [Shared context](#one-context-every-agent) · [MCP](#mcp-server) · [Safety](#safety-model) · [Examples](examples/) · [Spec](spec/HEADAGENT-SPEC.md) · [Website](https://furkanyesildag.github.io/headagent/)
+[Quick start](#quick-start) · [Guide](#the-guide) · [Teams](#teams-one-lead-any-models) · [Conversations](#conversations-pick-up-where-you-left-off) · [Skills](#skills) · [Orchestration](#orchestration-agents-working-together) · [Agent bus](#the-agent-bus) · [Handoffs](#handoffs) · [Shared context](#one-context-every-agent) · [MCP](#mcp-server) · [Safety](#safety-model) · [Examples](examples/) · [Spec](spec/HEADAGENT-SPEC.md) · [Website](https://furkanyesildag.github.io/headagent/)
 
 <img src="docs/assets/promo.gif" alt="A 46-second tour of headagent: the intro while Claude Code, Codex, Antigravity and OpenCode check in; the home menu; setting up a team (Claude Fable leads Codex, Antigravity and a local OpenCode model, with a Codex auditor); the lead's questions with recommended answers; the live dashboard; messaging a working agent; a task's instructions and activity; approving and shipping to a branch" width="100%">
 
@@ -40,6 +40,7 @@ Vendors have promised interoperable agent context, but there's no spec yet. **he
 |---|---|---|
 | **The app** | `headagent` | Press a number: start a team (a full-screen form with a live org chart, the lead's questions as cards, the brief, the dashboard, then commit or PR from the result screen; afterwards ask for changes or talk to any agent about its work), watch it, look back at runs, check which agents are ready. First run shows which CLIs are signed in and sets your defaults. |
 | **Teams** | `team` · `top` | A lead agent on any model asks you first, splits the goal, assigns tasks to members on other vendors and models (sub-teams too), reviews the result and orders follow-ups. You watch it live. |
+| **Continue** | `continue` · `c` | Every run is a conversation you come back to. The lead keeps one session for all of it, is told what changed in the code since, and can be opened in its own CLI to carry on by hand. |
 | **Models** | `agent@a+b` · `m` | Give a member several models and the lead picks one per task: a strong model for the hard change, a cheap or local one for the rest. Agents that stop at their step limit are continued automatically. |
 | **The guide** | `help <topic>` · `?` | Every feature explained, one page per topic, in your terminal and inside the app. |
 | **Steer** | `m` · `r` · `steer` | Tell a working agent something mid-task (it resumes its own session with your message), or send a task back for a revision. |
@@ -74,6 +75,7 @@ headagent team --demo                # see the dashboard with a simulated team, 
 
 headagent relay "Add a /health endpoint with tests"          # plan → implement → cross-review
 headagent fanout "Is there a race in src/queue.ts?" --to claude,codex,antigravity
+headagent continue "now add rate limits per API key"   # the same lead and team, and the lead remembers
 headagent switch codex               # hit your Claude limit? continue in Codex, with full context
 ```
 
@@ -87,7 +89,7 @@ Every feature has a page in the built-in guide. Press `?` anywhere in the app, o
 headagent help             # every command, and the list of pages
 headagent help team        # how a team run works: the form, the brief, plan, work, review, audit
 headagent help models      # picking models, several per member, local models, step limits
-headagent help after       # after a run: ask for changes, talk to the team, ship
+headagent help after       # conversations: continue where you left off, talk to the team, ship
 headagent help dashboard   # watching, looking inside, steering and revising
 headagent help skills      # skills per project and per agent
 headagent team --help      # any command's --help opens its page
@@ -211,6 +213,22 @@ headagent ship [--run <id>] [--pr]     # ship a finished run later
 Only the team's changes go into the commit. headagent snapshots your working tree when the run starts, so anything you had uncommitted before stays out of the commit (and stays uncommitted); if the team touched the same lines, it refuses instead of mixing them. The commit is yours (your git identity), and its message has the goal, the brief's acceptance criteria, who did what on which vendor and model, the lead's and the auditor's verdicts and the cost. In a terminal, after an approved run, headagent asks before it commits, and asks again before it pushes.
 
 `headagent team` shows the dashboard by itself when run in a terminal. Press `q` to hide it; the team keeps working. `headagent top` in a second terminal shows any activity on the bus, including agents coordinating each other over MCP. The lead can also be an agent you're chatting with: ask Claude Code to *"use headagent_team to have Codex build it and Gemini test it"*.
+
+## Conversations: pick up where you left off
+
+Work on a project is never one request, so every team run is a conversation you can come back to.
+
+- **The lead keeps one session for all of it.** Its questions, the plan, every review, every follow-up and your chats with it continue the same session of its CLI (Claude Code `--resume`, Codex `exec resume`, OpenCode `--session`, Antigravity `--conversation`). It doesn't re-read the repository each turn, and it remembers why things were decided. In a real run with Claude as the lead, the plan, the review and the next turn's plan and review were all one session.
+- **It sees what changed in between.** Before each new turn, headagent tells the lead which files changed since the team's last turn: your own edits, another tool's, a commit.
+- **A summary is the safety net.** If the session can't be continued, the lead starts fresh from a summary of the conversation (goal, brief, every turn, its last review, your chats).
+
+```bash
+headagent continue "now add rate limits per API key"   # continue the latest conversation
+headagent continue --list                              # all of them, most recently active first
+headagent continue --run <id> "fix the flaky test"     # a specific one
+```
+
+In the app, `c` on the home screen opens the conversation you were last in, and Conversations (3) lists them all. `o` on a conversation opens the lead's session in its own CLI (for example `claude --resume <id>`), so you can carry on by hand; the next Continue picks up from there.
 
 ## Skills
 

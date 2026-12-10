@@ -3,6 +3,7 @@
 // ship), a quick task with live activity, and settings. Everything here renders into App screens
 // (see app.js): render(app, W, H) → lines, onKey(key, app) → true when handled.
 
+import { spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +18,7 @@ import { modelsByAgent } from './models.js';
 import { isGitRepo } from './worktree.js';
 import { loadConfig, saveConfig } from './config.js';
 import { liveDashboard, snapshot } from './tui.js';
-import { activityOf } from './runners.js';
+import { activityOf, interactiveResume } from './runners.js';
 import { findRun, hasRemote, shipRun, teamChanges } from './ship.js';
 import { menuScreen, renderMarkdown, textScreen, wrap } from './app.js';
 
@@ -487,7 +488,7 @@ export function interviewScreen(app, params) {
           } else if (r.cancel) st.change = null; else st.change = r.f;
           return true;
         }
-        if (key === '\r') { a.pop(); startRun(a, { ...params, brief: st.brief.brief, briefQa: st.history, briefUsage: st.usage }); return true; }
+        if (key === '\r') { a.pop(); startRun(a, { ...params, brief: st.brief.brief, briefQa: st.history, briefUsage: st.usage, leadSession: st.brief.session || null }); return true; }
         if (key === 'c') { st.change = { value: '', cursor: 0 }; return true; }
         if (key === '\u001b[A' || key === 'k') st.scroll = Math.max(0, st.scroll - 1);
         else if (key === '\u001b[B' || key === 'j') st.scroll++;
@@ -571,8 +572,8 @@ const watchRun = (app, getId, done) => app.suspend(async () => {
 }, { pauseAfter: false });
 
 /** Run the team on the live dashboard, then show the result screen in the app. */
-export function startRun(app, { goal, team, worktrees, brief = null, briefQa = [], briefUsage = null, after = 'ask' }) {
-  const job = startJob(app, (onEvent) => runTeam(app.cwd, { goal, team, worktrees, brief, briefQa, briefUsage, from: 'human', onEvent }));
+export function startRun(app, { goal, team, worktrees, brief = null, briefQa = [], briefUsage = null, leadSession = null, after = 'ask' }) {
+  const job = startJob(app, (onEvent) => runTeam(app.cwd, { goal, team, worktrees, brief, briefQa, briefUsage, leadSession, from: 'human', onEvent }));
   // Replace the form with the result screen, then open the dashboard.
   while (app.stack.length > 1) app.stack.pop();
   const screen = runResultScreen(app, { job, after });
@@ -626,9 +627,9 @@ export function runResultScreen(app, { runId = null, job = null, after = 'ask', 
     } catch (e) { a.say(a.T.red(`Not shipped: ${e.message}`)); }
   };
   const askForChanges = (a) => a.push(inputScreen({
-    title: 'Ask for changes',
-    prompt: 'What should be different? The lead plans only what this asks for, the team does it, the lead reviews it again (and the auditor, if there is one). It all stays in this run.',
-    placeholder: 'e.g. Use padStart instead, and add a test for negative widths',
+    title: 'Continue',
+    prompt: 'What next? More work, a change to what was done, or a fix. The same lead and team take it in this conversation: the lead continues its own session, so it remembers what it read and decided, and it is told what changed in the code since. It plans only what you ask for, the team does it, and it is reviewed again.',
+    placeholder: 'e.g. Now add rate limits per API key, and use padStart in the formatter',
     lines: 5,
     onSubmit: (text, x) => {
       job = startJob(x, (onEvent) => followUpRun(x.cwd, { runId: id(), feedback: text, from: 'human', onEvent }));
@@ -639,7 +640,7 @@ export function runResultScreen(app, { runId = null, job = null, after = 'ask', 
     },
   }));
   const screen = menuScreen({
-    title: 'Result',
+    title: 'Conversation',
     intro: (a, w) => {
       A = a;
       const T = a.T;
@@ -655,7 +656,9 @@ export function runResultScreen(app, { runId = null, job = null, after = 'ask', 
       // Things worth a second look: failed tasks (a model that stopped at its step limit, say).
       const failed = tasks.filter((t) => t.status === 'failed');
       for (const t of failed.slice(-3)) head.push(T.yellow(cut(`! ${t.id} ${t.assignee}: ${String(t.result || '').replace(/^FAILED:\s*/, '').split('\n')[0]}`, w)));
-      if (failed.length) head.push(...wrap('Ask for changes (2) to have the lead hand it to someone else, or talk to the agent (3).', w).map((l) => T.muted(l)));
+      if (failed.length) head.push(...wrap('Continue (2) to have the lead hand it to someone else, or talk to the agent (3).', w).map((l) => T.muted(l)));
+      const leadNode = r.team ? r.nodes?.[r.team.name] : null;
+      if (r.leadSession && leadNode) head.push(T.faint(cut(`The lead remembers this conversation (its ${agentLabelOf(leadNode.agent)} session continues).`, w)));
       return head;
     },
     items: (a) => {
@@ -676,7 +679,7 @@ export function runResultScreen(app, { runId = null, job = null, after = 'ask', 
       const review = String(r.review || '').replace(/^VERDICT:.*\n?/, '');
       return [
         { key: '1', label: 'What the lead said', hint: 'The lead\'s review of the work.', preview: (x, w) => renderMarkdown(x.T, review || '(no review)', w).slice(0, 60), run: (x) => x.push(textScreen('The lead\'s review', (y, w) => renderMarkdown(y.T, r.review || '(none)', w))) },
-        { key: '2', label: 'Ask for changes', hint: 'Not what you wanted, or something stopped half way? Say what should change: the lead plans just that, the team does it, the lead reviews it again. Same run.', run: askForChanges },
+        { key: '2', label: 'Continue', hint: 'What next: more work, a change, a fix. The same lead and team pick it up in this conversation; the lead remembers it and sees what changed in the code since.', run: askForChanges },
         { key: '3', label: 'Talk to the team', badge: a.T.muted(`${Object.keys(r.nodes || {}).length} agents`), hint: 'Ask any agent about its work, or give feedback on its feedback. Each one continues the session it worked in, so it remembers.', preview: (x, w) => peoplePreview(x, r, w), run: (x) => x.push(peopleScreen(x, rec)) },
         { key: '4', label: 'Read the report', hint: 'The brief, follow-ups, every task, the review, the audit and each member\'s answer.', run: (x) => x.push(textScreen('Report', (y, w) => renderMarkdown(y.T, readFileSyncSafe(join(y.cwd, '.headagent', 'runs', `${r.id}-team.md`)) || '(no report yet)', w))) },
         { key: '5', label: 'See the changes', badge: files ? a.T.muted(`${files.length} file(s)`) : '', hint: files ? 'Everything the team changed, as one diff.' : 'The diff each writing task made.', preview: (x) => (files || []).slice(0, 40).map((f) => `  ${x.T.green('•')} ${f}`), run: (x) => x.push(textScreen('Changes', (y) => diffOf(y, r))) },
@@ -684,6 +687,7 @@ export function runResultScreen(app, { runId = null, job = null, after = 'ask', 
           { key: '6', label: 'Commit to a new branch', hint: 'Only the team\'s changes; anything you had uncommitted before stays out. You end up on the new branch.', run: (x) => ship(x, {}) },
           ...(hasRemote(a.cwd) ? [{ key: '7', label: 'Commit, push and open a draft PR', hint: 'The same, then git push and a draft pull request with gh (or a link to open one).', run: (x) => ship(x, { push: true, pr: true }) }] : []),
         ] : []),
+        ...(openLead(r) ? [{ key: 'o', label: `Open the lead's session in ${agentLabelOf(r.nodes[r.team.name].agent)}`, hint: 'Carry on by hand, in the lead\'s own CLI, in the very conversation it had. Come back here and Continue: the lead picks up from where you left it.', run: (x) => openLead(r)(x) }] : []),
         { key: '8', label: 'Open the dashboard', hint: 'The final state: every agent\'s instructions, activity and diff.', run: watch },
         { key: '9', label: 'Replay it', hint: 'Play the run back from its recorded timeline.', run: (x) => x.suspend(() => x.commands.top?.({ _: [], replay: r.id }, x.cwd), { pauseAfter: false }) },
         { key: '0', label: 'Back home', run: (x) => { while (x.stack.length > 1) x.stack.pop(); x.paint(); } },
@@ -695,6 +699,18 @@ export function runResultScreen(app, { runId = null, job = null, after = 'ask', 
 }
 
 const readFileSyncSafe = (p) => { try { return readFileSync(p, 'utf8'); } catch { return ''; } };
+const agentLabelOf = (id) => ({ claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', antigravity: 'Antigravity', gemini: 'Gemini CLI' }[id] || id);
+
+/** Open the lead's session in its own interactive CLI (claude --resume, codex resume…), or null. */
+function openLead(r) {
+  const node = r?.team ? r.nodes?.[r.team.name] : null;
+  const cmd = node && interactiveResume(node.agent, r.leadSession);
+  if (!cmd) return null;
+  return (x) => x.suspend(() => {
+    const res = spawnSync(cmd[0], cmd[1], { stdio: 'inherit', cwd: x.cwd });
+    if (res.error) throw new Error(`Could not start ${cmd[0]}: ${res.error.message}`);
+  }, { pauseAfter: false });
+}
 
 function diffOf(app, r) {
   const T = app.T;
@@ -1158,7 +1174,7 @@ export function lookScreen(app, { first = false, onDone = null } = {}) {
         ...box(T, { title: `${T.bold('Result')}`, right: T.muted('the panel you are in'), width: iw, active: true, selectRow: 2, lines: [
           `${T.pill('APPROVED', PALETTE.green)} ${T.muted('3/3 tasks done · $0.41')}   ${T.pill('RUNNING')}`,
           '',
-          `${T.accent(T.bold('2'))}  ${T.bold('Ask for changes')}`,
+          `${T.accent(T.bold('2'))}  ${T.bold('Continue')}`,
           `${T.accent(T.bold('3'))}  ${T.bold('Talk to the team')} ${T.muted('3 agents')}`,
           `${T.accent(T.bold('5'))}  ${T.bold('See the changes')} ${T.muted('4 file(s)')}`,
           '',

@@ -7,7 +7,7 @@
 // (github.com/mattpocock/skills, MIT).
 
 import { describeNode, extractJson } from './team.js';
-import { runAgent } from './runners.js';
+import { getRunner, runAgent, SHELL_HINT } from './runners.js';
 import { truncate } from './util/fs.js';
 
 export const MAX_QUESTIONS = 5;
@@ -27,6 +27,7 @@ export function grillPrompt({ goal, lead, manifest, history = [], round = 1, max
     `Your team:\n${roster}`,
     '',
     'Study the repository yourself first (read-only: do not modify files). Facts that the code, docs, config or git history can answer are your job: never ask the human for them.',
+    SHELL_HINT,
     'Decisions are the human\'s: choices where reasonable people could differ and the answer changes what gets built — scope, behaviour in edge cases, interfaces and names, compatibility, dependencies, how it is tested, what "done" means.',
     'Treat the open decisions as a tree: some only make sense once others are settled. In each round ask only decisions whose prerequisites are already settled, never two questions where the answer to one could change the other.',
     `Ask at most ${MAX_QUESTIONS} questions in a round, the most consequential first. For each, give your recommended answer, and word the question so that accepting your recommendation is the natural "yes". Skip anything that does not change the outcome.`,
@@ -78,18 +79,26 @@ export async function runBrief(root, { goal, lead, manifest = {}, ask, maxRounds
   const history = [...prior];
   const usage = { costUsd: 0, inputTokens: 0, outputTokens: 0 };
   let stopped = false;
+  // The lead keeps one session from the first question on: it studies the repository once, and the
+  // team run continues the same session (returned as `session`), so the plan starts from all of it.
+  let resumable = false;
+  try { resumable = Boolean(getRunner(lead.agent, manifest).resumable); } catch { /* runAgent reports it */ }
+  let session = null;
   for (let round = 1; ; round++) {
     const final = stopped || round >= maxRounds;
     onEvent({ type: 'thinking', round });
-    const r = await runAgent(lead.agent, grillPrompt({ goal, lead, manifest, history, round: final ? maxRounds : round, maxRounds }), {
-      cwd: root, mode: 'read', timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name, onOutput,
-    });
+    const prompt = grillPrompt({ goal, lead, manifest, history, round: final ? maxRounds : round, maxRounds });
+    const opts = { cwd: root, mode: 'read', timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name, onOutput };
+    let r = await runAgent(lead.agent, prompt, { ...opts, resume: resumable && session ? session : undefined });
+    if (!r.ok && session) { session = null; r = await runAgent(lead.agent, prompt, opts); } // its session is gone: ask fresh
+    if (r.session) session = r.session;
     if (r.usage) { usage.costUsd += r.usage.costUsd || 0; usage.inputTokens += r.usage.inputTokens || 0; usage.outputTokens += r.usage.outputTokens || 0; }
     if (!r.ok) throw new Error(`${lead.name} could not prepare the brief: ${r.error}`);
     const parsed = parseGrill(r.output);
-    if (!parsed) return { brief: r.output.trim(), history, usage, rounds: round };
-    if (parsed.brief) return { brief: parsed.brief, history, usage, rounds: round };
-    if (final) return { brief: `${goal.trim()}\n\nOpen questions the lead still had (it decides them with its own recommendations):\n${parsed.questions.map((q) => `- ${q.title}: ${q.recommended}`).join('\n')}`, history, usage, rounds: round };
+    const done = (brief) => ({ brief, history, usage, rounds: round, session });
+    if (!parsed) return done(r.output.trim());
+    if (parsed.brief) return done(parsed.brief);
+    if (final) return done(`${goal.trim()}\n\nOpen questions the lead still had (it decides them with its own recommendations):\n${parsed.questions.map((q) => `- ${q.title}: ${q.recommended}`).join('\n')}`);
     const answers = await ask(parsed.questions, { round, maxRounds });
     if (!answers) { stopped = true; history.push(parsed.questions.map((q) => ({ ...q, answer: 'your call (use your recommendation)' }))); continue; }
     history.push(parsed.questions.map((q, i) => ({ ...q, answer: answers[i] || q.recommended || 'your call' })));

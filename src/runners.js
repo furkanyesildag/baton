@@ -42,8 +42,18 @@ export const VERIFY_CMDS = [
   'node --test', 'pytest', 'python -m pytest', 'go test', 'go vet', 'cargo test', 'cargo check', 'cargo clippy', 'make test',
   ...GIT_READ_CMDS,
 ];
-const CLAUDE_GIT_READ = GIT_READ_CMDS.map((c) => `Bash(${c}:*)`).join(',');
-const CLAUDE_VERIFY_TOOLS = VERIFY_CMDS.map((c) => `Bash(${c}:*)`).join(',');
+// Claude allows a compound command (`git status && cat a.js`) only when every part is allowed, and
+// its models look around with the shell, so plain read-only inspection is allowed in every mode.
+// mcp__headagent: the team's own tools (claim files, message a teammate), which -p mode would deny.
+const LOOK_CMDS = ['ls', 'cat', 'head', 'tail', 'wc', 'pwd', 'grep', 'rg', 'tree', 'echo', 'diff', 'sort'];
+const CLAUDE_LOOK = [...LOOK_CMDS.map((c) => `Bash(${c}:*)`), 'mcp__headagent'];
+// `git -C <this repo> diff` too (models reach for it once a plain command was refused), never another path.
+const gitAt = (cwd) => (cwd && !/[,()]/.test(cwd) ? GIT_READ_CMDS.map((c) => `Bash(${c.replace(/^git /, `git -C ${cwd} `)}:*)`) : []);
+const CLAUDE_GIT_READ = (cwd) => [...GIT_READ_CMDS.map((c) => `Bash(${c}:*)`), ...gitAt(cwd), ...CLAUDE_LOOK].join(',');
+const CLAUDE_VERIFY_TOOLS = (cwd) => [...VERIFY_CMDS.map((c) => `Bash(${c}:*)`), ...gitAt(cwd), ...CLAUDE_LOOK].join(',');
+
+/** Told to every headless agent: only plain commands are pre-approved, so it shouldn't wrap them. */
+export const SHELL_HINT = 'You run headless in the repository\'s root directory, where only plain commands are pre-approved: run them there directly (`git status`, `git diff`, the project\'s test command), without `cd` or `git -C`, or they are refused.';
 
 /** Antigravity allow-rules for headless runs: `command(npm test)` also covers `npm test --silent`. */
 // Its models look around with the shell first (`ls -la && ls src`), so allow plain read-only inspection too.
@@ -194,9 +204,9 @@ export const RUNNERS = {
     resumable: true,
     sessionFrom: SESSION.claude,
     args: (prompt, mode, ctx = {}) => ['-p', prompt, ...(ctx.resume ? ['--resume', ctx.resume] : []), '--output-format', 'stream-json', '--verbose', ...modelFlag('--model', ctx.model), ...{
-      read: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_GIT_READ],
-      check: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_VERIFY_TOOLS],
-      write: ['--permission-mode', 'acceptEdits', '--allowedTools', CLAUDE_VERIFY_TOOLS],
+      read: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_GIT_READ(ctx.cwd)],
+      check: ['--permission-mode', 'default', '--disallowedTools', 'Edit,Write,MultiEdit,NotebookEdit', '--allowedTools', CLAUDE_VERIFY_TOOLS(ctx.cwd)],
+      write: ['--permission-mode', 'acceptEdits', '--allowedTools', CLAUDE_VERIFY_TOOLS(ctx.cwd)],
       yolo: ['--permission-mode', 'bypassPermissions'],
     }[mode]],
     parse(stdout) {
@@ -431,6 +441,7 @@ export function delegatePrompt({ task, agent, from, mode = 'read', role, context
     `You are ${agent}, working as a sub-agent in a multi-agent team coordinated by headagent.`,
     `${from ? `${from} delegated this to you.` : 'You were handed this task.'}${role ? ` Your role: ${role}.` : ''}`,
     `Permissions: ${MODES[mode]}.`,
+    SHELL_HINT,
     'Work in the current repository and follow its agent instructions (AGENTS.md / CLAUDE.md / GEMINI.md).',
     "Don't ask questions — make reasonable assumptions and state them.",
     '',
@@ -460,7 +471,7 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
   try { runner = getRunner(agent, manifest); } catch (e) { return fail(e.message); }
 
   if (resume && !runner.resumable) return fail(`${runner.label} cannot resume a session.`);
-  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model, resume };
+  const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model, resume, cwd };
   const args = runner.args(prompt, mode, ctx);
   const bin = runner.binFor?.(ctx) || runner.bin;
   const env = {
@@ -561,6 +572,20 @@ export const hitStepLimit = (text) => STEP_LIMIT_RE.test(String(text || '').slic
 /** What an agent that stopped at its step limit is told when its session is continued. */
 export const CONTINUE_PROMPT = 'You stopped before finishing because you reached your step limit. Your tools work again now. Continue exactly where you left off: do the remaining steps, verify them, then give your final report (what you changed, what you checked, anything still open).';
 const MAX_CONTINUES = () => Number(process.env.HEADAGENT_MAX_CONTINUES ?? 2);
+
+/**
+ * How to open an agent's session in its own interactive CLI, so a person can carry on by hand in
+ * the very conversation the agent had: [bin, args], or null for CLIs without it.
+ */
+export function interactiveResume(agent, session) {
+  if (!session) return null;
+  return {
+    claude: ['claude', ['--resume', session]],
+    codex: ['codex', ['resume', session]],
+    opencode: ['opencode', ['--session', session]],
+    antigravity: ['agy', ['--conversation', session]],
+  }[agent] || null;
+}
 
 /** What a resumed agent is told when a message reaches it mid-task. */
 export function resumePromptFor(steers) {

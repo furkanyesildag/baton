@@ -35,6 +35,10 @@ function out(result, extra = {}) {
 }
 
 if (prompt.includes('PLEASE_FAIL')) { process.stderr.write('boom\n'); process.exit(3); }
+// A session that no longer exists (expired, another machine): the CLI refuses to resume it.
+if (resumed.startsWith('gone-')) { process.stderr.write(`No conversation found with session ID: ${resumed}\n`); process.exit(1); }
+if (state && prompt.includes('<conversation-so-far>')) appendFileSync(join(state, 'saw-digest.log'), `${process.env.HEADAGENT_AGENT}|${(prompt.match(/Follow-up 1 from [^:]+: ([^\n]+)/) || [])[1] || '-'}\n`);
+if (state && prompt.includes('<changed-since-last-turn>')) appendFileSync(join(state, 'saw-since.log'), `${(prompt.match(/<changed-since-last-turn>\n([^\n]+)/) || [])[1]}\n`);
 if (prompt.includes('PLEASE_HANG')) setTimeout(() => {}, 60_000);
 else if (prompt.includes('reached your step limit')) {
   // Continued after its step limit: finishes, unless the test wants it stuck for good.
@@ -43,7 +47,7 @@ else if (prompt.includes('reached your step limit')) {
   out('Maximum steps reached — I can no longer use tools.\nDone: read the files. Left: the edit and the tests.');
 } else if (prompt.includes('<chat>')) {
   out(`${name} replies to: ${(prompt.match(/<chat>\n([\s\S]*?)\n<\/chat>/) || [])[1] || ''}${resumed ? ` (in ${resumed})` : ' (fresh)'}`);
-} else if (resumed) {
+} else if (resumed && /while you were working/.test(prompt)) {
   // Steered: report what reached it, so tests can see the message was applied to the same session.
   const msgs = [...prompt.matchAll(/Message from (\S+) while you were working: (.+)/g)].map((m) => `${m[1]}: ${m[2]}`);
   out(`resumed ${resumed} with: ${msgs.join(' | ')}`);

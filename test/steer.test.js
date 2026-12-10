@@ -429,7 +429,7 @@ test('after a run, the dashboard offers c (ask for changes) and m (talk to the p
   s = key({ view: 'main', selected: 2 }, 'm', 3, 1, null, null, { to: 'api', task: 'T1', chat: true }, null);
   assert.deepEqual(s.compose, { to: 'api', task: 'T1', text: '', chat: true });
   const frame = stripAnsi(renderDashboard(snap, { width: 120, height: 30, interactive: true, steer: true, quitLabel: 'back' }));
-  assert.match(frame, /c ask for changes/);
+  assert.match(frame, /c continue/);
   assert.match(frame, /m talk to lead/);
   assert.match(frame, /q back/);
 });

@@ -31,9 +31,10 @@ Everything is saved in \`~/.config/headagent/config.json\`. \`headagent onboard\
 
 | Key | What it does |
 |---|---|
+| c | **Continue**: the conversation you were last in, where you left off |
 | 1 | **Start a team run**: a six-step form, then the lead's questions, then the live dashboard |
 | 2 | **Watch**: the run in progress, or the latest finished run |
-| 3 | **Runs**: every past run: replay it, read the report, see the changes, ship them |
+| 3 | **Conversations**: every team run, most recent first: continue one, read the report, see the changes, ship them |
 | 4 | **Agents**: each CLI, its version, its models, how to sign in, connecting it over MCP |
 | 5 | **Quick task**: one agent, several agents at once, or a relay |
 | 6 | **Hand off a session**: continue an unfinished session in another agent |
@@ -126,15 +127,29 @@ An agent that never answers (an unreachable model server, for example) is stoppe
   },
   {
     id: 'after',
-    title: 'After a run',
-    summary: 'Ask for changes, talk to the team, ship',
+    title: 'Conversations and continuing',
+    summary: 'Pick up where you left off: the lead remembers',
     body: `
-A run that has ended is not closed. When it ends you land on its **result screen** (also under Runs, and under Watch for the latest run):
+Real work on a project is never one request. You ask for something, look at it, ask for more the next day, fix something by hand in between. So every team run is a **conversation** you can come back to, and the lead remembers it.
+
+## How the lead remembers
+
+- **One session for the whole conversation.** The lead's questions, the plan, every review, every follow-up and your chats with it all continue the same session of its CLI (Claude Code \`--resume\`, Codex \`exec resume\`, OpenCode \`--session\`, Antigravity \`--conversation\`). It doesn't re-read the repository from scratch each time, and it knows why things were decided.
+- **It sees what changed in between.** Before each new turn headagent compares the code with how the team left it and tells the lead which files changed since: your own edits, another tool's, a commit. It plans from the code as it is now, not from memory.
+- **A summary as the safety net.** If the session can't be continued (it expired, you are on another machine, the CLI can't resume), the lead starts fresh from a summary of the conversation: the goal, the brief, every turn and who did what, its last review, your chats. Nothing is lost, only slower.
+
+## Continue
+
+- **In the app:** \`c\` on the home screen opens the conversation you were last in; Conversations (3) lists them all, most recently active first. Press 2 (**Continue**) and say what's next: more work, a change, a fix. The same lead and team take it.
+- **On the command line:** \`headagent continue "now add rate limits per API key"\` continues the latest conversation; \`--run <id>\` picks another one, \`--list\` lists them, and \`headagent continue\` alone opens it in the app.
+- **By hand, in the lead's own tool:** \`o\` on a conversation opens the lead's session in its CLI (for example \`claude --resume <id>\`), the very conversation it had. Work there as long as you like; the next Continue picks up from where you left it.
+
+## The conversation screen
 
 | Key | What it does |
 |---|---|
 | 1 | **What the lead said**: its review, rendered |
-| 2 | **Ask for changes**: anything you want different, approved or not |
+| 2 | **Continue**: what next, in the same conversation |
 | 3 | **Talk to the team**: ask any agent about its work, or answer its feedback |
 | 4 | **Read the report** |
 | 5 | **See the changes**: the team's diff |
@@ -142,10 +157,11 @@ A run that has ended is not closed. When it ends you land on its **result screen
 | 7 | **Commit, push and open a draft PR** |
 | 8 | **Open the dashboard** |
 | 9 | **Replay it** |
+| o | **Open the lead's session** in its own CLI |
 
-## Ask for changes
+## Continue, in detail
 
-Say what should be different. The same lead and team take it as a **follow-up in the same run**: the lead plans only what you asked for, the team does it, the lead reviews it again, and the auditor checks again. The follow-up is binding: where it disagrees with the brief, it wins. The report lists every follow-up. You can ask for changes as many times as you like, also after you shipped (the next commit goes to a new branch).
+Each Continue is a new turn in the same run: the lead plans only what you asked for, the team does it, the lead reviews it again, and the auditor checks again. What you ask is binding: where it disagrees with the brief, it wins. The report lists every turn. You can continue as many times as you like, also after you shipped (the next commit goes to a new branch).
 
 ## Talk to the team
 
@@ -171,7 +187,7 @@ The dashboard shows a run as it happens: the org chart with each agent's status 
 | \`b\` | the brief everyone works from |
 | \`m\` | message the picked agent. While it works, this **steers** it; after the run, it **talks** to it |
 | \`r\` | send the picked task back with a revision note |
-| \`c\` | after the run: ask the lead for changes, and watch the follow-up right there |
+| \`c\` | after the run: continue (ask the lead for more or for changes), and watch the next turn right there |
 | \`q\` | back (to the run's result screen, when you came from the app) |
 
 ## Steer or revise
@@ -331,7 +347,7 @@ The bus from the command line: \`headagent agents\`, \`send\`, \`inbox\`, \`task
     body: `
 - **Start with \`headagent doctor\`** (or Agents (4)): what is installed, signed in and connected, and the exact command to fix what isn't.
 - **"needs sign-in"**: run the command shown (for example \`claude\`, \`codex login\`, \`opencode auth login\`) once in a normal terminal.
-- **A task failed with an API error** ("API key has expired", "quota exceeded"): that comes from the agent's own account, not from headagent. Fix it in that CLI, then Ask for changes (2) on the result screen to have the work done.
+- **A task failed with an API error** ("API key has expired", "quota exceeded"): that comes from the agent's own account, not from headagent. Fix it in that CLI, then Continue (2) on the conversation to have the work done.
 - **An agent stopped at its step limit**: headagent continues it by itself; see \`headagent help models\`.
 - **An agent never answers**: usually a model server that can't be reached (check your local model is running). It is stopped after 15 minutes; \`--timeout <sec>\` makes that shorter. Steer it (\`m\`) or revise its task (\`r\`) in the dashboard.
 - **Clashing changes with worktrees**: the second patch is saved in \`.headagent/runs/\` and the lead sees it in its review.

@@ -8,7 +8,7 @@ import { serve } from './mcp.js';
 import { ROLES, defaultChain, delegate, fanout, manifestOf, parseChain, relay, work } from './orchestrate.js';
 import { installedAgents } from './runners.js';
 import { parseAgentSpec } from './spec.js';
-import { orgChart, resolveTeam, runTeam } from './team.js';
+import { followUpRun, orgChart, resolveTeam, runTeam } from './team.js';
 import { demoRun, liveDashboard, loadTimeline, renderDashboard, snapshot } from './tui.js';
 import { claimFiles, listLeases, postSteer, releaseFiles } from './bus.js';
 import { doctor, setup } from './setup.js';
@@ -46,6 +46,7 @@ const HELP = [
   row('headagent team "<goal>"', 'the same in one line', '--lead claude@claude-fable-5-2 --members codex@gpt-6-luna,antigravity:tests --audit auto --worktrees'),
   row('headagent top', 'watch a run: org chart, tasks, live activity; ↑↓ + Enter to look inside, m to message a working agent', '--replay <run> · --demo · --once'),
   row('headagent team --demo', 'a simulated run, no agents or API calls needed'),
+  row('headagent continue ["<what next>"]', 'pick up a conversation where you left off: the same lead (it remembers) and team', '--run <id> · --list · no text: open it in the app'),
   row('headagent ship', 'commit a finished run (only the team\'s changes) to a new branch, switch to it', '--run <id> · --branch <name> · --stay · --push · --pr (push + draft PR via gh) · --force'),
   row('headagent steer <agent> "<msg>"', 'tell an agent something while it works: it takes it in and carries on', '--run <id> · --as <name> · --revise to re-queue its task · or press m / r in the dashboard'),
   group('Team runs', 'flags for headagent team'),
@@ -88,7 +89,7 @@ const HELP = [
 ].join('\n');
 
 // `headagent <command> --help` opens the guide page about that command.
-const HELP_TOPIC = { team: 'team', top: 'dashboard', steer: 'dashboard', ship: 'after', relay: 'quick', delegate: 'quick', fanout: 'quick', switch: 'handoff', handoff: 'handoff', resume: 'handoff', sessions: 'handoff', init: 'rules', sync: 'rules', check: 'rules', import: 'rules', remember: 'rules', setup: 'mcp', mcp: 'mcp', onboard: 'start', doctor: 'trouble' };
+const HELP_TOPIC = { continue: 'after', team: 'team', top: 'dashboard', steer: 'dashboard', ship: 'after', relay: 'quick', delegate: 'quick', fanout: 'quick', switch: 'handoff', handoff: 'handoff', resume: 'handoff', sessions: 'handoff', init: 'rules', sync: 'rules', check: 'rules', import: 'rules', remember: 'rules', setup: 'mcp', mcp: 'mcp', onboard: 'start', doctor: 'trouble' };
 
 async function printTopic(id) {
   const t = topic(id);
@@ -108,7 +109,7 @@ async function printTopic(id) {
 
 function parseArgs(argv) {
   const args = { _: [] };
-  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees', 'no-grill', 'pr', 'push', 'stay', 'no-draft', 'revise']);
+  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees', 'no-grill', 'pr', 'push', 'stay', 'no-draft', 'revise', 'list']);
   const optional = new Set(['branch']); // --branch alone, or --branch <name>
   const alias = { h: 'help', v: 'version', n: 'dry-run', f: 'follow' };
   for (let i = 0; i < argv.length; i++) {
@@ -390,48 +391,44 @@ const COMMANDS = {
       return;
     }
     const rounds = args.rounds === undefined ? 1 : Number(args.rounds);
-    const ui = process.stdout.isTTY && !args['no-ui'] && !process.env.CI;
-    let plain = !ui;
-    const lines = (e) => {
-      if (!plain) return;
-      if (e.type === 'start') console.log(`${bold('Team')} ${dim(e.runId)}\n${orgChart(team, manifest, tty ? T : null)}\n`);
-      if (e.type === 'lead') console.log(`${cyan('◆')} ${bold(e.lead)} ${e.status}`);
-      if (e.type === 'audit' && e.phase === 'start') console.log(`${cyan('◎')} ${bold(e.auditor)} auditing the lead's result${e.round > 1 ? ' again' : ''}`);
-      if (e.type === 'audit' && e.phase === 'end') console.log(`${e.verdict === 'APPROVE' ? green('✓') : e.ok ? yellow('!') : red('✗')} ${bold(e.auditor)} ${e.verdict || (e.ok ? 'no verdict' : 'failed')}`);
-      if (e.type === 'steer') for (const s of e.steers) console.log(`${cyan(s.revise ? '↺' : '✉')} ${bold(e.agent)}${e.task ? dim(` ${e.task}`) : ''} ${dim(`${s.from}:`)} ${s.text} ${dim(s.revise ? '(re-queued for a revision)' : e.how === 'resume' ? '(resumed its session)' : '(restarted with it)')}`);
-      if (e.type === 'task' && e.phase === 'start') console.log(`${cyan('▶')} ${e.task.busId} ${bold(e.member)}${e.task.model ? dim(` on ${e.task.model}`) : ''} ${dim(`(${e.task.mode})`)} ${e.task.title}`);
-      if (e.type === 'task' && e.phase === 'end') {
-        console.log(`${e.task.status === 'done' ? green('✓') : red('✗')} ${e.task.busId} ${bold(e.member)} ${dim(`${Math.round((e.task.durationMs || 0) / 1000)}s`)}`);
-        const preview = previewLines(e.task.result || '', 2).map((l) => dim(`     ${l}`)).join('\n');
-        if (preview) console.log(preview);
-      }
-    };
-    let finished = false;
-    let runId = null;
     const auditRounds = args['audit-rounds'] === undefined ? 1 : Number(args['audit-rounds']);
     let brief = args.brief ? readFileSync(resolve(cwd, args.brief), 'utf8') : null;
     let briefQa = [];
-    let briefUsage = null;
-    if (grill && !brief) ({ brief, briefQa, briefUsage } = await interviewLead(cwd, { goal, team, manifest, timeoutMs: timeout(args) }));
-    const job = runTeam(cwd, { goal, team, rounds, auditRounds, worktrees, brief, briefQa, briefUsage, timeoutMs: timeout(args), from: args.as || 'human', onEvent: (e) => { if (e.type === 'start') runId = e.runId; lines(e); } })
-      .finally(() => { finished = true; });
-    if (ui) {
-      while (!runId && !finished) await sleep(50);
-      const { frame, quit } = await liveDashboard(() => snapshot(cwd, { runId }), { done: () => finished, holdMs: 1200, steer: true, from: args.as || 'human' });
-      if (quit && !finished) { plain = true; console.log(dim('Dashboard closed — the team keeps working. Watch again with `headagent top`.')); }
-      else console.log(frame);
+    let briefUsage = null; let leadSession = null;
+    if (grill && !brief) ({ brief, briefQa, briefUsage, leadSession } = await interviewLead(cwd, { goal, team, manifest, timeoutMs: timeout(args) }));
+    await watchTeamJob(cwd, args, { team, manifest, interactive, start: (onEvent) => runTeam(cwd, { goal, team, rounds, auditRounds, worktrees, brief, briefQa, briefUsage, leadSession, timeoutMs: timeout(args), from: args.as || 'human', onEvent }) });
+  },
+
+  /**
+   * Continue a conversation (a team run): `headagent continue` opens the latest in the app,
+   * `headagent continue "what next"` hands it to the same lead and team, `--run <id>` picks one.
+   */
+  async continue(args, cwd) {
+    const { listRuns, lastActive } = await import('./app.js');
+    const runs = listRuns(cwd).filter((r) => (r.kind || 'team') === 'team' && r.team);
+    if (args.list) {
+      if (!runs.length) { console.log(dim('No conversations here yet. Start one: headagent team "<goal>"')); return; }
+      for (const r of runs) console.log(`  ${cyan(r.id.padEnd(46))} ${dim(String(r.status || '').padEnd(18))} ${dim(`${(r.followUps?.length || 0) + 1} turn(s) · ${new Date(lastActive(r)).toLocaleString()}`)}\n    ${r.goal.split('\n')[0].slice(0, 100)}`);
+      return;
     }
-    const res = await job;
-    const color = { approved: green, done: green, 'changes-requested': yellow, failed: red, 'audit-rejected': red }[res.status] || String;
-    console.log(`\n${bold('Result:')} ${color(res.status)}${res.audit ? dim(` · audit by ${res.audit.auditor}: ${res.audit.verdict || 'none'}`) : ''}${res.costUsd ? dim(` · $${res.costUsd.toFixed(2)}`) : ''}${res.report ? dim(`  · report: ${res.report.replace(cwd + '/', '')}`) : ''}`);
-    const summary = previewLines(String(res.review || '').replace(/^VERDICT:.*\n?/, ''), 6, 110);
-    if (summary.length) console.log(summary.map((l) => `  ${l}`).join('\n'));
-    if (res.audit?.verdict === 'CHANGES') {
-      const findings = previewLines(String(res.audit.output || '').replace(/^VERDICT:.*\n?/, ''), 5, 110);
-      console.log(`\n${bold('Auditor findings:')}\n${findings.map((l) => `  ${l}`).join('\n')}`);
+    const want = args.run ? String(args.run) : null;
+    const rec = want ? runs.find((r) => r.id === want) || runs.find((r) => r.id.startsWith(want) || r.id.includes(want)) : runs[0];
+    if (!rec) throw new Error(want ? `No conversation "${want}" here. List them with: headagent continue --list` : 'No conversation to continue in this repo yet. Start one: headagent team "<goal>"');
+    const text = args._.join(' ').trim();
+    const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && !process.env.CI);
+    if (!text) {
+      if (interactive) return COMMANDS.home({ ...args, openRun: rec.id }, cwd);
+      const turns = [rec.goal, ...(rec.followUps || []).map((f) => f.text)];
+      console.log(`${bold(rec.goal.split('\n')[0])}\n${dim(`${rec.id} · ${rec.status} · ${turns.length} turn(s)${rec.leadSession ? ' · the lead remembers it' : ''}`)}\n`);
+      turns.slice(1).forEach((t, i) => console.log(`  ${dim(`follow-up ${i + 1}:`)} ${t.split('\n')[0].slice(0, 110)}`));
+      console.log(`\n${dim('Continue it:')} ${cyan('headagent continue "<what next>"')}${want ? cyan(` --run ${rec.id}`) : ''}`);
+      return;
     }
-    if (['failed', 'audit-rejected'].includes(res.status)) process.exitCode = 1;
-    await offerShip(cwd, args, res, { interactive });
+    if (!rec.ended) throw new Error('That conversation is still running: watch it with `headagent top`, or message an agent with `headagent steer`.');
+    console.log(`${cyan('◆')} ${bold('Continuing')} ${rec.goal.split('\n')[0].slice(0, 80)} ${dim(`(${rec.id})`)}${rec.leadSession ? dim(' · the lead continues its session') : ''}`);
+    const rounds = args.rounds === undefined ? 1 : Number(args.rounds);
+    const auditRounds = args['audit-rounds'] === undefined ? 1 : Number(args['audit-rounds']);
+    await watchTeamJob(cwd, args, { team: rec.team, manifest: manifestOf(cwd), interactive, start: (onEvent) => followUpRun(cwd, { runId: rec.id, feedback: text, from: args.as || 'human', onEvent, rounds, auditRounds, timeoutMs: timeout(args) }) });
   },
 
   ship(args, cwd) {
@@ -554,11 +551,11 @@ const COMMANDS = {
     if (loadConfig()?.animation === false) process.env.HEADAGENT_NO_ANIMATION = '1';
     const firstRun = !loadConfig();
     if (firstRun) await runOnboarding();
-    else await playIntro({ first: false, version: VERSION, roster: rosterOf(loadConfig()) });
+    else if (!args.openRun) await playIntro({ first: false, version: VERSION, roster: rosterOf(loadConfig()) });
     const { runApp } = await import('./app.js');
     const commands = { ...COMMANDS, team: (a, c) => COMMANDS.team({ ...a, fromApp: true }, c) };
     await runApp(cwd, {
-      commands, version: VERSION, firstRun,
+      commands, version: VERSION, firstRun, openRun: args.openRun,
       readiness: async () => Object.fromEntries((await checkAgents({})).map((r) => [r.id, r])),
     });
   },
@@ -698,6 +695,47 @@ async function offerShip(cwd, args, res, { interactive }) {
   }
 }
 
+/** Show a team run as it goes (the live dashboard in a terminal, plain lines otherwise), then its result. */
+async function watchTeamJob(cwd, args, { team, manifest, interactive, start }) {
+  const ui = process.stdout.isTTY && !args['no-ui'] && !process.env.CI;
+  let plain = !ui;
+  const lines = (e) => {
+    if (!plain) return;
+    if (e.type === 'start') console.log(`${bold('Team')} ${dim(e.runId)}\n${orgChart(team, manifest, tty ? T : null)}\n`);
+    if (e.type === 'lead') console.log(`${cyan('◆')} ${bold(e.lead)} ${e.status}`);
+    if (e.type === 'audit' && e.phase === 'start') console.log(`${cyan('◎')} ${bold(e.auditor)} auditing the lead's result${e.round > 1 ? ' again' : ''}`);
+    if (e.type === 'audit' && e.phase === 'end') console.log(`${e.verdict === 'APPROVE' ? green('✓') : e.ok ? yellow('!') : red('✗')} ${bold(e.auditor)} ${e.verdict || (e.ok ? 'no verdict' : 'failed')}`);
+    if (e.type === 'steer') for (const s of e.steers) console.log(`${cyan(s.revise ? '↺' : '✉')} ${bold(e.agent)}${e.task ? dim(` ${e.task}`) : ''} ${dim(`${s.from}:`)} ${s.text} ${dim(s.revise ? '(re-queued for a revision)' : e.how === 'resume' ? '(resumed its session)' : '(restarted with it)')}`);
+    if (e.type === 'task' && e.phase === 'start') console.log(`${cyan('▶')} ${e.task.busId} ${bold(e.member)}${e.task.model ? dim(` on ${e.task.model}`) : ''} ${dim(`(${e.task.mode})`)} ${e.task.title}`);
+    if (e.type === 'task' && e.phase === 'end') {
+      console.log(`${e.task.status === 'done' ? green('✓') : red('✗')} ${e.task.busId} ${bold(e.member)} ${dim(`${Math.round((e.task.durationMs || 0) / 1000)}s`)}`);
+      const preview = previewLines(e.task.result || '', 2).map((l) => dim(`     ${l}`)).join('\n');
+      if (preview) console.log(preview);
+    }
+  };
+  let finished = false;
+  let runId = null;
+  const job = start((e) => { if (e.type === 'start') runId = e.runId; lines(e); })
+    .finally(() => { finished = true; });
+  if (ui) {
+    while (!runId && !finished) await sleep(50);
+    const { frame, quit } = await liveDashboard(() => snapshot(cwd, { runId }), { done: () => finished, holdMs: 1200, steer: true, from: args.as || 'human' });
+    if (quit && !finished) { plain = true; console.log(dim('Dashboard closed — the team keeps working. Watch again with `headagent top`.')); }
+    else console.log(frame);
+  }
+  const res = await job;
+  const color = { approved: green, done: green, 'changes-requested': yellow, failed: red, 'audit-rejected': red }[res.status] || String;
+  console.log(`\n${bold('Result:')} ${color(res.status)}${res.audit ? dim(` · audit by ${res.audit.auditor}: ${res.audit.verdict || 'none'}`) : ''}${res.costUsd ? dim(` · $${res.costUsd.toFixed(2)}`) : ''}${res.report ? dim(`  · report: ${res.report.replace(cwd + '/', '')}`) : ''}`);
+  const summary = previewLines(String(res.review || '').replace(/^VERDICT:.*\n?/, ''), 6, 110);
+  if (summary.length) console.log(summary.map((l) => `  ${l}`).join('\n'));
+  if (res.audit?.verdict === 'CHANGES') {
+    const findings = previewLines(String(res.audit.output || '').replace(/^VERDICT:.*\n?/, ''), 5, 110);
+    console.log(`\n${bold('Auditor findings:')}\n${findings.map((l) => `  ${l}`).join('\n')}`);
+  }
+  if (['failed', 'audit-rejected'].includes(res.status)) process.exitCode = 1;
+  await offerShip(cwd, args, res, { interactive });
+}
+
 /** The lead studies the repo, asks the human its questions in rounds, and writes the brief. */
 async function interviewLead(cwd, { goal, team, manifest, timeoutMs }) {
   console.log(`\n${cyan('◆')} ${bold(team.name)} ${dim(`(${team.agent}${team.model ? ` · ${team.model}` : ''})`)} is reading the repo and your goal before it plans…`);
@@ -712,7 +750,7 @@ async function interviewLead(cwd, { goal, team, manifest, timeoutMs }) {
     for (const k of Object.keys(usage)) usage[k] += b.usage[k] || 0;
     history = b.history;
     console.log(`\n${bold('Brief')} ${dim(`· agreed with ${team.name}${usage.costUsd ? ` · $${usage.costUsd.toFixed(2)}` : ''}`)}\n${b.brief.split('\n').map((l) => `  ${l}`).join('\n')}\n`);
-    if (attempt >= 2 || await askYes('Go with this brief?', { def: true })) return { brief: b.brief, briefQa: history, briefUsage: usage };
+    if (attempt >= 2 || await askYes('Go with this brief?', { def: true })) return { brief: b.brief, briefQa: history, briefUsage: usage, leadSession: b.session };
     const change = await askLine(`${bold('What should change?')} `);
     history = [...history, [{ id: 'change', title: 'Change to the brief', question: 'The human read your brief and wants this changed', recommended: '', answer: change }]];
   }
