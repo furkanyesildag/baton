@@ -38,6 +38,8 @@ if (prompt.includes('PLEASE_FAIL')) { process.stderr.write('boom\n'); process.ex
 // A session that no longer exists (expired, another machine): the CLI refuses to resume it.
 if (resumed.startsWith('gone-')) { process.stderr.write(`No conversation found with session ID: ${resumed}\n`); process.exit(1); }
 if (state && prompt.includes('<conversation-so-far>')) appendFileSync(join(state, 'saw-digest.log'), `${process.env.HEADAGENT_AGENT}|${(prompt.match(/Follow-up 1 from [^:]+: ([^\n]+)/) || [])[1] || '-'}\n`);
+if (state && /Your recap of the conversation/.test(prompt)) appendFileSync(join(state, 'saw-recap.log'), `${process.env.HEADAGENT_AGENT}|${(prompt.match(/Your recap of the conversation[^\n]*\n([^\n]+)/) || [])[1]}\n`);
+if (state && prompt.includes('<project-memory>')) appendFileSync(join(state, 'saw-memory.log'), `${process.env.HEADAGENT_AGENT}|${(prompt.match(/<project-memory>\n[^\n]*\n([\s\S]*?)\n<\/project-memory>/) || [])[1]?.split('\n').join(' ; ')}\n`);
 if (state && prompt.includes('<changed-since-last-turn>')) appendFileSync(join(state, 'saw-since.log'), `${(prompt.match(/<changed-since-last-turn>\n([^\n]+)/) || [])[1]}\n`);
 if (prompt.includes('PLEASE_HANG')) setTimeout(() => {}, 60_000);
 else if (prompt.includes('reached your step limit')) {
@@ -74,7 +76,9 @@ else if (prompt.includes('reached your step limit')) {
   // Team lead, reviewing: first review asks for one follow-up (if configured), then approves.
   if (state) writeFileSync(join(state, 'reviews'), String(reviews + 1));
   const follow = read('followup.json', '');
-  out(reviews === 0 && follow ? `VERDICT: CHANGES\nOne thing left.\n\n\`\`\`json\n${follow}\n\`\`\`` : 'VERDICT: APPROVE\nAll good.');
+  // The notes for later (see splitReview): a recap of the conversation, and facts to remember.
+  const notes = `\n\n<recap>\n- Decided: ${read('recap', 'keep it small')}\n- Open: nothing\n</recap>\n<remember>\n${read('remember', 'none')}\n</remember>`;
+  out(reviews === 0 && follow ? `VERDICT: CHANGES\nOne thing left.${notes}\n\n\`\`\`json\n${follow}\n\`\`\`` : `VERDICT: APPROVE\nAll good.${notes}`);
 } else {
   let result = `${name} did it (depth ${process.env.HEADAGENT_DEPTH})`;
   if (/Your role: reviewer/.test(prompt)) {

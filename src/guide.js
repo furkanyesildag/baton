@@ -136,12 +136,22 @@ Real work on a project is never one request. You ask for something, look at it, 
 
 - **One session for the whole conversation.** The lead's questions, the plan, every review, every follow-up and your chats with it all continue the same session of its CLI (Claude Code \`--resume\`, Codex \`exec resume\`, OpenCode \`--session\`, Antigravity \`--conversation\`). It doesn't re-read the repository from scratch each time, and it knows why things were decided.
 - **It sees what changed in between.** Before each new turn headagent compares the code with how the team left it and tells the lead which files changed since: your own edits, another tool's, a commit. It plans from the code as it is now, not from memory.
-- **A summary as the safety net.** If the session can't be continued (it expired, you are on another machine, the CLI can't resume), the lead starts fresh from a summary of the conversation: the goal, the brief, every turn and who did what, its last review, your chats. Nothing is lost, only slower.
+- **Your edits stay yours.** What you change by hand between turns is moved out of the team's change, so shipping never commits it as the team's work.
+- **It writes the conversation down.** At the end of each turn the lead writes a **recap**: what you asked and what was decided, why, what was tried or rejected, what is open, the files that matter. It goes into \`.headagent/conversations/<id>.md\` with the goal, the brief, every turn and the last review. You can read it, and edit the recap: the lead reads it as you left it.
+- **A summary as the safety net.** If the session can't be continued (it expired, the CLI can't resume), the lead starts a new session from its recap and a summary of the conversation: every turn and who did what, its last review, your chats. Nothing is lost, only slower. The conversation screen says which of the two happened.
+
+## Project memory
+
+Some things the lead learns are true for any work on the repository: how the tests run, a convention, a pitfall. It adds those to \`.headagent/memory.md\`, the shared project memory, and every agent of every later conversation reads it: the lead when it plans and reviews, each member with its task. Add your own with \`headagent remember "<fact>"\` or Rules & skills, and edit or delete lines in the file freely. \`headagent sync\` also puts the memory into each agent's own instructions file.
+
+## On another machine, or for a teammate
+
+The lead's CLI session lives on one machine; the conversation file does not. Shipping commits it with the team's change (as "the conversation notes"), so after a \`git pull\` your other computer or a teammate has it. There, \`headagent continue --list\` shows it under "In the repository", and \`headagent continue --run <id> "<what next>"\` (or opening it from Conversations in the app) continues it: the same team, and the lead starts from the recap. To keep conversations to yourself, add \`conversations/\` to \`.headagent/.gitignore\`.
 
 ## Continue
 
 - **In the app:** \`c\` on the home screen opens the conversation you were last in; Conversations (3) lists them all, most recently active first. Press 2 (**Continue**) and say what's next: more work, a change, a fix. The same lead and team take it.
-- **On the command line:** \`headagent continue "now add rate limits per API key"\` continues the latest conversation; \`--run <id>\` picks another one, \`--list\` lists them, and \`headagent continue\` alone opens it in the app.
+- **On the command line:** \`headagent continue "now add rate limits per API key"\` continues the latest conversation; \`--run <id>\` picks another one (also one from the repository, see below), \`--list\` lists them, and \`headagent continue\` alone opens it in the app.
 - **By hand, in the lead's own tool:** \`o\` on a conversation opens the lead's session in its CLI (for example \`claude --resume <id>\`), the very conversation it had. Work there as long as you like; the next Continue picks up from where you left it.
 
 ## The conversation screen

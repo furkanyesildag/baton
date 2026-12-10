@@ -20,6 +20,10 @@ import { modelsByAgent } from './models.js';
 import { syncBundle } from './ops.js';
 import { appendMemory } from './bundle.js';
 import { doctor, setup } from './setup.js';
+import { adoptConversation, repoConversations } from './team.js';
+import { conversationRel, readConversation } from './conversation.js';
+
+const safe = (fn, d) => { try { return fn(); } catch { return d; } };
 
 const ESC = '\x1b[';
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
@@ -503,7 +507,7 @@ function conversationPreview(app, r, w) {
     ...wrap(r.goal, w).map((l) => T.bold(l)), '',
     `${runPill(T, r)} ${T.muted(`${turns.length} turn${turns.length > 1 ? 's' : ''}${r.costUsd ? ` · $${r.costUsd.toFixed(2)}` : ''}`)}`, '',
     ...turns.slice(-6).flatMap((t, i, all) => wrap(`${i === 0 && turns.length <= 6 ? 'goal' : 'then'}: ${t.text}`, w - 2).slice(0, 2).map((l, j) => `${j ? '  ' : T.faint('· ')}${T.muted(l)}`)),
-    ...(r.leadSession ? ['', T.faint('The lead remembers this conversation.')] : []),
+    ...(r.leadSession ? ['', T.faint('The lead remembers this conversation.')] : r.recap ? ['', T.faint('The lead starts from its recap of this conversation.')] : []),
   ];
 }
 
@@ -511,7 +515,7 @@ function runsScreen() {
   return listScreen({
     title: 'Conversations',
     empty: 'No conversations in this repo yet. Start a team run from Home → 1.',
-    rows: (app) => (app.data.runs() || []).map((r) => {
+    rows: (app) => [...(app.data.runs() || []).map((r) => {
       const { T } = app;
       const agents = [...new Set(Object.values(r.nodes || {}).map((n) => n.agent))];
       return {
@@ -519,9 +523,26 @@ function runsScreen() {
         line: `${pad(runPill(T, r), 12)} ${pad(T.muted(ago(new Date(lastActive(r)).toISOString())), 12)} ${pad(r.costUsd ? `$${r.costUsd.toFixed(2)}` : '', 7)} ${agents.map((a) => T.fg(VENDORS[a] || PALETTE.text)('●')).join('')} ${r.goal}`,
       };
     }),
-    onOpen: (row, app) => app.push(runScreen(row.rec)),
+    // Conversations that came with the repository: a teammate's, or yours from another computer.
+    ...safe(() => repoConversations(app.cwd), []).map((c) => ({
+      repo: c, title: cut(c.goal, 60),
+      line: `${pad(app.T.muted('from repo'), 12)} ${pad(app.T.muted(c.at ? ago(c.at) : ''), 12)} ${pad('', 7)} ${app.T.faint('↓')} ${c.goal}`,
+    }))],
+    onOpen: (row, app) => {
+      if (!row.repo) return app.push(runScreen(row.rec));
+      try { app.push(runScreen(adoptConversation(app.cwd, row.repo.id))); } catch (e) { app.say(app.T.red(e.message)); }
+    },
     preview: (row, app, w) => {
       const { T } = app;
+      if (row.repo) {
+        const c = readConversation(app.cwd, row.repo.id);
+        return [
+          ...wrap(row.repo.goal, w).map((l) => T.bold(l)), '',
+          T.muted(`${row.repo.turns} turn(s) · ${row.repo.status} · in ${conversationRel(row.repo.id)}`),
+          T.muted('From another machine or a teammate. Open it to continue: the lead starts from this recap.'), '',
+          ...(c?.recap || '(no recap)').split('\n').slice(0, 14).flatMap((l) => wrap(l, w)),
+        ];
+      }
       const r = row.rec;
       const tasks = r.tasks || [];
       return [

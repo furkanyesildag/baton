@@ -231,7 +231,7 @@ test('a run from the app: the result screen shows the verdict and commits the te
   assert.match(screen(), /Conversation/);
   keys('6');
   await until(() => /Shipped/.test(screen()));
-  assert.match(screen(), /Committed 1 file\(s\) to headagent\/add-greet/);
+  assert.match(screen(), /Committed 1 file\(s\) and the conversation notes to headagent\/add-greet/);
   assert.equal(git('branch', '--show-current').trim(), 'headagent/add-greet');
   assert.equal(git('status', '--porcelain').trim(), '');
 });

@@ -24,7 +24,7 @@ import { TARGETS, TARGET_IDS } from './targets.js';
 import { VERSION } from './version.js';
 import { topic, TOPICS } from './guide.js';
 import { applyLook, PALETTE, theme } from './theme.js';
-import { hasRemote, shipRun, teamChanges, findRun } from './ship.js';
+import { hasRemote, isConversationFile, shipCount, shipRun, teamChanges, findRun } from './ship.js';
 import { isGitRepo } from './worktree.js';
 
 // Your look (color theme and line style) for every screen, before anything is drawn.
@@ -405,22 +405,36 @@ const COMMANDS = {
    */
   async continue(args, cwd) {
     const { listRuns, lastActive } = await import('./app.js');
+    const { adoptConversation, repoConversations } = await import('./team.js');
     const runs = listRuns(cwd).filter((r) => (r.kind || 'team') === 'team' && r.team);
+    // Conversations that came with the repository (a teammate's, or yours from another computer).
+    const others = repoConversations(cwd);
     if (args.list) {
-      if (!runs.length) { console.log(dim('No conversations here yet. Start one: headagent team "<goal>"')); return; }
+      if (!runs.length && !others.length) { console.log(dim('No conversations here yet. Start one: headagent team "<goal>"')); return; }
       for (const r of runs) console.log(`  ${cyan(r.id.padEnd(46))} ${dim(String(r.status || '').padEnd(18))} ${dim(`${(r.followUps?.length || 0) + 1} turn(s) · ${new Date(lastActive(r)).toLocaleString()}`)}\n    ${r.goal.split('\n')[0].slice(0, 100)}`);
+      if (others.length) {
+        console.log(`\n${dim('In the repository, from another machine or a teammate (.headagent/conversations/):')}`);
+        for (const c of others) console.log(`  ${cyan(c.id.padEnd(46))} ${dim(String(c.status).padEnd(18))} ${dim(`${c.turns} turn(s)${c.at ? ` · ${new Date(c.at).toLocaleString()}` : ''}`)}\n    ${c.goal.split('\n')[0].slice(0, 100)}`);
+      }
       return;
     }
     const want = args.run ? String(args.run) : null;
-    const rec = want ? runs.find((r) => r.id === want) || runs.find((r) => r.id.startsWith(want) || r.id.includes(want)) : runs[0];
-    if (!rec) throw new Error(want ? `No conversation "${want}" here. List them with: headagent continue --list` : 'No conversation to continue in this repo yet. Start one: headagent team "<goal>"');
+    const match = (list) => list.find((r) => r.id === want) || list.find((r) => r.id.startsWith(want) || r.id.includes(want));
+    let rec = want ? match(runs) : runs[0];
+    if (!rec && want && match(others)) {
+      // Take it into this machine's records: the lead starts from its recap, with the same team.
+      rec = adoptConversation(cwd, match(others).id);
+      console.log(dim(`Picked up ${rec.id} from .headagent/conversations/: the lead starts from its recap.`));
+    }
+    if (!rec) throw new Error(want ? `No conversation "${want}" here. List them with: headagent continue --list` : `No conversation to continue in this repo yet. Start one: headagent team "<goal>"${others.length ? `\nOr continue one from the repository: headagent continue --list` : ''}`);
     const text = args._.join(' ').trim();
     const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && !process.env.CI);
     if (!text) {
       if (interactive) return COMMANDS.home({ ...args, openRun: rec.id }, cwd);
       const turns = [rec.goal, ...(rec.followUps || []).map((f) => f.text)];
-      console.log(`${bold(rec.goal.split('\n')[0])}\n${dim(`${rec.id} · ${rec.status} · ${turns.length} turn(s)${rec.leadSession ? ' · the lead remembers it' : ''}`)}\n`);
+      console.log(`${bold(rec.goal.split('\n')[0])}\n${dim(`${rec.id} · ${rec.status} · ${turns.length} turn(s)${rec.leadSession ? ' · the lead remembers it' : rec.recap ? ' · the lead starts from its recap' : ''}`)}\n`);
       turns.slice(1).forEach((t, i) => console.log(`  ${dim(`follow-up ${i + 1}:`)} ${t.split('\n')[0].slice(0, 110)}`));
+      if (rec.recap) console.log(`\n${dim('Recap')} ${dim(`(${rec.conversationFile || '.headagent/conversations/'})`)}\n${rec.recap.split('\n').slice(0, 12).map((l) => `  ${l}`).join('\n')}`);
       console.log(`\n${dim('Continue it:')} ${cyan('headagent continue "<what next>"')}${want ? cyan(` --run ${rec.id}`) : ''}`);
       return;
     }
@@ -626,7 +640,7 @@ function shipOptions(args, extra = {}) {
 
 function printShip(cwd, out) {
   const short = out.commit.slice(0, 7);
-  console.log(`\n${green('✓')} Committed ${out.files.length} file(s) to ${bold(out.branch)} ${dim(`(${short} ${out.subject})`)}`);
+  console.log(`\n${green('✓')} Committed ${shipCount(out.files)} to ${bold(out.branch)} ${dim(`(${short} ${out.subject})`)}`);
   if (out.switched) {
     console.log(`  You are on ${cyan(out.branch)} now${out.from ? dim(` (was ${out.from})`) : ''}${out.clean ? dim(' · the working tree is clean') : ''}.`);
   } else console.log(`  You are still on ${cyan(out.from || 'HEAD')}, with the changes uncommitted here. ${dim(`git switch ${out.branch} to go there.`)}`);
@@ -666,7 +680,7 @@ async function offerShip(cwd, args, res, { interactive }) {
     opts = shipOptions(args, { runId: res.runId });
   } else if (interactive && isGitRepo(cwd)) {
     let files = [];
-    try { files = teamChanges(cwd, findRun(cwd, res.runId)).files; } catch (e) {
+    try { files = teamChanges(cwd, findRun(cwd, res.runId)).files.filter((f) => !isConversationFile(f)); } catch (e) {
       console.log(dim(`  Could not tell which files the team changed: ${e.message}`));
       console.log(dim(`  Commit them yourself, or later: headagent ship --run ${res.runId}`));
       return;

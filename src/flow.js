@@ -19,7 +19,7 @@ import { isGitRepo } from './worktree.js';
 import { loadConfig, saveConfig } from './config.js';
 import { liveDashboard, snapshot } from './tui.js';
 import { activityOf, interactiveResume } from './runners.js';
-import { findRun, hasRemote, shipRun, teamChanges } from './ship.js';
+import { findRun, hasRemote, isConversationFile, shipCount, shipRun, teamChanges } from './ship.js';
 import { menuScreen, renderMarkdown, textScreen, wrap } from './app.js';
 
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
@@ -582,7 +582,7 @@ export function startRun(app, { goal, team, worktrees, brief = null, briefQa = [
 }
 
 function shipLines(T, out) {
-  const lines = [`${T.green('✓')} Committed ${out.files.length} file(s) to ${T.bold(out.branch)} ${T.muted(`(${out.commit.slice(0, 7)} ${out.subject})`)}`];
+  const lines = [`${T.green('✓')} Committed ${shipCount(out.files)} to ${T.bold(out.branch)} ${T.muted(`(${out.commit.slice(0, 7)} ${out.subject})`)}`];
   lines.push(out.switched ? `  You are on ${T.cyan(out.branch)} now${out.from ? T.muted(` (was ${out.from})`) : ''}.` : `  You are still on ${T.cyan(out.from || 'HEAD')}, with the changes uncommitted.`);
   if (out.preexisting?.length) lines.push(T.muted(`  Left out (uncommitted before the run): ${out.preexisting.slice(0, 5).join(', ')}`));
   if (out.pushed) lines.push(`${T.cyan('↑')} Pushed to ${T.bold(`${out.remote}/${out.branch}`)}`);
@@ -658,7 +658,12 @@ export function runResultScreen(app, { runId = null, job = null, after = 'ask', 
       for (const t of failed.slice(-3)) head.push(T.yellow(cut(`! ${t.id} ${t.assignee}: ${String(t.result || '').replace(/^FAILED:\s*/, '').split('\n')[0]}`, w)));
       if (failed.length) head.push(...wrap('Continue (2) to have the lead hand it to someone else, or talk to the agent (3).', w).map((l) => T.muted(l)));
       const leadNode = r.team ? r.nodes?.[r.team.name] : null;
-      if (r.leadSession && leadNode) head.push(T.faint(cut(`The lead remembers this conversation (its ${agentLabelOf(leadNode.agent)} session continues).`, w)));
+      if (r.leadSession && leadNode) head.push(T.faint(cut(r.leadContinuity === 'summary'
+        ? `${r.adopted ? 'This conversation came with the repository' : "The lead's earlier session was gone"}, so it started a new ${agentLabelOf(leadNode.agent)} session from the recap; that one continues now.`
+        : `The lead remembers this conversation (its ${agentLabelOf(leadNode.agent)} session continues).`, w)));
+      else if (r.recap) head.push(T.faint(cut(`The lead starts from its recap of this conversation${r.adopted ? ' (it came with the repository)' : ''}.`, w)));
+      if (r.conversationFile) head.push(T.faint(cut(`Written down in ${r.conversationFile}: commit it and continue on any machine.`, w)));
+      if (r.learned?.length) head.push(T.faint(cut(`Added to the project memory: ${r.learned.at(-1)}${r.learned.length > 1 ? ` (+${r.learned.length - 1})` : ''}`, w)));
       return head;
     },
     items: (a) => {
@@ -673,7 +678,7 @@ export function runResultScreen(app, { runId = null, job = null, after = 'ask', 
         ];
       }
       if (job && !autoShipDone && ['branch', 'pr'].includes(after) && ['approved', 'done'].includes(r.status)) { autoShipDone = true; setTimeout(() => ship(a, { push: after === 'pr', pr: after === 'pr' }), 0); }
-      if (changedFor !== r.ended) { changedFor = r.ended; changed = null; try { changed = teamChanges(a.cwd, findRun(a.cwd, r.id)).files; } catch { /* not a git repo, or no snapshot */ } }
+      if (changedFor !== r.ended) { changedFor = r.ended; changed = null; try { changed = teamChanges(a.cwd, findRun(a.cwd, r.id)).files.filter((f) => !isConversationFile(f)); } catch { /* not a git repo, or no snapshot */ } }
       const files = changed;
       const canShip = files?.length && !r.shipped;
       const review = String(r.review || '').replace(/^VERDICT:.*\n?/, '');

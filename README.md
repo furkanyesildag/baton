@@ -220,12 +220,16 @@ Work on a project is never one request, so every team run is a conversation you 
 
 - **The lead keeps one session for all of it.** Its questions, the plan, every review, every follow-up and your chats with it continue the same session of its CLI (Claude Code `--resume`, Codex `exec resume`, OpenCode `--session`, Antigravity `--conversation`). It doesn't re-read the repository each turn, and it remembers why things were decided. In a real run with Claude as the lead, the plan, the review and the next turn's plan and review were all one session.
 - **It sees what changed in between.** Before each new turn, headagent tells the lead which files changed since the team's last turn: your own edits, another tool's, a commit.
-- **A summary is the safety net.** If the session can't be continued, the lead starts fresh from a summary of the conversation (goal, brief, every turn, its last review, your chats).
+- **Your edits stay yours.** What you change by hand between turns never ships as the team's work.
+- **It writes the conversation down.** After each turn the lead writes a recap (what was decided and why, what was rejected, what is open, the files that matter) to `.headagent/conversations/<id>.md`, with every turn and its last review. Edit the recap if you like: the lead reads it as you left it.
+- **A summary is the safety net.** If the session can't be continued, the lead starts a new one from its recap and a summary of the conversation.
+- **What it learns about the repository stays.** Durable facts (how the tests run, a convention, a pitfall) go into the project memory, `.headagent/memory.md`, and every agent of every later conversation reads them.
+- **On another machine, or for a teammate.** Shipping commits the conversation file with the team's change. After a `git pull`, `headagent continue --list` shows it and `headagent continue --run <id> "..."` continues it there, with the same team and the lead starting from the recap.
 
 ```bash
 headagent continue "now add rate limits per API key"   # continue the latest conversation
 headagent continue --list                              # all of them, most recently active first
-headagent continue --run <id> "fix the flaky test"     # a specific one
+headagent continue --run <id> "fix the flaky test"     # a specific one, also one that came with git pull
 ```
 
 In the app, `c` on the home screen opens the conversation you were last in, and Conversations (3) lists them all. `o` on a conversation opens the lead's session in its own CLI (for example `claude --resume <id>`), so you can carry on by hand; the next Continue picks up from there.

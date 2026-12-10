@@ -169,3 +169,90 @@ test('headagent continue: lists conversations, shows the latest, and continues i
   app.onKey('c');
   assert.match(stripAnsi(app.render()), /2  Continue[\s\S]*Open the lead's session in alpha|2  Continue/);
 });
+
+test('splitReview: the recap and the facts to remember are taken out of the summary for the human', async () => {
+  const { splitReview } = await import('../src/team.js');
+  const r = splitReview('VERDICT: APPROVE\nDone.\n\n<recap>\n- Decided: slugify keeps accents\n</recap>\n<remember>\n- Tests run with node --test\n2) Use pnpm\nnone\n</remember>\n\n```json\n{"tasks":[]}\n```');
+  assert.equal(r.recap, '- Decided: slugify keeps accents');
+  assert.deepEqual(r.remember, ['Tests run with node --test', 'Use pnpm']);
+  assert.match(r.review, /^VERDICT: APPROVE\nDone\.\n\n```json/);
+  assert.doesNotMatch(r.review, /recap|remember/);
+  assert.deepEqual(splitReview('VERDICT: APPROVE\n<remember>\nnone\n</remember>').remember, []);
+  // A model that writes the notes as headings instead of tags (seen with a real Claude Haiku).
+  const h = splitReview('VERDICT: APPROVE\n\n**Summary**\n\nDone.\n\n**Recap**\n- Goal: lerp\n\n**Remember**\nnone\n');
+  assert.equal(h.recap, '- Goal: lerp');
+  assert.equal(h.review, 'VERDICT: APPROVE\n\n**Summary**\n\nDone.');
+  assert.deepEqual(splitReview('VERDICT: APPROVE\nWe recap nothing.').recap, '');
+  const mixed = splitReview('VERDICT: APPROVE\nOk.\n\n**Recap**\n- a\n\n<remember>\n- Use pnpm\n</remember>');
+  assert.equal(mixed.recap, '- a');
+  assert.deepEqual(mixed.remember, ['Use pnpm']);
+  assert.equal(mixed.review, 'VERDICT: APPROVE\nOk.');
+});
+
+test('the lead writes the conversation down: a recap in .headagent/conversations/, facts in the project memory every agent reads', async () => {
+  const { root, put, lines } = repo();
+  put('plan.json', { tasks: [{ id: 'a', title: 'Write it', assignee: 'beta', mode: 'write', prompt: 'do it' }] });
+  put('recap', 'greet() returns a string, no I/O');
+  put('remember', '- Tests run with node --test');
+  const first = await runTeam(root, { goal: 'Add greet', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), rounds: 0 });
+  const rec = readState(root).runs[first.runId];
+  assert.match(rec.review, /^VERDICT: APPROVE\nAll good\.$/, 'the human sees the summary, not the notes');
+  assert.match(rec.recap, /greet\(\) returns a string/);
+  assert.deepEqual(first.learned, ['Tests run with node --test']);
+  assert.match(readFileSync(join(root, '.headagent', 'memory.md'), 'utf8'), /\(\d{4}-\d{2}-\d{2}, lead\) Tests run with node --test/);
+  const file = readFileSync(join(root, rec.conversationFile), 'utf8');
+  assert.match(file, /^# Add greet/);
+  assert.match(file, /## Recap\n\n<!--[^\n]*-->\n\n- Decided: greet\(\) returns a string/);
+  assert.match(file, /headagent continue --run /);
+  // Every agent of the next turn reads the memory; the same fact is not added twice.
+  put('recap', 'greet() also says hello in Turkish');
+  await followUpRun(root, { runId: first.runId, feedback: 'Turkish too' });
+  assert.ok(lines('saw-memory.log').some((l) => l.startsWith('lead|') && l.includes('Tests run with node --test')), 'the lead plans with it');
+  assert.ok(lines('saw-memory.log').some((l) => l.startsWith('beta|')), 'members get it too');
+  assert.equal(readFileSync(join(root, '.headagent', 'memory.md'), 'utf8').match(/Tests run with node --test/g).length, 1);
+  const again = readFileSync(join(root, rec.conversationFile), 'utf8');
+  assert.match(again, /2\. Turkish too _\(\d{4}-\d{2}-\d{2}, human → approved\)_/);
+  assert.match(again, /Decided: greet\(\) also says hello in Turkish/, 'the recap is rewritten each turn');
+});
+
+test('a recap you edit by hand is what the lead reads when it starts from a summary', async () => {
+  const { root, put, lines } = repo();
+  put('plan.json', { tasks: [{ id: 'a', title: 'Write it', assignee: 'beta', mode: 'write', prompt: 'do it' }] });
+  const first = await runTeam(root, { goal: 'Add greet', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), rounds: 0 });
+  const { updateRun } = await import('../src/bus.js');
+  updateRun(root, first.runId, (r) => { r.leadSession = 'gone-1'; });
+  const p = join(root, readState(root).runs[first.runId].conversationFile);
+  writeFileSync(p, readFileSync(p, 'utf8').replace(/- Decided: [^\n]+/, '- Decided by hand: never print, return'));
+  await followUpRun(root, { runId: first.runId, feedback: 'More' });
+  assert.deepEqual(lines('saw-recap.log'), ['lead|- Decided by hand: never print, return']);
+  assert.equal(readState(root).runs[first.runId].leadContinuity, 'summary');
+});
+
+test('continuing on another machine: the conversation file comes with the repository, and the lead picks it up from its recap', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { cpSync, rmSync } = await import('node:fs');
+  const { root, put, lines } = repo();
+  put('plan.json', { tasks: [{ id: 'a', title: 'Write it', assignee: 'beta', mode: 'write', prompt: 'do it' }] });
+  put('recap', 'greet lives in src/greet.js');
+  const first = await runTeam(root, { goal: 'Add greet', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), rounds: 0 });
+  // The other machine: the same repository, without this machine's records (they are not committed).
+  const other = mkdtempSync(join(tmpdir(), 'headagent-other-'));
+  cpSync(join(root, '.headagent'), join(other, '.headagent'), { recursive: true });
+  rmSync(join(other, '.headagent', 'bus'), { recursive: true, force: true });
+  rmSync(join(other, '.headagent', 'runs'), { recursive: true, force: true });
+  const { repoConversations } = await import('../src/team.js');
+  const found = repoConversations(other);
+  assert.deepEqual(found.map((c) => [c.id, c.goal, c.status]), [[first.runId, 'Add greet', 'approved']]);
+  const bin = fileURLToPath(new URL('../bin/headagent.js', import.meta.url));
+  const run = (...a) => spawnSync(process.execPath, [bin, ...a], { cwd: other, encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', CI: '1' } });
+  assert.match(run('continue', '--list').stdout, new RegExp(`In the repository, from another machine[\\s\\S]*${first.runId}[\\s\\S]*Add greet`));
+  const go = run('continue', 'Now in Turkish too', '--run', first.runId.slice(0, 15), '--no-ui');
+  assert.equal(go.status, 0, go.stderr);
+  assert.match(go.stdout, /Picked up [\s\S]*the lead starts from its recap[\s\S]*Result: approved/);
+  assert.ok(lines('saw-recap.log').includes('lead|- Decided: greet lives in src/greet.js'), 'the new lead read the recap');
+  const rec = readState(other).runs[first.runId];
+  assert.equal(rec.followUps.length, 1);
+  assert.equal(rec.followUps[0].text, 'Now in Turkish too');
+  assert.ok(rec.adopted && rec.leadSession, 'adopted, and its new lead session is kept for next time');
+  assert.deepEqual(repoConversations(other), [], 'once adopted it is a local conversation');
+});

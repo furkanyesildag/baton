@@ -33,6 +33,14 @@ import { isGitRepo } from './worktree.js';
 const SHIPPABLE = ['approved', 'done'];
 const RUNTIME = ['.headagent/bus', '.headagent/runs', '.headagent/handoffs', '.headagent/backup'];
 
+export const isConversationFile = (f) => /(^|\/)\.headagent\/conversations\//.test(f);
+
+/** "2 file(s) and the conversation notes": what a ship committed, for the summary. */
+export function shipCount(files) {
+  const code = files.filter((f) => !isConversationFile(f)).length;
+  return `${code} file(s)${code < files.length ? ' and the conversation notes' : ''}`;
+}
+
 export class ShipError extends Error {}
 const fail = (msg) => { throw new ShipError(msg); };
 
@@ -236,7 +244,8 @@ export function shipRun(root, { runId, branch, stay = false, push = false, pr = 
   if (run.shipped && !force) fail(`Run ${run.id} was already shipped to ${run.shipped.branch} (${String(run.shipped.commit).slice(0, 10)}). Use --force to ship it again.`);
   if (pr) push = true;
   const { patch, files } = teamChanges(root, run);
-  if (!files.length) fail(`Run ${run.id} changed no files: nothing to commit.`);
+  // The conversation file (.headagent/conversations/) travels with the team's change, but is not a change by itself.
+  if (!files.some((f) => !isConversationFile(f))) fail(`Run ${run.id} changed no files: nothing to commit.`);
   const ident = gitIdentity(root);
   const wd = top(root);
   const head = headCommit(wd);

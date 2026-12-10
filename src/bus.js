@@ -234,7 +234,9 @@ export function updateRun(root, id, fn) {
     fn(run);
     run.updated = new Date().toISOString();
     s.runs[id] = run;
-    const ids = Object.keys(s.runs).sort((a, b) => Date.parse(s.runs[a].started || 0) - Date.parse(s.runs[b].started || 0));
+    // The least recently active go first (a conversation continued today stays, however old).
+    const active = (x) => Date.parse(s.runs[x].updated || s.runs[x].started || 0) || 0;
+    const ids = Object.keys(s.runs).sort((a, b) => active(a) - active(b));
     for (const old of ids.slice(0, Math.max(0, ids.length - KEEP_RUNS))) delete s.runs[old];
     try {
       const tl = timelinePath(root, id);

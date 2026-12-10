@@ -13,11 +13,12 @@
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ensureIgnored } from './bundle.js';
+import { appendMemory, bundlePath, ensureIgnored, parseMemory } from './bundle.js';
+import { conversationIds, conversationRecap, conversationRel, readConversation, writeConversation } from './conversation.js';
 import { claimTask, completeTask, createTask, inbox, logOffset, readLogFrom, readState, releaseFiles, send, updateRun } from './bus.js';
 import { manifestOf, verdictOf } from './orchestrate.js';
 import { MODES, SHELL_HINT, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker } from './runners.js';
-import { slugify, truncate, writeText } from './util/fs.js';
+import { readText, slugify, truncate, writeText } from './util/fs.js';
 import { applyPatch, createWorktree, diffStat, rebaseSnapshot, diffSince, isGitRepo, removeWorktree, snapshotCommit, worktreePatch } from './worktree.js';
 import { parseAgentSpec } from './spec.js';
 import { skillsIndex } from './skills.js';
@@ -157,7 +158,14 @@ function rosterText(lead, manifest) {
 const PLAN_FORMAT = '```json\n{"tasks":[{"id":"t1","title":"Short imperative title","assignee":"<member name>","mode":"write","dependsOn":[],"prompt":"Complete, self-contained instructions with acceptance criteria and the files involved"}]}\n```';
 const PLAN_FORMAT_MODELS = '```json\n{"tasks":[{"id":"t1","title":"Short imperative title","assignee":"<member name>","model":"<one of that member\'s models, or leave it out>","mode":"write","dependsOn":[],"prompt":"Complete, self-contained instructions with acceptance criteria and the files involved"}]}\n```';
 
-export function planPrompt({ goal, lead, manifest, iso, skills = '' }) {
+/** The project memory (.headagent/memory.md) as bullet lines, newest last, for the prompts. */
+export function projectMemory(root) {
+  try { return parseMemory(readText(bundlePath(root, 'memory.md')) || '').slice(-40).map((m) => `- ${m.text}`).join('\n'); } catch { return ''; }
+}
+
+const memoryBlock = (memory) => (memory ? `<project-memory>\nFacts learned about this repository in earlier work (from .headagent/memory.md):\n${memory}\n</project-memory>` : '');
+
+export function planPrompt({ goal, lead, manifest, iso, skills = '', memory = '' }) {
   const multi = lead.members.some((m) => m.models?.length > 1);
   return [
     `You are ${lead.name}, the LEAD of a team of AI coding agents coordinated by headagent.`,
@@ -167,6 +175,7 @@ export function planPrompt({ goal, lead, manifest, iso, skills = '' }) {
     'Your team:',
     rosterText(lead, manifest),
     '',
+    ...(memory ? [memoryBlock(memory), ''] : []),
     'Study the repository (read-only — do not modify files) and split the goal into tasks for your team.',
     SHELL_HINT,
     'If the goal comes with a <brief> agreed with the human, it is binding: every acceptance criterion in it must be met.',
@@ -259,13 +268,14 @@ function breakCycles(tasks) {
   tasks.forEach((t) => { if (!state[t.key]) visit(t); });
 }
 
-function memberPrompt({ task, node, lead, depResults, messages, isolated, skills }) {
+function memberPrompt({ task, node, lead, depResults, messages, isolated, skills, memory }) {
   const team = lead.members.filter((m) => m.name !== node.name).map((m) => `${m.name} (${m.agent}${m.model ? ` · ${m.model}` : ''})`).join(', ');
   const context = [
     depResults && `Results from the tasks yours depends on:\n\n${depResults}`,
     messages && `Messages for you on the team bus:\n\n${messages}`,
     `Team: lead ${lead.name} (${lead.agent}${lead.model ? ` · ${lead.model}` : ''}); teammates: ${team || 'none'}.`,
     skills && `Skills in this repository you can use (read a SKILL.md before you follow it):\n${skills}`,
+    memoryBlock(memory),
     isolated && 'You work in your own git worktree (a private copy of the repository as it is now). Edit files and run tests there as usual. Do not commit, branch or push: when you finish, headagent merges your changes into the main working tree.',
     'If the headagent MCP tools are available to you: use headagent_claim_files before editing files (another member may be working in parallel), headagent_send to tell a teammate something they need, and headagent_inbox to read replies.',
   ].filter(Boolean).join('\n\n');
@@ -279,7 +289,7 @@ function memberPrompt({ task, node, lead, depResults, messages, isolated, skills
   });
 }
 
-function reviewPrompt({ goal, lead, tasks, round, rounds, manifest }) {
+function reviewPrompt({ goal, lead, tasks, round, rounds, manifest, memory = '' }) {
   const results = tasks.map((t) => `### ${t.key} — ${t.title} (${t.assignee}, ${t.status}${t.durationMs ? `, ${Math.round(t.durationMs / 1000)}s` : ''})\n\n${truncate(t.result || t.error || '(no output)', 3500)}`).join('\n\n');
   return [
     `You are ${lead.name}, the LEAD of this team. Round ${round} of your team's work is finished.`,
@@ -292,15 +302,49 @@ function reviewPrompt({ goal, lead, tasks, round, rounds, manifest }) {
     `<results>\n${results}\n</results>`,
     '',
     'Check the actual state of the repository (`git status`, `git diff`, read the changed files) and run the project\'s tests yourself. Do NOT modify files.',
+    'The `.headagent/` folder is headagent\'s own (this conversation\'s notes, the project memory): it changes between turns by design, so leave it out of your review.',
     SHELL_HINT,
     'If the goal comes with a <brief> agreed with the human, it is binding: every acceptance criterion in it must be met.',
     'If a command fails only because of your own sandbox (EPERM or "operation not permitted" when spawning processes or opening sockets, a denied command), say so: that is a limit of where you run, not a defect in the code. Judge it from the code, the tests\' source and the other evidence, and do not ask for changes because of it alone.',
     'The FIRST line of your reply must be exactly `VERDICT: APPROVE` or `VERDICT: CHANGES`.',
     'Then write a short summary for the human: what was done, by whom, and anything left open.',
+    'After the summary, add two notes for later, each inside its tags written literally as shown (not as headings). They are kept apart from your summary:',
+    '<recap>\nThe whole conversation so far, not only this round, for whoever continues it later (you in a new session, or a teammate on another machine): what the human asked and what was decided, why, what was tried or rejected, what is still open, and the files that matter. Short bullet points, at most 25 lines, no code blocks. Keep what still holds from your earlier recap.\n</recap>',
+    '<remember>\nDurable facts about this repository that any future work needs, one per line: how to run the tests, a convention, a pitfall. Not about this change, and nothing already in the project memory. Usually none: then write none.\n</remember>',
+    ...(memory ? [memoryBlock(memory)] : []),
     round <= rounds
-      ? `If CHANGES, end with one JSON block of follow-up tasks for your team in the same format as before:\n${PLAN_FORMAT}`
+      ? `If CHANGES, end (after the notes) with one JSON block of follow-up tasks for your team in the same format as before:\n${PLAN_FORMAT}`
       : 'This was the last round: if anything is still wrong, list it clearly for the human instead.',
   ].join('\n');
+}
+
+/**
+ * The lead's review carries two notes besides the summary for the human: <recap> (the conversation
+ * so far, for whoever continues it) and <remember> (durable facts for the project memory).
+ */
+export function splitReview(text) {
+  let s = String(text || '');
+  const tag = (n) => {
+    const t = s.match(new RegExp(`<${n}>\\s*([\\s\\S]*?)\\s*</${n}>`, 'i'));
+    if (!t) return null;
+    s = s.replace(t[0], '');
+    return t[1].trim();
+  };
+  // Models sometimes write a note as a heading ("**Recap**", "## Recap:") instead of the tag: the
+  // section runs to the next heading, tag, code fence or the end.
+  const heading = (n) => {
+    const h = s.match(new RegExp(`^[ \\t]*(?:#{1,4}[ \\t]*)?(?:\\*\\*)?${n}(?:\\*\\*)?[ \\t]*:?(?:\\*\\*)?[ \\t]*\\n([\\s\\S]*?)(?=^[ \\t]*(?:#{1,4}[ \\t]|\\*\\*[^*\\n]+\\*\\*[ \\t]*:?[ \\t]*$|\`\`\`|<\\/?(?:recap|remember)>)|(?![\\s\\S]))`, 'im'));
+    if (!h) return '';
+    s = s.replace(h[0], '');
+    return h[1].trim();
+  };
+  const tags = { recap: tag('recap'), remember: tag('remember') };
+  const recap = tags.recap ?? heading('recap');
+  const remember = (tags.remember ?? heading('remember')).split('\n')
+    .map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, '').trim())
+    .filter((l) => l && !/^(none|nothing( new)?|n\/a)\.?$/i.test(l))
+    .slice(0, 5);
+  return { review: s.replace(/\n{3,}/g, '\n\n').trim(), recap, remember };
 }
 
 export function auditPrompt({ goal, lead, tasks, review, manifest, auditor }) {
@@ -320,6 +364,7 @@ export function auditPrompt({ goal, lead, tasks, review, manifest, auditor }) {
     `<lead-final-review>\n${truncate(review || '(none)', 4000)}\n</lead-final-review>`,
     '',
     'Inspect the actual repository yourself (`git status`, `git diff`, read the changed files) and run the tests yourself — do not take the reports\' word for it. Do NOT modify files.',
+    'The `.headagent/` folder is headagent\'s own (the conversation\'s notes, the project memory): leave it out of your audit.',
     SHELL_HINT,
     'If the goal comes with a <brief> agreed with the human, it is binding: every acceptance criterion in it must be met.',
     'If a command fails only because of your own sandbox (EPERM or "operation not permitted" when spawning processes or opening sockets, a denied command), say so: that is a limit of where you run, not a defect in the code. Judge it from the code, the tests\' source and the other evidence, and do not ask for changes because of it alone.',
@@ -367,6 +412,9 @@ export function conversationDigest(root, rec) {
   const tasksOf = (n) => (rec.tasks || []).filter((t) => (n ? new RegExp(`^f${n}(?!\\d)`) : /^(?!f\d)/).test(String(t.key || '')));
   const out = [`Goal: ${truncate(rec.goal, 600)}`];
   if (rec.brief) out.push(`\nBrief agreed with the human:\n${truncate(rec.brief, 2000)}`);
+  // The recap as it is in the conversation file: the human may have edited it.
+  const recap = conversationRecap(root, rec.id) || rec.recap;
+  if (recap) out.push(`\nYour recap of the conversation, from the end of the last turn (${conversationRel(rec.id)}; the human may have edited it):\n${truncate(recap, 3000)}`);
   for (const t of turns) {
     const tasks = tasksOf(t.n);
     out.push(`\n${t.n ? `Follow-up ${t.n} from ${t.from || 'the human'}: ${truncate(t.text, 800)}` : 'First turn: the goal above.'}`);
@@ -385,7 +433,6 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
   const manifest = manifestOf(root);
   const lead = team || resolveTeam(root);
   const prev = followUp ? readState(root).runs?.[runId] : null;
-  const flat = flattenTeam(lead);
   const emit = (e) => { try { onEvent?.(e); } catch { /* UI errors must not stop the team */ } };
   // The working tree as it is before anyone works (tracked + untracked, as a dangling commit),
   // and again at the end: their difference is the team's change, apart from whatever was already
@@ -424,11 +471,7 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
   } else updateRun(root, runId, (r) => {
     Object.assign(r, {
       kind: 'team', goal, status: 'planning', started: nowIso(), ended: null, round: 1, rounds: rounds + 1, costUsd: 0, from,
-      nodes: Object.fromEntries([
-        ...(lead.auditor ? [[lead.auditor.name, { ...nodeRecord(lead.auditor, manifest), depth: 0, parent: null, last: true, prefix: '', auditor: true }]] : []),
-        ...flat.map(({ node, depth, parent, last, prefix }) => [node.name, { ...nodeRecord(node, manifest), depth, parent, last, prefix }]),
-      ]),
-      order: [...(lead.auditor ? [lead.auditor.name] : []), ...flat.map((f) => f.node.name)],
+      ...teamNodes(lead, manifest),
       audit: lead.auditor ? { status: 'pending', round: 0 } : null,
       tasks: [],
       brief: brief ? truncate(brief, 8000) : null,
@@ -496,11 +539,26 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
       }
       if (again.requeued) again = { ...again, status: 'failed' };
       allTasks.push(...again.tasks);
-      result = { ...again, tasks: allTasks, review: again.review };
+      result = { ...again, tasks: allTasks, review: again.review, recap: again.recap || result.recap, remember: [...(result.remember || []), ...(again.remember || [])] };
       if (again.status === 'failed') break;
     }
     result.audit = audit;
   }
+
+  // What the lead learned goes into the project memory, and the conversation is written down
+  // (.headagent/conversations/<id>.md) for whoever continues it, on this machine or another. Both
+  // happen before the end snapshot, so shipping commits them with the team's change.
+  const learned = [];
+  for (const fact of result.remember || []) { try { if (appendMemory(root, fact, lead.name).added) learned.push(fact); } catch { /* not fatal */ } }
+  if (learned.length) send(root, { from: lead.name, to: '*', kind: 'status', text: `Added to the project memory (.headagent/memory.md):\n${learned.map((f) => `- ${f}`).join('\n')}`, data: { run: runId } });
+  let conversationFile = null;
+  try {
+    const cur = readState(root).runs?.[runId] || {};
+    // A recap the human edited in the file since is the starting point the lead saw; a new one replaces it.
+    const recap = result.recap || conversationRecap(root, runId) || cur.recap || '';
+    conversationFile = writeConversation(root, { ...cur, id: runId, status: result.status, review: result.review || '', recap, ended: nowIso() });
+    updateRun(root, runId, (r) => { r.recap = truncate(recap, 4000); r.conversationFile = conversationFile; r.leadContinuity = thread.continuity || null; if (learned.length) r.learned = [...(r.learned || []), ...learned]; });
+  } catch { /* the run itself is fine */ }
 
   let endSnapshot = null;
   if (baseSnapshot) { try { endSnapshot = snapshotCommit(root); } catch { /* see above */ } }
@@ -518,7 +576,59 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
   const report = writeReport(root, { runId, goal, lead, manifest, ...result, tasks: [...earlier, ...result.tasks], run: totals, brief, briefQa: prev ? [] : briefQa, followUps: totals.followUps || [] });
   send(root, { from: lead.name, to: from, kind: 'result', text: `Team run ${result.status}: ${truncate(goal, 160)}\n\n${truncate(result.review || '', 3000)}`, data: { run: runId, status: result.status } });
   emit({ type: 'end', runId, status: result.status, report });
-  return { ...result, runId, report, costUsd: totals.costUsd };
+  return { ...result, runId, report, costUsd: totals.costUsd, conversationFile, learned };
+}
+
+/** The dashboard rows of a team: { nodes, order }. */
+function teamNodes(lead, manifest) {
+  const flat = flattenTeam(lead);
+  return {
+    nodes: Object.fromEntries([
+      ...(lead.auditor ? [[lead.auditor.name, { ...nodeRecord(lead.auditor, manifest), depth: 0, parent: null, last: true, prefix: '', auditor: true }]] : []),
+      ...flat.map(({ node, depth, parent, last, prefix }) => [node.name, { ...nodeRecord(node, manifest), depth, parent, last, prefix }]),
+    ]),
+    order: [...(lead.auditor ? [lead.auditor.name] : []), ...flat.map((f) => f.node.name)],
+  };
+}
+
+/**
+ * Conversations written in this repository that this machine has no record of (they came with a
+ * `git pull`: a teammate's, or yours from another computer): [{ id, goal, status, at }].
+ */
+export function repoConversations(root) {
+  const local = readState(root).runs || {};
+  return conversationIds(root).filter((id) => !local[id]).map((id) => {
+    const c = readConversation(root, id);
+    if (!c?.goal || !c.meta?.team) return null;
+    const last = c.meta.followUps?.at(-1)?.at || c.meta.started;
+    return { id, goal: c.goal, status: c.meta.status || 'unknown', at: last, turns: (c.meta.followUps?.length || 0) + 1, fromRepo: true };
+  }).filter(Boolean);
+}
+
+/**
+ * Take a conversation from its file into this machine's records, so it can be continued: the same
+ * team, the turns so far, the recap and the last review. The lead has no session here, so its next
+ * turn starts from the recap. Its earlier changes are already in the code: this turn ships alone.
+ */
+export function adoptConversation(root, id) {
+  const have = readState(root).runs?.[id];
+  if (have) return have;
+  const c = readConversation(root, id);
+  if (!c?.goal || !c.meta?.team) throw new Error(`No conversation ${id} in ${conversationRel(id)}.`);
+  const team = c.meta.team; // as the run recorded it (see runTeam)
+  if (!team.agent || !Array.isArray(team.members)) throw new Error(`${conversationRel(id)} has no usable team.`);
+  const manifest = manifestOf(root);
+  return updateRun(root, id, (r) => {
+    Object.assign(r, {
+      kind: 'team', goal: c.goal, brief: c.brief, status: c.meta.status || 'done', from: c.meta.from || 'human',
+      started: c.meta.started || nowIso(), ended: nowIso(), round: 1, rounds: 1, costUsd: 0,
+      ...teamNodes(team, manifest),
+      audit: team.auditor ? { status: 'pending', round: 0 } : null,
+      tasks: [], followUps: c.meta.followUps || [], team, leadSession: null,
+      review: c.review, leadVerdict: verdictOf(c.review), recap: c.recap,
+      baseSnapshot: null, endSnapshot: null, adopted: nowIso(), conversationFile: conversationRel(id),
+    });
+  });
 }
 
 function nodeRecord(node, manifest) {
@@ -641,11 +751,14 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
     // reads the summary of it first.
     const withHistory = (p) => (thread.digest ? `<conversation-so-far>\n${thread.digest()}\n</conversation-so-far>\n\n${p}` : p);
     let r = await steerableRun(root, { runId, node: lead, sink, emit }, resume ? prompt : withHistory(prompt), { ...opts, resume });
+    // How the lead's turn began: it continued its session, or started from the summary (or anew).
+    if (top && !thread.continuity && (r.ok || !resume)) thread.continuity = resume ? 'session' : thread.digest ? 'summary' : 'new';
     if (resume && !r.ok && !r.requeued && !r.stopped) {
       // Its session is gone (expired, another machine, a different CLI version): start fresh, from
       // the conversation so far when there is one.
       send(root, { from: 'headagent', to: '*', kind: 'status', text: `Could not resume ${lead.name}'s session (${truncate(r.error || 'no answer', 120)}); it starts fresh${thread.digest ? ' from a summary of the conversation' : ''}.`, data: { run: runId } });
       thread.session = null;
+      if (top) thread.continuity = 'summary';
       const usage = r.usage;
       r = await steerableRun(root, { runId, node: lead, sink, emit }, withHistory(prompt), opts);
       if (usage?.costUsd) r.usage = { ...(r.usage || {}), costUsd: (r.usage?.costUsd || 0) + usage.costUsd };
@@ -660,7 +773,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
   };
 
   // 1. plan
-  const planned = await runLead('planning', 'splitting the goal into tasks', planPrompt({ goal, lead, manifest, iso, skills: skillsIndex(root) }));
+  const planned = await runLead('planning', 'splitting the goal into tasks', planPrompt({ goal, lead, manifest, iso, skills: skillsIndex(root), memory: projectMemory(root) }));
   if (planned.requeued) return { requeued: true, status: 'requeued', tasks: [], review: planned.output || '', plan: null, steers: planned.steers, requeuedSeqs: planned.requeuedSeqs };
   if (!planned.ok) return { status: 'failed', tasks: [], review: `Lead ${lead.name} failed to plan: ${planned.error}`, plan: null };
   let plan = parsePlan(planned.output, lead);
@@ -676,15 +789,20 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
   const all = [];
   let round = 1;
   let review = '';
+  let recap = '';
+  const remember = [];
   let status = 'done';
   for (;;) {
     const tasks = await execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, emit, rounds, depth, iso });
     all.push(...tasks);
     // 3. review
-    const rv = await runLead('reviewing', `reviewing round ${round}`, reviewPrompt({ goal, lead, tasks: all, round, rounds, manifest }), 'check');
+    const rv = await runLead('reviewing', `reviewing round ${round}`, reviewPrompt({ goal, lead, tasks: all, round, rounds, manifest, memory: projectMemory(root) }), 'check');
     if (rv.requeued) return { requeued: true, status: 'requeued', tasks: all, review: '', plan, steers: rv.steers, requeuedSeqs: rv.requeuedSeqs };
     if (!rv.ok) { review = `Lead review failed: ${rv.error}`; status = 'failed'; break; }
-    review = rv.output;
+    const notes = splitReview(rv.output);
+    review = notes.review;
+    if (notes.recap) recap = notes.recap;
+    remember.push(...notes.remember);
     const verdict = verdictOf(review);
     send(root, { from: lead.name, to: '*', kind: 'review', text: `Round ${round} review: ${verdict || 'no verdict'}\n\n${truncate(review, 2000)}`, data: { run: runId, verdict } });
     status = verdict === 'APPROVE' ? 'approved' : verdict === 'CHANGES' ? 'changes-requested' : all.some((t) => t.status === 'failed') ? 'failed' : 'done';
@@ -695,7 +813,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
     if (top) updateRun(root, runId, (r) => { r.round = round; });
     plan = follow.map((t) => ({ ...t, key: `r${round}${t.key}`, dependsOn: t.dependsOn.map((d) => `r${round}${d}`) }));
   }
-  return { status, tasks: all, review, plan };
+  return { status, tasks: all, review, plan, recap, remember };
 }
 
 /**
@@ -847,7 +965,7 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
     sync?.();
     // Steering: a 'steer' message for this member stops its CLI and resumes the same session with it
     // (same log, same worktree, usage adds up); t.steers records each one for the dashboard.
-    const r = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, memberPrompt({ task: t, node: { ...node, model }, lead, depResults, messages: msgs, isolated: Boolean(wt), skills: skillsIndex(root, node.agent) }), {
+    const r = await steerableRun(root, { runId, node, sink, emit, task: t, sync }, memberPrompt({ task: t, node: { ...node, model }, lead, depResults, messages: msgs, isolated: Boolean(wt), skills: skillsIndex(root, node.agent), memory: projectMemory(root) }), {
       // A read task may still run the tests to verify (check mode), but never edits.
       cwd: wt ? wt.path : root, busRoot: root, mode: t.mode === 'read' ? 'check' : t.mode, timeoutMs, manifest, from: lead.name, model, name: node.name,
     });
@@ -959,12 +1077,13 @@ export function chatLog(root, runId, name) {
   } catch { return []; }
 }
 
-function chatPrompt(rec, person, history, text, fresh, digest = '') {
+function chatPrompt(rec, person, history, text, fresh, digest = '', memory = '') {
   const ctx = fresh ? [
     `You are ${person.name}, the ${person.role} of a team run coordinated by headagent. The run has ended.`,
     digest ? `<conversation-so-far>\n${digest}\n</conversation-so-far>` : `<goal>\n${rec.goal}\n</goal>`,
     ...(person.task ? [`Your last task was ${person.task.id} "${person.task.title}". You reported:\n<your-report>\n${truncate(person.task.result || '(nothing)', 3000)}\n</your-report>`] : []),
     ...(person.role === 'lead' && rec.review && !digest ? [`Your final review:\n<your-review>\n${truncate(rec.review, 3000)}\n</your-review>`] : []),
+    ...(memory ? [memoryBlock(memory)] : []),
     ...(history.length ? [`What the human and you said so far:\n${history.slice(-10).map((m) => `${m.who === 'you' ? 'Human' : 'You'}: ${truncate(m.text, 1200)}`).join('\n')}`] : []),
     '',
   ] : [];
@@ -1000,9 +1119,9 @@ export async function talkTo(root, { runId, name, text, mode = 'read', timeoutMs
   appendFileSync(path, `${JSON.stringify({ who: 'you', text, at: nowIso(), mode })}\n`);
   const digest = isLead ? conversationDigest(root, { ...rec, id: runId }) : '';
   const opts = { cwd: root, busRoot: root, mode, timeoutMs, manifest, from: 'human', model: person.model || undefined, name: person.name, onOutput };
-  let r = await runSteerable(person.agent, chatPrompt(rec, person, history, text, !resume, digest), { ...opts, resume });
+  let r = await runSteerable(person.agent, chatPrompt(rec, person, history, text, !resume, digest, projectMemory(root)), { ...opts, resume });
   // Its session could not be resumed: answer fresh, with the task, the report and the chat so far.
-  if (resume && !r.ok && !r.stopped) r = await runSteerable(person.agent, chatPrompt(rec, person, history, text, true, digest), opts);
+  if (resume && !r.ok && !r.stopped) r = await runSteerable(person.agent, chatPrompt(rec, person, history, text, true, digest, projectMemory(root)), opts);
   if (isLead && r.session) updateRun(root, runId, (x) => { x.leadSession = r.session; });
   const reply = r.ok ? r.output : `(${r.error || 'failed'})`;
   appendFileSync(path, `${JSON.stringify({ who: 'agent', text: reply, at: nowIso(), session: r.session || null, ok: r.ok, costUsd: r.usage?.costUsd || 0, resumed: Boolean(resume) })}\n`);

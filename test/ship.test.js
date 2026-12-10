@@ -38,7 +38,10 @@ function gitRepo({ identity = true } = {}) {
 
 const team = () => normalizeTeam({ lead: 'alpha@lead-model', members: ['builder=beta@fast-model', 'tests=gamma'] });
 const status = (root) => git(root, 'status', '--porcelain', '--untracked-files=all').split('\n').filter(Boolean);
-const filesIn = (root, ref) => git(root, 'show', '--name-only', '--format=', ref).trim().split('\n').filter(Boolean).sort();
+const allFilesIn = (root, ref) => git(root, 'show', '--name-only', '--format=', ref).trim().split('\n').filter(Boolean).sort();
+// The conversation file travels in every commit (see src/conversation.js); these tests look at the code.
+const code = (files) => files.filter((f) => !f.startsWith('.headagent/conversations/'));
+const filesIn = (root, ref) => code(allFilesIn(root, ref));
 
 async function teamRun(root, put, { goal = 'Add a greeting module', tasks, brief = null } = {}) {
   put('plan.json', { tasks: tasks || [
@@ -60,6 +63,7 @@ test('ship: a clean run becomes one commit on a new branch, and you are on it wi
   assert.equal(out.branch, 'headagent/add-a-greeting-module');
   assert.equal(git(root, 'symbolic-ref', '--short', 'HEAD').trim(), out.branch, 'switched to the branch');
   assert.deepEqual(filesIn(root, 'HEAD'), ['greet.js', 'greet.test.js']);
+  assert.ok(allFilesIn(root, 'HEAD').some((f) => /^\.headagent\/conversations\/.+\.md$/.test(f)), 'the conversation file goes with the change');
   assert.equal(git(root, 'rev-parse', 'HEAD^').trim(), git(root, 'rev-parse', 'main').trim(), 'branched from where we were');
   assert.deepEqual(status(root), [], 'clean tree');
   assert.equal(out.clean, true);
@@ -131,7 +135,7 @@ test('ship: a file the team deleted is deleted in the commit, and the tree is st
   rmSync(join(root, 'keep.txt'));
   updateRun(root, res.runId, (r) => { r.endSnapshot = snapshotCommit(root); });
   const out = shipRun(root, {});
-  assert.deepEqual(out.files.sort(), ['greet.js', 'greet.test.js', 'keep.txt']);
+  assert.deepEqual(code(out.files).sort(), ['greet.js', 'greet.test.js', 'keep.txt']);
   assert.equal(git(root, 'show', '--name-status', '--format=', 'HEAD').split('\n').find((l) => l.endsWith('keep.txt')), 'D\tkeep.txt');
   assert.deepEqual(status(root), []);
 });
@@ -220,7 +224,7 @@ test('ship: CLI `headagent ship` ships the latest run and never pushes without t
   await teamRun(root, put, { goal: 'CLI shipped change' });
   const r = spawnSync(process.execPath, [BIN, 'ship', '--cwd', root], { encoding: 'utf8', env: { ...process.env, NO_COLOR: '1', CI: '1' } });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /Committed 2 file\(s\) to headagent\/cli-shipped-change/);
+  assert.match(r.stdout, /Committed 2 file\(s\) and the conversation notes to headagent\/cli-shipped-change/);
   assert.match(r.stdout, /You are on headagent\/cli-shipped-change now/);
   assert.doesNotMatch(r.stdout, /\x1b\[/, 'NO_COLOR respected');
   assert.equal(git(root, 'symbolic-ref', '--short', 'HEAD').trim(), 'headagent/cli-shipped-change');
