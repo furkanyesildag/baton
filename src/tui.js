@@ -427,7 +427,7 @@ export function renderDetail(snap, sel, { width = 100, height = 34, color = true
         body.push(...(t.prompt ? wrapText(t.prompt, IW, '').map((l) => md(T, l)) : [T.muted('(not recorded)')]));
         if (t.steers?.length) {
           heading('Steering', `messages that reached ${t.assignee} while it worked`);
-          for (const s of t.steers) body.push(...wrapText(`✉ ${s.from}: ${s.text}`, IW, '').map((l) => T.accent(l)), T.faint(`  ${new Date(s.at).toLocaleTimeString([], { hour12: false })} · ${s.how === 'resume' ? 'resumed its session' : 'restarted with it (its CLI cannot resume)'}`));
+          for (const s of t.steers) body.push(...wrapText(`✉ ${s.from}: ${s.text}`, IW, '').map((l) => T.accent(l)), T.faint(`  ${new Date(s.at).toLocaleTimeString([], { hour12: false })} · ${s.how === 'resume' ? 'resumed its session' : 'restarted with it (no session to resume)'}`));
         }
         if (t.result) { heading('Report', `${t.assignee}'s answer`); body.push(...wrapText(t.result, IW, '').map((l) => md(T, l))); }
         if (t.merge) { heading('Worktree'); body.push(...wrapText(t.merge, IW, '')); }

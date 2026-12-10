@@ -459,7 +459,7 @@ async function steerableRun(root, { runId, node, sink, emit, task, sync }, promp
         const n = r.nodes?.[node.name];
         if (n) n.steers = [...(n.steers || []), ...recs].slice(-20);
       });
-      const what = how === 'resume' ? 'stopped it and resumed its session with the message' : 'its CLI cannot resume a session, so it was restarted with the message';
+      const what = how === 'resume' ? 'stopped it and resumed its session with the message' : 'it had no session to resume yet (or its CLI cannot resume), so it was restarted with the message';
       try {
         send(root, { from: 'headagent', to: steers[0]?.from || '*', kind: 'status', text: `Steered ${node.name}${task?.busId ? ` on ${task.busId}` : ''}: ${what}.`, data: { run: runId, steer: true, agent: node.name, task: task?.busId, how } });
       } catch { /* the bus is best-effort here */ }
