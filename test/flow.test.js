@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { App, homeScreen } from '../src/app.js';
+import { newManifest, saveBundle } from '../src/bundle.js';
+import { editText, fieldLines, interviewScreen, newRunScreen, quickTaskScreen, settingsScreen } from '../src/flow.js';
+import { normalizeTeam } from '../src/team.js';
+import { stripAnsi, theme } from '../src/theme.js';
+
+const FAKE = fileURLToPath(new URL('./fixtures/fake-agent.js', import.meta.url));
+const until = async (fn, ms = 5000) => { const t = Date.now(); while (!fn()) { if (Date.now() - t > ms) throw new Error('timed out'); await new Promise((r) => setTimeout(r, 25)); } };
+
+function setup() {
+  const root = mkdtempSync(join(tmpdir(), 'headagent-flow-'));
+  const state = join(root, '.state');
+  mkdirSync(state);
+  process.env.FAKE_STATE = state;
+  process.env.HEADAGENT_HOME = mkdtempSync(join(tmpdir(), 'headagent-flow-home-'));
+  const agents = Object.fromEntries(['alpha', 'beta'].map((n) => [n, { command: [process.execPath, FAKE, n, '{prompt}'], output: 'json:result' }]));
+  saveBundle(root, { manifest: { ...newManifest(['agents']), agents }, context: '#', rules: [] });
+  const out = { columns: 130, rows: 30, write() {}, on() {}, off() {} };
+  const app = new App(root, { out, input: { isTTY: false }, version: 't' });
+  app.suspend = async (fn) => { await fn?.(); };
+  app.data.agents = () => [{ id: 'alpha', label: 'Alpha', bin: 'node', installed: true }, { id: 'beta', label: 'Beta', bin: 'node', installed: true }];
+  app.push(homeScreen());
+  const keys = (...ks) => ks.forEach((k) => app.onKey(k));
+  const type = (s) => [...s].forEach((c) => app.onKey(c));
+  const screen = () => stripAnsi(app.render());
+  return { root, app, keys, type, screen };
+}
+
+test('editText: typing, cursor moves, delete, paste with newlines, submit and cancel', () => {
+  let f = { value: '', cursor: 0 };
+  for (const c of 'helo') f = editText(f, c).f;
+  f = editText(f, '\u001b[D').f;
+  f = editText(f, 'l').f;
+  assert.deepEqual(f, { value: 'hello', cursor: 4 });
+  f = editText(f, '\u001b[F').f;
+  f = editText(f, ' wor\nld').f;
+  assert.equal(f.value, 'hello wor ld', 'a pasted newline becomes a space and does not submit');
+  f = editText(f, '\u0017').f;
+  assert.equal(f.value, 'hello wor ');
+  f = editText(f, '\u0015').f;
+  assert.equal(f.value, '');
+  assert.ok(editText(f, '\r').submit);
+  assert.ok(editText(f, '\u001b').cancel);
+  const lines = fieldLines(theme(false), { value: 'x'.repeat(25), cursor: 25 }, 10);
+  assert.equal(lines.length, 3);
+  for (const l of lines) assert.ok([...stripAnsi(l)].length <= 10);
+});
+
+test('new team run form: six steps with a live org chart; enter on review starts the interview', async () => {
+  const { app, keys, type, screen } = setup();
+  app.top.onKey?.('x', app); // home ignores it
+  app.push(newRunScreen(app));
+  assert.match(screen(), /What should the team do\?/);
+  keys('\r');
+  assert.match(screen(), /Type a goal first/, 'cannot leave step 1 empty');
+  type('Add slugify');
+  keys('\r');
+  await until(() => /‹ /.test(screen()));
+  assert.match(screen(), /Who leads\?/);
+  keys('\r');
+  assert.match(screen(), /Who is on the team\?/);
+  assert.match(screen(), /1 member /, 'your saved defaults (here: everyone but the lead) start switched on');
+  keys(' ');
+  assert.match(screen(), /2 members/);
+  keys('e'); type('tests'); keys('\r');
+  assert.match(screen(), /· tests/);
+  keys('\r');
+  assert.match(screen(), /An auditor\?/);
+  keys('\u001b[A');
+  keys('\r');
+  assert.match(screen(), /How should they work\?/);
+  keys('\r');
+  assert.match(screen(), /Press enter to start/);
+  assert.match(screen(), /★ lead {2}alpha/);
+  assert.doesNotMatch(screen(), /◎ auditor/, 'no auditor was picked');
+  keys('3');
+  assert.match(screen(), /Who is on the team\?/, 'number keys jump between steps');
+  keys('6', '\r');
+  assert.match(screen(), /The lead (is getting ready|asks)/);
+  for (const l of app.render().split('\n')) assert.ok([...stripAnsi(l)].length <= 129);
+});
+
+test('interview: the lead\'s questions as cards, answers by arrow and enter, then the brief', async () => {
+  const { app, keys, screen } = setup();
+  app.push(interviewScreen(app, { goal: 'Add slugify', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), worktrees: false, after: 'none' }));
+  await until(() => /ROUND 1\/3/.test(screen()));
+  assert.match(screen(), /Empty input/);
+  assert.match(screen(), /❯ 1 {2}empty string {2}★ recommended/);
+  keys('\u001b[B', '\r');
+  assert.match(screen(), /question 2 of 2/);
+  keys('\r');
+  await until(() => /The brief/.test(screen()));
+  assert.match(screen(), /Decisions: throw \| yes/);
+  assert.match(screen(), /enter accept and start the team/);
+});
+
+test('quick task: pick an agent, type, run; the answer shows when it is done', async () => {
+  const { app, type, keys, screen } = setup();
+  app.push(quickTaskScreen(app));
+  assert.match(screen(), /Ask one agent/);
+  type('Say hi');
+  keys('\r');
+  await until(() => /✓ answered/.test(screen()));
+  assert.match(screen(), /alpha did it/);
+});
+
+test('settings: toggling a default agent saves it', async () => {
+  const { app, keys, screen } = setup();
+  app.push(settingsScreen(app));
+  assert.match(screen(), /Agents headagent uses by default/);
+  keys(' ');
+  const { loadConfig } = await import('../src/config.js');
+  assert.ok(Array.isArray(loadConfig().agents));
+  assert.match(screen(), /default agents saved/);
+});
+
+test('a run from the app: the result screen shows the verdict and commits the team\'s changes to a branch', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { writeFileSync } = await import('node:fs');
+  const { ensureIgnored } = await import('../src/bundle.js');
+  const { startRun } = await import('../src/flow.js');
+  const { root, app, keys, screen } = setup();
+  const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8' });
+  ensureIgnored(root);
+  writeFileSync(join(root, '.gitignore'), '.state/\n');
+  git('init', '-q', '-b', 'main');
+  git('config', 'core.autocrlf', 'false'); git('config', 'commit.gpgsign', 'false');
+  git('config', 'user.name', 'Flow Tester'); git('config', 'user.email', 'flow@test.local');
+  git('add', '-A'); git('commit', '-qm', 'init');
+  writeFileSync(join(process.env.FAKE_STATE, 'plan.json'), JSON.stringify({ tasks: [{ id: 'a', title: 'Write it', assignee: 'beta', mode: 'write', prompt: 'FAKE_WRITE greet.js hello' }] }));
+  app.suspend = async () => {}; // no live dashboard in a test
+  startRun(app, { goal: 'Add greet', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), worktrees: false, after: 'ask' });
+  assert.match(screen(), /The team is working/);
+  await until(() => /APPROVED/.test(screen()), 15000);
+  assert.match(screen(), /1\/1 tasks done/);
+  assert.match(screen(), /See the changes 1 file/);
+  keys('4');
+  await until(() => /Shipped/.test(screen()));
+  assert.match(screen(), /Committed 1 file\(s\) to headagent\/add-greet/);
+  assert.equal(git('branch', '--show-current').trim(), 'headagent/add-greet');
+  assert.equal(git('status', '--porcelain').trim(), '');
+});

@@ -74,7 +74,7 @@ export function interpretAnswer(q, typed) {
  * Interview the human through the lead, then return the brief.
  * ask(questions, { round, maxRounds }) → Promise<answers[]> (strings, same order) or null to stop early.
  */
-export async function runBrief(root, { goal, lead, manifest = {}, ask, maxRounds = 3, timeoutMs, onEvent = () => {}, history: prior = [] }) {
+export async function runBrief(root, { goal, lead, manifest = {}, ask, maxRounds = 3, timeoutMs, onEvent = () => {}, history: prior = [], onOutput }) {
   const history = [...prior];
   const usage = { costUsd: 0, inputTokens: 0, outputTokens: 0 };
   let stopped = false;
@@ -82,7 +82,7 @@ export async function runBrief(root, { goal, lead, manifest = {}, ask, maxRounds
     const final = stopped || round >= maxRounds;
     onEvent({ type: 'thinking', round });
     const r = await runAgent(lead.agent, grillPrompt({ goal, lead, manifest, history, round: final ? maxRounds : round, maxRounds }), {
-      cwd: root, mode: 'read', timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name,
+      cwd: root, mode: 'read', timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name, onOutput,
     });
     if (r.usage) { usage.costUsd += r.usage.costUsd || 0; usage.inputTokens += r.usage.inputTokens || 0; usage.outputTokens += r.usage.outputTokens || 0; }
     if (!r.ok) throw new Error(`${lead.name} could not prepare the brief: ${r.error}`);

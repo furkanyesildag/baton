@@ -525,6 +525,7 @@ const COMMANDS = {
 
   /** `headagent` alone: the intro (onboarding on the first run), then the interactive app. */
   async home(args, cwd) {
+    if (loadConfig()?.animation === false) process.env.HEADAGENT_NO_ANIMATION = '1';
     if (!loadConfig()) await runOnboarding();
     else await playIntro({ first: false, version: VERSION, roster: rosterOf(loadConfig()) });
     const { runApp } = await import('./app.js');

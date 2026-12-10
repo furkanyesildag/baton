@@ -65,8 +65,14 @@ test('app: numbers jump, enter opens, esc goes back, q quits; actions call the c
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(calls.at(-1), ['team', { _: [], demo: true }]);
   keys('1');
-  await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(calls.at(-1), ['team', { _: [] }]);
+  assert.match(screen(), /Home › New team run/);
+  assert.match(screen(), /What should the team do\?/);
+  for (const c of 'Add x') keys(c);
+  assert.match(screen(), /Add x/);
+  keys('q');
+  assert.ok(!app.done, 'q is text while typing the goal');
+  keys('\u001b');
+  assert.match(screen(), /Home {2}/);
   let quit = false;
   app.resolve = () => { quit = true; };
   keys('q');

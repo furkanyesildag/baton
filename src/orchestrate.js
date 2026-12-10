@@ -19,10 +19,10 @@ function log(root, msg) {
   try { send(root, msg); } catch { /* the bus is best-effort for orchestration logs */ }
 }
 
-export async function delegate(root, { agent, model, task, mode = 'read', from = 'human', timeoutMs, role, context, onStart }) {
+export async function delegate(root, { agent, model, task, mode = 'read', from = 'human', timeoutMs, role, context, onStart, onOutput }) {
   log(root, { from, to: agent, kind: 'task', text: `Delegated (${mode}${model ? `, ${model}` : ''}): ${truncate(task, 300)}` });
   const prompt = delegatePrompt({ task, agent, from, mode, role, context });
-  const r = await runAgent(agent, prompt, { cwd: root, mode, timeoutMs, manifest: manifestOf(root), from, onStart, model });
+  const r = await runAgent(agent, prompt, { cwd: root, mode, timeoutMs, manifest: manifestOf(root), from, onStart, model, onOutput });
   log(root, { from: agent, to: from, kind: 'result', text: r.ok ? truncate(r.output, 4000) : `FAILED: ${r.error}`, data: { ok: r.ok, ms: r.durationMs } });
   return r;
 }

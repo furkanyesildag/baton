@@ -13,6 +13,10 @@ import { checkBundle } from './ops.js';
 import { installedAgents } from './runners.js';
 import { agentLabel, listSessions } from './sessions/index.js';
 import { box, columns, cut, keyBar, pad, padLeft, PALETTE, stripAnsi, theme, VENDORS, vlen } from './theme.js';
+import { inputScreen, newRunScreen, quickTaskScreen, settingsScreen } from './flow.js';
+import { syncBundle } from './ops.js';
+import { appendMemory } from './bundle.js';
+import { doctor, setup } from './setup.js';
 
 const ESC = '\x1b[';
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
@@ -225,7 +229,7 @@ function waitKey(input, out, T) {
 // ---------------------------------------------------------------- screen helpers
 
 /** A numbered menu on the left, a preview of the picked item on the right. */
-function menuScreen({ title, intro, items, keys }) {
+export function menuScreen({ title, intro, items, keys }) {
   return {
     title,
     live: true,
@@ -237,7 +241,7 @@ function menuScreen({ title, intro, items, keys }) {
       const wide = W >= 100;
       const LW = wide ? Math.min(58, Math.floor(W * 0.46)) : W;
       const rows = [];
-      if (intro) rows.push(...[].concat(intro(app)), '');
+      if (intro) rows.push(...[].concat(intro(app, LW - 4)), '');
       const firstRow = rows.length;
       // Narrow terminals show each item's hint under it while there is room, and only for the pick when there isn't.
       const roomy = H - 2 - rows.length >= list.length * 2;
@@ -302,7 +306,7 @@ export function textScreen(title, getLines) {
   };
 }
 
-const wrap = (text, width) => {
+export const wrap = (text, width) => {
   const out = [];
   for (const raw of String(text || '').split('\n')) {
     const lead = raw.match(/^\s*/)[0];
@@ -342,7 +346,7 @@ export function renderMarkdown(T, text, width) {
       cells.forEach((c, r) => out.push(cut(widths.map((w, k) => pad(r === 0 ? T.bold(c[k] || '') : c[k] || '', w)).join('  '), width)));
       continue;
     }
-    for (const w of wrap(l, width)) out.push(mdStyle(T, w.replace(/^(\s*)[-*] (?!\[)/, '$1• ')));
+    for (const w of wrap(l, width)) out.push(mdStyle(T, w.replace(/^(\s*)[-*] \[ \]/, `$1${T.muted('☐')}`).replace(/^(\s*)[-*] \[x\]/i, `$1${T.green('☑')}`).replace(/^(\s*)[-*] (?!\[)/, '$1• ')));
   }
   while (out.length && !stripAnsi(out[out.length - 1]).trim()) out.pop();
   return out;
@@ -363,14 +367,14 @@ export function homeScreen() {
       const agents = (app.data.agents() || []).filter((a) => a.installed);
       const bundle = app.data.bundle();
       return [
-        { key: '1', label: 'Start a team run', hint: 'Type a goal, pick a lead and a team; the lead asks you first, then plans, delegates and reviews.', preview: previewStart, run: (a) => a.suspend(() => a.commands.team?.({ _: [] }, a.cwd)) },
+        { key: '1', label: 'Start a team run', hint: 'Type a goal, pick a lead and a team; the lead asks you first, then plans, delegates and reviews.', preview: previewStart, run: (a) => a.push(newRunScreen(a)) },
         { key: '2', label: 'Watch', badge: active ? T.yellow('● running') : '', hint: 'The live dashboard: org chart, tasks, what each agent is doing. ↑↓ + Enter inside to look closer.', preview: previewWatch, run: (a) => a.suspend(() => a.commands.top?.({ _: [], run: active?.id }, a.cwd), { pauseAfter: false }) },
         { key: '3', label: 'Runs', badge: runs.length ? T.muted(`${runs.length}`) : '', hint: 'Past team runs: replay, read the report, see the changes, ship them to a branch or PR.', preview: previewRuns, run: (a) => a.push(runsScreen()) },
         { key: '4', label: 'Agents', badge: T.muted(`${agents.length} found`), hint: 'Which agent CLIs are on this machine, their models, how to sign in, connecting headagent over MCP.', preview: previewAgents, run: (a) => a.push(agentsScreen()) },
         { key: '5', label: 'Quick task', hint: 'One task for one agent, the same question to several at once, or a plan → build → review relay.', run: (a) => a.push(quickScreen()) },
         { key: '6', label: 'Hand off a session', hint: 'Continue an unfinished Claude Code, Codex or Antigravity session in another agent.', preview: previewSessions, run: (a) => a.push(sessionsScreen()) },
         { key: '7', label: 'Project rules', badge: bundle ? (bundle.drift?.length ? T.yellow(`${bundle.drift.length} drifted`) : T.green('in sync')) : T.muted('not set up'), hint: 'One .headagent/ folder written out as CLAUDE.md, AGENTS.md, GEMINI.md, Cursor and Copilot rules.', preview: previewRules, run: (a) => a.push(rulesScreen()) },
-        { key: '8', label: 'Settings', hint: 'Check which agents are ready again, pick your default agents and lead, connect them over MCP.', run: (a) => a.suspend(() => a.commands.onboard?.({ _: [] }, a.cwd)) },
+        { key: '8', label: 'Settings', hint: 'Your default agents and lead, the intro animation, and checking which agents are ready again.', run: (a) => a.push(settingsScreen(a)) },
         { key: '9', label: 'Try the demo', hint: 'A simulated team run on the live dashboard. No agents, no cost.', run: (a) => a.suspend(() => a.commands.team?.({ _: [], demo: true }, a.cwd), { pauseAfter: false }) },
       ];
     },
@@ -507,8 +511,8 @@ function agentsScreen() {
     preview: (row, app, w) => agentDetail(app, row.agent, w),
     keys: () => [['↑↓', 'move'], ['enter', 'details'], ['s', 'connect MCP'], ['d', 'doctor'], ['esc', 'back'], ['q', 'quit']],
     onKey: (k, app) => {
-      if (k === 's') { app.suspend(() => app.commands.setup?.({ _: [] }, app.cwd)); return true; }
-      if (k === 'd') { app.suspend(() => app.commands.doctor?.({ _: [] }, app.cwd)); return true; }
+      if (k === 's') { app.push(setupScreen()); return true; }
+      if (k === 'd') { const d = doctor(app.cwd); app.push(textScreen('Doctor', (x, w) => doctorLines(x, w, d))); return true; }
       return false;
     },
   });
@@ -527,6 +531,39 @@ function agentDetail(app, a, w) {
   return lines;
 }
 
+const ACTION_TEXT = { create: ['created', 'green'], update: ['updated', 'green'], adopt: ['adopted', 'green'], overwrite: ['overwrote', 'yellow'], unchanged: ['unchanged', 'muted'], 'skip-edited': ['skipped: you edited it by hand', 'yellow'], 'skip-foreign': ['skipped: not written by headagent', 'yellow'], remove: ['removed (stale)', 'muted'], absorbed: ['absorbed into .headagent/', 'muted'] };
+function syncLines(T, results, dry = false) {
+  const w = Math.max(10, ...results.map((r) => r.path.length));
+  const lines = results.map((r) => { const [t, c] = ACTION_TEXT[r.action] || [r.action, 'muted']; return `  ${pad(r.path, w)}  ${T[c](dry && r.action !== 'unchanged' ? `would be ${t}` : t)}`; });
+  const changed = results.filter((r) => r.action !== 'unchanged').length;
+  return [dry ? (changed ? T.yellow(`${changed} file(s) differ from .headagent/`) : T.green('✓ every agent file matches .headagent/')) : T.green(`✓ ${results.length} file(s) checked, ${changed} written`), '', ...lines, '', ...(results.some((r) => r.action.startsWith('skip')) ? [T.muted('Files you edited by hand were left alone. Pull their edits in with: headagent import <file>, or overwrite with headagent sync --force.')] : [])];
+}
+
+function doctorLines(app, w, d) {
+  const { T } = app;
+  const lines = [T.bold('Agents'), ...d.agents.map((a) => `  ${a.cli ? T.green('●') : T.faint('○')} ${pad(a.label, 14)} ${a.cli ? T.muted(a.cli) : T.faint('not installed')}  ${a.wired ? T.green('MCP connected') : a.detected ? T.yellow('MCP not connected (s on the Agents screen)') : ''}`)];
+  if (d.codexSandbox) lines.push('', T.red('Codex can\'t run commands here: its sandbox (bubblewrap) is blocked.'), ...wrap(d.codexSandbox.fix, w).map((l) => T.muted(l)));
+  lines.push('', T.bold('This repo'), `  ${d.repo.git ? T.green('✓') : T.red('✗')} git repository`, `  ${d.repo.bundle ? T.green('✓') : T.faint('○')} .headagent/ ${d.repo.bundle ? '' : T.muted('(Project rules → Set up)')}`);
+  if (d.repo.bundle) lines.push(`  ${d.repo.drift === 0 ? T.green('✓') : T.yellow('!')} agent files ${d.repo.drift === 0 ? 'in sync' : `${d.repo.drift} drifted`}`);
+  lines.push('', `${T.bold('Bus')}  ${d.bus.agents} agent(s) seen · ${d.bus.open} open / ${d.bus.claimed} claimed task(s)`, '', T.muted(`node ${d.node} · MCP server: ${d.server.command} ${d.server.args.join(' ')}`));
+  return lines;
+}
+
+function setupScreen() {
+  return menuScreen({
+    title: 'Connect over MCP',
+    intro: (app, w) => [...wrap('headagent\'s MCP server lets your agents message each other, share one task board, run teams and steer each other from inside their own sessions. This adds it to each agent\'s config (a backup is kept).', w).map((l) => app.T.muted(l))],
+    items: (app) => [
+      { key: '1', label: 'Show what would change', hint: 'A dry run: which config files would get headagent, nothing is written.', run: (a) => { const r = setup({ dryRun: true }); a.push(textScreen('Dry run', (x) => setupLines(x.T, r))); } },
+      { key: '2', label: 'Connect every agent on this machine', hint: 'Writes the configs now; restart the agents to load it.', run: (a) => { try { const r = setup({}); a.push(textScreen('Connected', (x) => setupLines(x.T, r))); } catch (e) { a.say(a.T.red(e.message)); } } },
+    ],
+  });
+}
+function setupLines(T, { command, results }) {
+  const mark = { added: T.green('✓'), ok: T.green('✓'), planned: T.cyan('→'), skipped: T.faint('·'), error: T.red('✗') };
+  return [T.muted(`server: ${command.command} ${command.args.join(' ')}`), '', ...results.map((r) => `  ${mark[r.status] || '·'} ${pad(r.label, 14)} ${r.status === 'error' ? T.red(r.detail) : T.muted(r.detail || '')}`)];
+}
+
 // ---- Quick task
 
 function quickScreen() {
@@ -534,8 +571,8 @@ function quickScreen() {
     title: 'Quick task',
     intro: (app) => [app.T.muted('Smaller than a team run.')],
     items: () => [
-      { key: '1', label: 'Ask one agent', hint: 'Hand one task to one agent and get its answer (read-only by default).', run: (a) => a.suspend(() => quickDelegate(a)) },
-      { key: '2', label: 'Ask several at once', hint: 'The same question to several agents in parallel: second opinions, best of N.', run: (a) => a.suspend(() => quickFanout(a)) },
+      { key: '1', label: 'Ask one agent', hint: 'Hand one task to one agent and watch it work; its answer appears when it is done.', run: (a) => a.push(quickTaskScreen(a)) },
+      { key: '2', label: 'Ask several at once', hint: 'The same question to several agents in parallel, side by side: second opinions, best of N.', run: (a) => a.push(quickTaskScreen(a, { multi: true })) },
       { key: '3', label: 'Relay', hint: 'Plan → implement → review ⟲ fix, each step by a different agent.', run: (a) => a.suspend(() => quickRelay(a)) },
     ],
   });
@@ -584,13 +621,13 @@ function sessionsScreen() {
       const t = sessionTitle(s.path);
       return { session: s, title: agentLabel(s.agent), line: `${pad(T.vendor(s.agent, agentLabel(s.agent)), 13)} ${pad(T.muted(when), 11)} ${fromTeam(s) ? T.faint(`team run · ${t}`) : t || T.faint(s.id || '')}` };
     }),
-    onOpen: async (row, app) => {
-      await app.suspend(async () => {
-        const { select } = await import('./prompt.js');
-        const targets = (app.data.agents() || []).filter((a) => a.installed && a.id !== row.session.agent);
-        const to = await select(`Continue this ${agentLabel(row.session.agent)} session in`, targets.map((a) => ({ label: a.label, value: a.id })), {});
-        await app.commands.switch?.({ _: [to], session: row.session.path, from: row.session.agent }, app.cwd);
-      });
+    onOpen: (row, app) => {
+      const targets = (app.data.agents() || []).filter((a) => a.installed && a.id !== row.session.agent);
+      app.push(menuScreen({
+        title: 'Continue in…',
+        intro: (x, w) => [x.T.muted(`This ${agentLabel(row.session.agent)} session started with:`), ...wrap(sessionTitle(row.session.path) || row.session.id || '', w).slice(0, 3).map((l) => x.T.bold(l)), '', ...wrap('headagent writes a handoff (goal, plan, files, failing commands, git state) and opens the agent with it as its first message.', w).map((l) => x.T.muted(l))],
+        items: () => targets.map((t, i) => ({ key: String(i + 1), label: t.label, hint: `Open ${t.label} here with the handoff as its first message.`, run: (x) => x.suspend(() => x.commands.switch?.({ _: [t.id], session: row.session.path, from: row.session.agent }, x.cwd)) })),
+      }));
     },
     preview: (row, app, w) => {
       const { T } = app;
@@ -612,10 +649,10 @@ function rulesScreen() {
     items: (app) => {
       const has = Boolean(app.data.bundle());
       return has ? [
-        { key: '1', label: 'Sync agent files', hint: 'Write .headagent/ out to every agent\'s file. Files you edited by hand are left alone.', run: (a) => a.suspend(() => a.commands.sync?.({ _: [] }, a.cwd)) },
-        { key: '2', label: 'Check', hint: 'Which agent files differ from .headagent/ (what CI would flag).', run: (a) => a.suspend(() => a.commands.check?.({ _: [] }, a.cwd)) },
+        { key: '1', label: 'Sync agent files', hint: 'Write .headagent/ out to every agent\'s file. Files you edited by hand are left alone.', run: (a) => { try { const res = syncBundle(a.cwd); a.data.bundle.reset(); a.push(textScreen('Synced', (x) => syncLines(x.T, res))); } catch (e) { a.say(a.T.red(e.message)); } } },
+        { key: '2', label: 'Check', hint: 'Which agent files differ from .headagent/ (what CI would flag).', run: (a) => { try { const res = syncBundle(a.cwd, { dryRun: true }); a.push(textScreen('Check', (x) => syncLines(x.T, res, true))); } catch (e) { a.say(a.T.red(e.message)); } } },
         { key: '3', label: 'Read the shared context', hint: 'What every agent is told about this project.', run: (a) => a.push(textScreen('Context', (x, w) => { try { return renderMarkdown(x.T, readFileSync(join(x.cwd, '.headagent', 'context.md'), 'utf8').replace(/<!--[\s\S]*?-->/g, ''), w); } catch { return ['(empty)']; } })) },
-        { key: '4', label: 'Remember something', hint: 'Add a fact to shared memory, for every agent.', run: (a) => a.suspend(async () => { const { input } = await import('./prompt.js'); const fact = await input(`${a.T.bold('What should every agent remember?')} `); if (fact) await a.commands.remember?.({ _: [fact] }, a.cwd); }) },
+        { key: '4', label: 'Remember something', hint: 'Add a fact to shared memory, for every agent.', run: (a) => a.push(inputScreen({ title: 'Remember something', prompt: 'A fact every agent should know about this project, e.g. "tests run with node --test". It goes into .headagent/memory.md and every agent\'s file on the next sync.', placeholder: 'e.g. Use pnpm, not npm', onSubmit: (fact, x) => { try { appendMemory(x.cwd, fact); x.pop(); x.say(x.T.green('✓ remembered; sync to share it with every agent')); } catch (e) { x.say(x.T.red(e.message)); } } })) },
       ] : [
         { key: '1', label: 'Set up', hint: 'Import CLAUDE.md, AGENTS.md, GEMINI.md, Cursor/Copilot/Windsurf/Antigravity rules into one .headagent/ folder.', run: (a) => a.suspend(() => a.commands.init?.({ _: [] }, a.cwd)) },
       ];

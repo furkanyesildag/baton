@@ -38,7 +38,7 @@ Vendors have promised interoperable agent context, but there's no spec yet. **he
 
 | | | |
 |---|---|---|
-| 🏠 **The app** | `headagent` | Press a number: start a team, watch it, look back at runs, check which agents are ready. First run shows which CLIs are signed in and sets your defaults. |
+| 🏠 **The app** | `headagent` | Press a number: start a team (a full-screen form with a live org chart, the lead's questions as cards, the brief, the dashboard, then commit or PR from the result screen), watch it, look back at runs, check which agents are ready. First run shows which CLIs are signed in and sets your defaults. |
 | 👥 **Teams** | `team` · `top` | A lead agent on any model asks you first, splits the goal, assigns tasks to members on other vendors and models (sub-teams too), reviews the result and orders follow-ups. You watch it live. |
 | ✉ **Steer** | `m` · `r` · `steer` | Tell a working agent something mid-task (it resumes its own session with your message), or send a task back for a revision. |
 | 🚢 **Ship** | `ship` · `--pr` | Commit only the team's changes to a new branch, push, open a draft PR. |
