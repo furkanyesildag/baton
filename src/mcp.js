@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline';
 import { appendMemory, hasBundle, loadBundle, renderUnified } from './bundle.js';
 import { claimFiles, claimTask, completeTask, createTask, heartbeat, listAgents, listLeases, listTasks, releaseFiles, send, waitInbox } from './bus.js';
 import { orgChart, resolveTeam, runTeam } from './team.js';
+import { shipRun } from './ship.js';
 import { buildHandoff, gitSnapshot, listHandoffs, readHandoff, renderHandoff, resumePrompt, saveHandoff } from './handoff.js';
 import { delegate, fanout, manifestOf } from './orchestrate.js';
 import { RUNNER_IDS, installedAgents } from './runners.js';
@@ -174,8 +175,26 @@ export const TOOLS = [
         brief: str('Optional brief agreed with the human before the run: decisions and acceptance criteria. Clarify the goal with your user first (ask about scope, edge cases, interfaces, what "done" means; look facts up yourself) and pass the result here. The plan, the review and the audit are checked against it.'),
         worktrees: { type: 'boolean', description: 'Give each writing member its own git worktree so writers run in parallel; changes merge back into the working tree when each task ends (default false: one writer at a time).' },
         timeout_seconds: { type: 'number', description: 'Per agent run (default 900).' },
+        branch: str('Optional: when the run is approved, commit the team\'s changes (only theirs, not uncommitted work from before the run) to a new branch and move the working tree onto it. A branch name, or "auto" for headagent/<goal-slug>.'),
+        pr: { type: 'boolean', description: 'Implies branch: also push it and open a draft pull request (gh). Only when the user asked for a PR.' },
       },
       required: ['goal'],
+    },
+  },
+  {
+    name: 'headagent_ship',
+    description: 'Commit a finished team run to a new branch: only the files the team changed (uncommitted work from before the run is left out), with a message listing the goal, acceptance criteria, who did what, the verdicts and the cost. By default the working tree moves onto the new branch (no file in it is rewritten). Pushes or opens a draft pull request only when push/pr are set: do that only when the user asked.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        run: str('Run id (or a unique part of it). Default: the latest finished team run.'),
+        branch: str('Branch name. Default headagent/<goal-slug>, made unique.'),
+        stay: { type: 'boolean', description: 'Create the branch but stay on the current one, with the changes still uncommitted here (default false).' },
+        push: { type: 'boolean', description: 'git push -u origin <branch> (default false).' },
+        pr: { type: 'boolean', description: 'Push and open a draft pull request with gh; without gh, returns the compare URL (default false).' },
+        base: str('Pull request base branch. Default: the remote\'s default branch.'),
+        force: { type: 'boolean', description: 'Ship a run that failed or was rejected, or ship a run again (default false).' },
+      },
     },
   },
   // ---- team: file leases
@@ -338,12 +357,24 @@ export async function callTool(name, args = {}, ctx = {}) {
         goal: args.goal, team, rounds: args.rounds === undefined ? 1 : Number(args.rounds), from: me(), worktrees: Boolean(args.worktrees), brief: args.brief || null,
         timeoutMs: (Number(args.timeout_seconds) || 900) * 1000,
       });
+      let shipText = '';
+      if (args.branch || args.pr) {
+        if (!['approved', 'done'].includes(res.status)) shipText = `\n\nNot committed to a branch: the run ended ${res.status}.`;
+        else {
+          const branch = args.branch && args.branch !== 'auto' && args.branch !== true ? String(args.branch) : undefined;
+          try { shipText = `\n\n${fmtShip(shipRun(cwd, { runId: res.runId, branch, push: Boolean(args.pr), pr: Boolean(args.pr) }))}`; } catch (e) { shipText = `\n\nCould not commit to a branch: ${e.message}`; }
+        }
+      }
       const auditText = res.audit ? `\n\n## Independent audit (${res.audit.auditor}: ${res.audit.verdict || 'none'})\n\n${res.audit.output || ''}` : '';
       const tasks = res.tasks.map((t) => `### ${t.busId} ${t.title} — ${t.assignee} (${t.status})\n${(t.result || t.error || '').slice(0, 3000)}`).join('\n\n');
       return {
-        ...text(`# Team run: ${res.status}\n\n\`\`\`\n${orgChart(team, manifestOf(cwd))}\n\`\`\`\n\n## Lead review\n\n${res.review || '(none)'}${auditText}\n\n## Tasks\n\n${tasks}${res.report ? `\n\nFull report: ${res.report}` : ''}`),
+        ...text(`# Team run: ${res.status}\n\n\`\`\`\n${orgChart(team, manifestOf(cwd))}\n\`\`\`\n\n## Lead review\n\n${res.review || '(none)'}${auditText}\n\n## Tasks\n\n${tasks}${res.report ? `\n\nFull report: ${res.report}` : ''}${shipText}`),
         isError: ['failed', 'audit-rejected'].includes(res.status),
       };
+    }
+    case 'headagent_ship': {
+      const out = shipRun(cwd, { runId: args.run, branch: args.branch, stay: Boolean(args.stay), push: Boolean(args.push || args.pr), pr: Boolean(args.pr), base: args.base, force: Boolean(args.force) });
+      return text(fmtShip(out));
     }
     case 'headagent_claim_files': {
       const r = claimFiles(cwd, me(), args.paths || [], { ttlSec: Number(args.ttl_seconds) || 1800, note: args.note || '' });
@@ -357,6 +388,18 @@ export async function callTool(name, args = {}, ctx = {}) {
     default:
       throw Object.assign(new Error(`Unknown tool: ${name}`), { code: -32602 });
   }
+}
+
+function fmtShip(o) {
+  return [
+    `## Shipped to ${o.branch}`,
+    `Commit ${o.commit.slice(0, 10)} "${o.subject}" with ${o.files.length} file(s): ${o.files.slice(0, 20).join(', ')}${o.files.length > 20 ? ', …' : ''}`,
+    o.switched ? `The working tree is now on ${o.branch}${o.clean ? ' and clean' : ''}.` : `Still on ${o.from || 'HEAD'}; the changes stay uncommitted there.`,
+    o.preexisting?.length ? `Left out (uncommitted before the run, still uncommitted): ${o.preexisting.join(', ')}` : null,
+    o.pushed ? `Pushed to ${o.remote}/${o.branch}.` : 'Not pushed.',
+    o.pr ? `Pull request${o.pr.draft ? ' (draft)' : ''}: ${o.pr.url}` : o.compareUrl ? `Open the pull request: ${o.compareUrl}` : null,
+    ...(o.notes || []),
+  ].filter(Boolean).join('\n');
 }
 
 function flatModes(node, out = {}) {

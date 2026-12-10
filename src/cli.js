@@ -20,6 +20,8 @@ import { agentLabel, listSessions, resolveSession } from './sessions/index.js';
 import { TARGETS, TARGET_IDS } from './targets.js';
 import { VERSION } from './version.js';
 import { theme } from './theme.js';
+import { hasRemote, shipRun, teamChanges, findRun } from './ship.js';
+import { isGitRepo } from './worktree.js';
 
 const tty = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
 const T = theme(tty ? true : false);
@@ -36,11 +38,13 @@ const HELP = [
   row('headagent team "<goal>"', 'the same in one line', '--lead claude@claude-fable-5-2 --members codex@gpt-6-luna,antigravity:tests --audit auto --worktrees'),
   row('headagent top', 'watch a run: org chart, tasks, live activity; ↑↓ + Enter to look inside', '--replay <run> · --demo · --once'),
   row('headagent team --demo', 'a simulated run, no agents or API calls needed'),
+  row('headagent ship', 'commit a finished run (only the team\'s changes) to a new branch, switch to it', '--run <id> · --branch <name> · --stay · --push · --pr (push + draft PR via gh) · --force'),
   group('Team runs', 'flags for headagent team'),
   row('--lead / --members', 'agent[@model][:role], e.g. codex@gpt-6-luna:backend; roles like review make a member read-only'),
   row('--audit <agent@model|auto>', 'an independent auditor from another vendor checks the lead\'s result', '--audit-rounds 1'),
   row('--worktrees', 'each writer works in its own git worktree, in parallel; changes merge back when done'),
   row('--no-grill · --brief <file>', 'skip the lead\'s questions, or bring your own brief'),
+  row('--branch [name] · --pr', 'if approved: commit to a new branch and switch to it; --pr also pushes + opens a draft PR', '--stay: keep your branch, changes uncommitted · --push · --base <branch> · --no-draft'),
   row('--team <name> · --rounds 1', 'a team saved in .headagent/headagent.json · follow-up rounds after the lead\'s review', '--dry-run · --no-ui · --timeout <sec>'),
   group('More ways to combine agents'),
   row('headagent relay "<goal>"', 'plan → implement → cross-review ⟲ fix, each step by a different agent', '--chain claude:plan,codex:implement,antigravity:review · --rounds 2'),
@@ -73,7 +77,8 @@ const HELP = [
 
 function parseArgs(argv) {
   const args = { _: [] };
-  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees', 'no-grill']);
+  const bools = new Set(['force', 'dry-run', 'stdout', 'short', 'all', 'no-git', 'setup', 'help', 'version', 'json', 'print', 'no-launch', 'loop', 'peek', 'follow', 'failed', 'no-ui', 'demo', 'once', 'worktrees', 'no-grill', 'pr', 'push', 'stay', 'no-draft']);
+  const optional = new Set(['branch']); // --branch alone, or --branch <name>
   const alias = { h: 'help', v: 'version', n: 'dry-run', f: 'follow' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -83,6 +88,7 @@ function parseArgs(argv) {
     const key = alias[m[1]] || m[1];
     if (m[2] !== undefined) args[key] = m[2];
     else if (bools.has(key)) args[key] = true;
+    else if (optional.has(key)) args[key] = argv[i + 1] !== undefined && !argv[i + 1].startsWith('-') && !/\s/.test(argv[i + 1]) ? argv[++i] : true;
     else args[key] = argv[++i];
   }
   return args;
@@ -392,6 +398,12 @@ const COMMANDS = {
       console.log(`\n${bold('Auditor findings:')}\n${findings.map((l) => `  ${l}`).join('\n')}`);
     }
     if (['failed', 'audit-rejected'].includes(res.status)) process.exitCode = 1;
+    await offerShip(cwd, args, res, { interactive });
+  },
+
+  ship(args, cwd) {
+    const out = shipRun(cwd, shipOptions(args, { runId: args.run || args._[0] }));
+    printShip(cwd, out);
   },
 
   async top(args, cwd) {
@@ -540,6 +552,63 @@ async function runDemo() {
   const { frame } = await liveDashboard(() => demo.at(Date.now() - t0), { done: (s) => Boolean(s.run.ended), holdMs: 3000 });
   console.log(frame);
   console.log(`\n${dim('That was a simulated run (no agents were called).')} Try it for real: ${cyan('headagent team "<goal>"')}`);
+}
+
+function shipOptions(args, extra = {}) {
+  return {
+    branch: typeof args.branch === 'string' ? args.branch : undefined,
+    stay: Boolean(args.stay), push: Boolean(args.push || args.pr), pr: Boolean(args.pr),
+    base: args.base, remote: args.remote || 'origin', draft: !args['no-draft'], force: Boolean(args.force), ...extra,
+  };
+}
+
+function printShip(cwd, out) {
+  const short = out.commit.slice(0, 7);
+  console.log(`\n${green('✓')} Committed ${out.files.length} file(s) to ${bold(out.branch)} ${dim(`(${short} ${out.subject})`)}`);
+  if (out.switched) {
+    console.log(`  You are on ${cyan(out.branch)} now${out.from ? dim(` (was ${out.from})`) : ''}${out.clean ? dim(' · the working tree is clean') : ''}.`);
+  } else console.log(`  You are still on ${cyan(out.from || 'HEAD')}, with the changes uncommitted here. ${dim(`git switch ${out.branch} to go there.`)}`);
+  if (out.preexisting?.length) console.log(dim(`  Left out (already uncommitted before the run, still uncommitted): ${out.preexisting.slice(0, 5).join(', ')}${out.preexisting.length > 5 ? ', …' : ''}`));
+  if (out.pushed) console.log(`${cyan('↑')} Pushed to ${bold(`${out.remote}/${out.branch}`)}`);
+  if (out.pr) console.log(`${cyan('◆')} ${out.pr.draft ? 'Draft pull request' : 'Pull request'}: ${T.under(out.pr.url)}`);
+  for (const n of out.notes || []) console.log(`${yellow('!')} ${n}`);
+  if (!out.pr && out.compareUrl) console.log(`  Open the pull request here: ${T.under(out.compareUrl)}`);
+  else if (!out.pr && out.base) console.log(dim(`  Open a pull request from ${out.branch} into ${out.base} on your git host.`));
+  if (!out.pushed && hasRemote(cwd)) console.log(dim(`  Push it when you're ready: git push -u origin ${out.branch}`));
+}
+
+/**
+ * After a team run: ship it when --branch/--push/--pr say so (approved/done runs only), or, in a
+ * terminal after an approved run, ask. Never pushes or opens a PR without a flag or a yes.
+ */
+async function offerShip(cwd, args, res, { interactive }) {
+  const asked = args.branch || args.pr || args.push;
+  let opts = null;
+  if (asked) {
+    if (!['approved', 'done'].includes(res.status)) {
+      console.log(`\n${yellow('!')} Not committing: the run ended ${bold(res.status)}. Check the changes, then ${cyan(`headagent ship --run ${res.runId} --force`)}.`);
+      return;
+    }
+    opts = shipOptions(args, { runId: res.runId });
+  } else if (interactive && res.status === 'approved' && isGitRepo(cwd)) {
+    let files = [];
+    try { files = teamChanges(cwd, findRun(cwd, res.runId)).files; } catch { return; }
+    if (!files.length) return;
+    console.log('');
+    if (!(await askYes(`Commit this to a new branch? ${dim(`(${files.length} file(s) the team changed)`)}`, { def: true }))) {
+      console.log(dim(`  Left uncommitted. Later: headagent ship --run ${res.runId}`));
+      return;
+    }
+    const pr = hasRemote(cwd) && await askYes('Push it and open a draft pull request?', { def: false });
+    opts = shipOptions(args, { runId: res.runId, push: pr, pr });
+  }
+  if (!opts) return;
+  try {
+    printShip(cwd, shipRun(cwd, opts));
+  } catch (e) {
+    console.error(`${red('✗')} ${e.message}`);
+    process.exitCode = 1;
+  }
 }
 
 /** The lead studies the repo, asks the human its questions in rounds, and writes the brief. */
