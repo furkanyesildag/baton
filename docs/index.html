@@ -27,6 +27,9 @@
   "description": "A zero-dependency command-line tool that puts one coding agent in charge of others across vendors and models (Claude Code, Codex CLI, Google Antigravity, OpenCode). The lead asks you its questions, writes a brief, plans, and reviews the real diff; members work in parallel git worktrees; an optional auditor from another vendor checks the lead. Includes a live terminal dashboard, an agent message bus over MCP, session handoffs and shared rules.",
   "license": "https://opensource.org/licenses/MIT",
   "codeRepository": "https://github.com/furkanyesildag/headagent",
+  "downloadUrl": "https://www.npmjs.com/package/headagent",
+  "installUrl": "https://www.npmjs.com/package/headagent",
+  "softwareRequirements": "Node.js 18 or newer",
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
 }
 </script>
@@ -151,6 +154,7 @@
       <a class="opt" href="#how">How it works</a>
       <a class="opt" href="#runs">Real runs</a>
       <a href="https://github.com/furkanyesildag/headagent#readme">Docs</a>
+      <a class="opt" href="https://www.npmjs.com/package/headagent">npm</a>
       <a href="https://github.com/furkanyesildag/headagent">GitHub</a>
     </nav>
   </header>
@@ -165,11 +169,10 @@
   <p>It runs on your machine and drives those CLIs with your own logins. No server, no API keys, no dependencies.</p>
 
   <div class="install"><pre id="cmd">npm install -g headagent</pre><button type="button" data-copy="cmd" aria-label="Copy install command">copy</button></div>
-  <p class="note">Node 18 or newer, on macOS, Linux or Windows. Then run <code>headagent</code> for the start screen, or <code>headagent team --demo</code> to watch a simulated team without calling any model.</p>
-    <p class="note">Type <code>headagent</code> and press a number: start a team, watch it, look back at runs, check your agents. The first time, it shows which agent CLIs on your machine are installed and signed in, what to do about the rest, and lets you pick your default team.</p>
-  
+  <p class="note">Node 18 or newer, on macOS, Linux or Windows, and at least one agent CLI you are signed in to. No global install? <code>npx -y headagent</code> runs the same thing. Update with <code>npm install -g headagent@latest</code>.</p>
+  <p class="note">Then type <code>headagent</code> and press a number: start a team, watch it, look back at runs, check your agents. The first time, it shows which agent CLIs on your machine are installed and signed in, what to do about the rest, and lets you pick your default team. <code>headagent team --demo</code> shows a simulated team without calling any model.</p>
 
-  <p class="links"><a href="https://github.com/furkanyesildag/headagent">★ Star it on GitHub</a><span class="sep" aria-hidden="true">·</span><a href="#runs">See real runs</a></p>
+  <p class="links"><a href="https://github.com/furkanyesildag/headagent">★ Star it on GitHub</a><span class="sep" aria-hidden="true">·</span><a href="https://www.npmjs.com/package/headagent">headagent on npm</a><span class="sep" aria-hidden="true">·</span><a href="#runs">See real runs</a></p>
 </div>
 
 <div class="wide">
@@ -197,8 +200,7 @@
     <li><b>The team works.</b> Independent tasks run in parallel waves. With <code>--worktrees</code>, every writer gets its own git worktree, and its changes merge back into your working tree when it finishes. A patch that clashes with another is not merged; the lead sees the conflict. Nothing is committed for you.</li>
     <li><b>Review, then audit.</b> The lead reads the reports and the real <code>git diff</code>, runs your tests, and approves or orders a follow-up round. An optional auditor from another vendor checks the result against the brief and can send it back.</li>
   </ol>
-    <p>When it's done, <code>--branch</code> puts only the team's changes on a new branch (anything you had uncommitted stays out) and <code>--pr</code> opens a draft pull request with the brief and the lead's report. <code>headagent ship</code> does the same for a run that has already finished.</p>
-  
+  <p>When it's done, <code>--branch</code> puts only the team's changes on a new branch (anything you had uncommitted stays out) and <code>--pr</code> opens a draft pull request with the brief and the lead's report. <code>headagent ship</code> does the same for a run that has already finished.</p>
 
   <h2 id="runs">Real runs</h2>
   <p>These ran on 9 and 10 December 2026, on the real CLIs. The numbers are the ones each run reported.</p>
@@ -227,7 +229,7 @@
   <p>And one where the auditor earned its keep: a Claude Fable auditor checking a Sonnet lead flagged that nobody but the builder had run the tests, and that <code>wordCount(null)</code> returned 1 ($0.46). On the next run, the auditor ran <code>npm test</code> itself, 28 of 28 passing, and approved ($0.34).</p>
 
   <h3 id="verified">Verified</h3>
-  <p>All four agents were run for real: Claude Code 2.1, Codex CLI 0.175, Antigravity CLI 1.5 (Gemini 4 Hydrogen) and OpenCode 1.18. On top of that, 117 automated tests run on Linux, macOS and Windows, on Node 18, 20 and 22. Real runs also found bugs, which are fixed:</p>
+  <p>All four agents were run for real: Claude Code 2.1, Codex CLI 0.175, Antigravity CLI 1.5 (Gemini 4 Hydrogen) and OpenCode 1.18. On top of that, 143 automated tests run on Linux, macOS and Windows, on Node 18, 20 and 22. Real runs also found bugs, which are fixed:</p>
   <ul class="plain">
     <li>Headless Antigravity stopped silently when a command was denied. A lead noticed in a four-vendor run and gave the work to Codex. Antigravity now gets allow-rules, and an empty answer counts as a failure.</li>
     <li>Codex's sandbox can't start on Ubuntu 23.10 and later, so it couldn't run a single command. <code>headagent doctor</code> now detects this and shows the AppArmor fix.</li>
@@ -241,9 +243,8 @@
     <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>Pick an agent or a task.</dd>
     <dt><kbd>Enter</kbd></dt><dd>Open a task: the lead's exact instructions, live activity, the report, and the diff.</dd>
     <dt><kbd>b</kbd></dt><dd>Show the brief you agreed on with the lead.</dd>
-        <dt><kbd>m</kbd></dt><dd>Send the picked agent a message mid-task, and it changes course without starting over. From a script: <code>headagent steer</code>.</dd>
-        <dt><kbd>r</kbd></dt><dd>Send the picked task back with a revision note: it runs again, and so do the tasks that depended on it.</dd>
-
+    <dt><kbd>m</kbd></dt><dd>Send the picked agent a message mid-task, and it changes course without starting over. From a script: <code>headagent steer</code>.</dd>
+    <dt><kbd>r</kbd></dt><dd>Send the picked task back with a revision note: it runs again, and so do the tasks that depended on it.</dd>
     <dt><kbd>Esc</kbd></dt><dd>Go back.</dd>
     <dt><kbd>q</kbd></dt><dd>Hide the dashboard. The team keeps working.</dd>
   </dl>
@@ -286,12 +287,12 @@
     <h3>What can the agents change?</h3>
     <p>The lead and the auditor never edit files; they may run your tests and linters. Members edit only when their task allows it, and nothing is committed for you. Agents can't give themselves unrestricted mode over MCP, and delegation depth is capped, so they can't spawn each other in a loop.</p>
     <h3>Does it work on Windows?</h3>
-    <p>Yes. It uses no shell and no POSIX-only calls, and the 117 tests run on Windows, macOS and Linux on every change.</p>
+    <p>Yes. It uses no shell and no POSIX-only calls, and the 143 tests run on Windows, macOS and Linux on every change.</p>
   </section>
 
   <footer>
     <p>MIT licensed. Source, issues and the full docs are <a href="https://github.com/furkanyesildag/headagent">on GitHub</a>. If headagent is useful to you, a star helps other people find it.</p>
-    <p><a href="https://github.com/furkanyesildag/headagent/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/furkanyesildag/headagent/blob/main/spec/HEADAGENT-SPEC.md">Draft spec</a> · <a href="https://github.com/furkanyesildag/headagent/blob/main/llms.txt">llms.txt</a></p>
+    <p><a href="https://www.npmjs.com/package/headagent">npm</a> · <a href="https://github.com/furkanyesildag/headagent/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://github.com/furkanyesildag/headagent/blob/main/spec/HEADAGENT-SPEC.md">Draft spec</a> · <a href="https://github.com/furkanyesildag/headagent/blob/main/llms.txt">llms.txt</a></p>
   </footer>
 </div>
 </main>

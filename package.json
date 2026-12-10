@@ -64,5 +64,6 @@
     "type": "git",
     "url": "git+https://github.com/furkanyesildag/headagent.git"
   },
+  "author": "furkanyesildag (https://github.com/furkanyesildag)",
   "license": "MIT"
 }

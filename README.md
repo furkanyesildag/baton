@@ -1,23 +1,29 @@
 <div align="center">
 
-<a href="https://furkanyesildag.github.io/headagent/"><img src="docs/assets/banner.png" alt="headagent: put one coding agent in charge of the others. An org chart with an auditor, a lead on Claude Fable 5.2, and members on Codex, Antigravity, OpenCode and Claude" width="100%"></a>
+<a href="https://furkanyesildag.github.io/headagent/"><img src="https://furkanyesildag.github.io/headagent/assets/banner.png" alt="headagent: put one coding agent in charge of the others. An org chart with an auditor, a lead on Claude Fable 5.2, and members on Codex, Antigravity, OpenCode and Claude" width="100%"></a>
 
 **Make Claude Code, Codex, Antigravity and OpenCode work as one team.**<br>
 Put any model in charge: a lead (say Claude Fable 5.2) asks you what it needs to know, plans the work and assigns it to GPT, Gemini, other Claude models or a free local model, and an optional auditor from another vendor checks the lead. They message each other, share a task board, review each other's work and hand off unfinished sessions. You watch the whole team live in your terminal.<br>
 Local-first · zero dependencies · MCP server included · MIT
 
+[![npm version](https://img.shields.io/npm/v/headagent?color=cb3837&label=npm)](https://www.npmjs.com/package/headagent)
+[![npm downloads](https://img.shields.io/npm/dm/headagent?color=cb3837)](https://www.npmjs.com/package/headagent)
 [![CI](https://github.com/furkanyesildag/headagent/actions/workflows/ci.yml/badge.svg)](https://github.com/furkanyesildag/headagent/actions/workflows/ci.yml)
 ![dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen)
 ![node ≥ 18](https://img.shields.io/badge/node-%E2%89%A518-blue)
 ![MCP server](https://img.shields.io/badge/MCP-server-8A2BE2)
 ![Linux · macOS · Windows](https://img.shields.io/badge/os-linux%20%C2%B7%20macos%20%C2%B7%20windows-informational)
-![license: MIT](https://img.shields.io/badge/license-MIT-black)
+[![license: MIT](https://img.shields.io/badge/license-MIT-black)](https://github.com/furkanyesildag/headagent/blob/main/LICENSE)
 
-[Quick start](#quick-start) · [Guide](#the-guide) · [Teams](#teams-one-lead-any-models) · [Conversations](#conversations-pick-up-where-you-left-off) · [Skills](#skills) · [Orchestration](#orchestration-agents-working-together) · [Agent bus](#the-agent-bus) · [Handoffs](#handoffs) · [Shared context](#one-context-every-agent) · [MCP](#mcp-server) · [Safety](#safety-model) · [Examples](examples/) · [Spec](spec/HEADAGENT-SPEC.md) · [Website](https://furkanyesildag.github.io/headagent/)
+```bash
+npm install -g headagent
+```
 
-<img src="docs/assets/promo.gif" alt="A 46-second tour of headagent: the intro while Claude Code, Codex, Antigravity and OpenCode check in; the home menu; setting up a team (Claude Fable leads Codex, Antigravity and a local OpenCode model, with a Codex auditor); the lead's questions with recommended answers; the live dashboard; messaging a working agent; a task's instructions and activity; approving and shipping to a branch" width="100%">
+[Install](#install) · [Quick start](#quick-start) · [Guide](#the-guide) · [Teams](#teams-one-lead-any-models) · [Conversations](#conversations-pick-up-where-you-left-off) · [Skills](#skills) · [Orchestration](#orchestration-agents-working-together) · [Agent bus](#the-agent-bus) · [Handoffs](#handoffs) · [Shared context](#one-context-every-agent) · [MCP](#mcp-server) · [Safety](#safety-model) · [Examples](https://github.com/furkanyesildag/headagent/tree/main/examples) · [Spec](https://github.com/furkanyesildag/headagent/blob/main/spec/HEADAGENT-SPEC.md) · [Website](https://furkanyesildag.github.io/headagent/)
 
-<sub>Every screen is headagent's own; the team run in the middle is the <b>simulated</b> demo (<code>headagent team --demo</code>, no API calls), so you can try it before installing anything. Real runs with real numbers are in <a href="#verified-with-real-agents">Verified with real agents</a>. <a href="docs/assets/promo.mp4">MP4</a></sub>
+<img src="https://furkanyesildag.github.io/headagent/assets/promo.gif" alt="A 46-second tour of headagent: the intro while Claude Code, Codex, Antigravity and OpenCode check in; the home menu; setting up a team (Claude Fable leads Codex, Antigravity and a local OpenCode model, with a Codex auditor); the lead's questions with recommended answers; the live dashboard; messaging a working agent; a task's instructions and activity; approving and shipping to a branch" width="100%">
+
+<sub>Every screen is headagent's own; the team run in the middle is the <b>simulated</b> demo (<code>headagent team --demo</code>, no API calls), so you can try it before installing anything. Real runs with real numbers are in <a href="#verified-with-real-agents">Verified with real agents</a>. <a href="https://furkanyesildag.github.io/headagent/assets/promo.mp4">MP4</a></sub>
 
 </div>
 
@@ -32,7 +38,7 @@ You already pay for more than one coding agent. Each is better at something, and
 - **Nobody is in charge.** Each vendor's sub-agents are that vendor's models only. You can't put Claude in charge of GPT and Gemini, and you can't see who is doing what.
 - **Work dies with the session.** Rate limit at 80%? Context compacted? The plan, the half-done todo list and the failing test live in a transcript only one tool can read.
 
-Vendors have promised interoperable agent context, but there's no spec yet. **headagent is the small, boring, working layer you can use today**, and its format is an [open draft spec](spec/HEADAGENT-SPEC.md).
+Vendors have promised interoperable agent context, but there's no spec yet. **headagent is the small, boring, working layer you can use today**, and its format is an [open draft spec](https://github.com/furkanyesildag/headagent/blob/main/spec/HEADAGENT-SPEC.md).
 
 ## What you get
 
@@ -52,11 +58,27 @@ Vendors have promised interoperable agent context, but there's no spec yet. **he
 | **Skills** | Rules & skills | Turn skills on per project: ten of headagent's own (code review, test-first, systematic debugging, grill-me…), the ones in your `~/.claude/skills` and `~/.agents/skills`, or any folder or git repo. They land in `.claude/skills` and `.agents/skills`, every agent file lists them, and the lead tells members which to follow. Each skill can be for every agent or just the ones you pick. |
 | **Your look** | Settings | Seven color themes (some glow from the logo's orange into their own color) and six line styles, picked with a live preview on first run. |
 
+## Install
+
+headagent is a single npm package with no dependencies. You need **Node.js 18 or newer** and at least one agent CLI you are signed in to: [Claude Code](https://docs.claude.com/en/docs/claude-code), [Codex CLI](https://github.com/openai/codex), [Antigravity](https://antigravity.google/) (`agy`) or [OpenCode](https://opencode.ai/). headagent drives them with your own logins, so it needs no API key of its own.
+
+```bash
+npm install -g headagent     # install the headagent command
+headagent --version          # check it
+headagent team --demo        # watch a simulated team, no agents or API calls needed
+```
+
+Prefer not to install globally? Every command also runs through npx: `npx -y headagent <command>`. The MCP snippets below use npx, so agents always get the current version.
+
+| To | Run |
+|---|---|
+| Update | `npm install -g headagent@latest` |
+| See what changed | [CHANGELOG.md](https://github.com/furkanyesildag/headagent/blob/main/CHANGELOG.md) |
+| Uninstall | `npm uninstall -g headagent` (your `.headagent/` folders and agent configs stay; `headagent setup` keeps backups of every config it edited) |
+
 ## Quick start
 
 ```bash
-npm install -g headagent      # or: npx -y headagent <command>
-
 headagent setup                      # connect headagent's MCP server to every agent on this machine (backs up configs)
 headagent doctor                     # what's installed, what's connected, what to fix
 
@@ -79,7 +101,7 @@ headagent continue "now add rate limits per API key"   # the same lead and team,
 headagent switch codex               # hit your Claude limit? continue in Codex, with full context
 ```
 
-After `headagent setup`, every agent is on the bus, so you can simply ask one to coordinate the others ([lead-agent prompt](examples/lead-agent-prompt.md)).
+After `headagent setup`, every agent is on the bus, so you can simply ask one to coordinate the others ([lead-agent prompt](https://github.com/furkanyesildag/headagent/blob/main/examples/lead-agent-prompt.md)).
 
 ### The guide
 
@@ -118,11 +140,11 @@ This isn't a mock-up. Each of these was run end to end against the real CLIs: **
 | `headagent relay` plan → implement → review | **approved** in 66 s (the demo at the top) |
 | Claude Code using headagent **over MCP** | joined the bus as `claude` automatically, messaged Codex, created a task for it |
 
-<img src="docs/assets/team-real.svg" alt="headagent top replaying a real four-vendor run: Claude Fable 5.2 leads Codex, Antigravity and OpenCode in worktrees, with a Codex auditor" width="100%">
+<img src="https://furkanyesildag.github.io/headagent/assets/team-real.svg" alt="headagent top replaying a real four-vendor run: Claude Fable 5.2 leads Codex, Antigravity and OpenCode in worktrees, with a Codex auditor" width="100%">
 
 <sub>A real four-vendor run (the earlier one in the table), replayed with <code>headagent top --replay</code> from its recorded timeline: Claude leads Codex, Antigravity and OpenCode, each writer in its own worktree, Codex audits.</sub>
 
-<img src="docs/assets/team-opencode.svg" alt="headagent top replaying the mixed run: Claude Fable 5.2 lead, OpenCode builder and auditor on a local model, Claude Haiku tester" width="100%">
+<img src="https://furkanyesildag.github.io/headagent/assets/team-opencode.svg" alt="headagent top replaying the mixed run: Claude Fable 5.2 lead, OpenCode builder and auditor on a local model, Claude Haiku tester" width="100%">
 
 <sub>The mixed run: Claude leads, OpenCode works on a free local model. Replayed from its timeline.</sub>
 
@@ -190,7 +212,7 @@ A member with its own `members` is a **sub-team**. It plans and reviews its part
 
 ### `headagent top`: watch the org work
 
-<img src="docs/assets/team-demo.svg" alt="headagent top: the org chart of an AI team on the left, tasks and messages below it, and on the right what the picked agent is doing right now" width="100%">
+<img src="https://furkanyesildag.github.io/headagent/assets/team-demo.svg" alt="headagent top: the org chart of an AI team on the left, tasks and messages below it, and on the right what the picked agent is doing right now" width="100%">
 
 ```bash
 headagent top                 # live: org chart, status, current task, progress, file leases, messages, cost
@@ -256,7 +278,7 @@ Roles: `plan` (read-only), `implement`, `test`, `fix`, `docs` (write), `review` 
 
 <details><summary>A real relay run (recording)</summary>
 
-<img src="docs/assets/demo.svg" alt="Terminal recording of headagent relay: Claude Code plans, implements and reviews a change; the review approves" width="100%">
+<img src="https://furkanyesildag.github.io/headagent/assets/demo.svg" alt="Terminal recording of headagent relay: Claude Code plans, implements and reviews a change; the review approves" width="100%">
 
 Claude Code wrote the plan (20 s), implemented it and ran the 11 tests (29 s), and reviewed the result (17 s, APPROVE).
 </details>
@@ -432,7 +454,7 @@ Resources: `headagent://context`, `headagent://handoff/latest`, `headagent://tas
 
 ### Custom runners
 
-CLI flags drift. Override or add any agent in `.headagent/headagent.json`. This is also how you plug in Cursor's CLI, OpenCode, Aider or an internal tool, or give a built-in runner extra flags (see [examples/custom-runners.json](examples/custom-runners.json)):
+CLI flags drift. Override or add any agent in `.headagent/headagent.json`. This is also how you plug in Cursor's CLI, OpenCode, Aider or an internal tool, or give a built-in runner extra flags (see [examples/custom-runners.json](https://github.com/furkanyesildag/headagent/blob/main/examples/custom-runners.json)):
 
 ```json
 {
@@ -492,7 +514,7 @@ headagent isn't the only way to get agents working together. Here is how it rela
 
 ## Contributing
 
-PRs welcome, especially new targets, transcript readers and runners. `npm test` (no install step; there are no dependencies). See [CONTRIBUTING.md](CONTRIBUTING.md). The repo dogfoods itself: its own `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` are generated from `.headagent/`.
+PRs welcome, especially new targets, transcript readers and runners. `npm test` (no install step; there are no dependencies). See [CONTRIBUTING.md](https://github.com/furkanyesildag/headagent/blob/main/CONTRIBUTING.md). The repo dogfoods itself: its own `CLAUDE.md`, `AGENTS.md` and `GEMINI.md` are generated from `.headagent/`.
 
 If headagent saved you from re-explaining a task to yet another agent, a star helps others find it.
 
@@ -500,4 +522,4 @@ If headagent saved you from re-explaining a task to yet another agent, a star he
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/furkanyesildag/headagent/blob/main/LICENSE)
