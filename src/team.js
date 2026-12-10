@@ -324,6 +324,13 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
   const lead = team || resolveTeam(root);
   const flat = flattenTeam(lead);
   const emit = (e) => { try { onEvent?.(e); } catch { /* UI errors must not stop the team */ } };
+  // The working tree as it is before anyone works (tracked + untracked, as a dangling commit),
+  // and again at the end: their difference is the team's change, apart from whatever was already
+  // uncommitted. `headagent ship` commits exactly that difference (see src/ship.js).
+  const inGit = isGitRepo(root);
+  let baseSnapshot = null;
+  if (inGit) { try { baseSnapshot = snapshotCommit(root); } catch { /* shipping just won't be possible */ } }
+  try { ensureIgnored(root); } catch { /* best effort: keeps the bus and run logs out of the snapshots */ }
 
   updateRun(root, runId, (r) => {
     Object.assign(r, {
@@ -336,6 +343,7 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
       audit: lead.auditor ? { status: 'pending', round: 0 } : null,
       tasks: [],
       brief: brief ? truncate(brief, 8000) : null,
+      baseSnapshot,
     });
   });
   send(root, { from: lead.name, to: '*', kind: 'status', text: `Team run started: ${truncate(goal, 200)}\n${orgChart(lead, manifest)}`, data: { run: runId } });
@@ -344,7 +352,7 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
   // The prompts see the agreed brief as part of the goal; the record and the header keep the short goal.
   const fullGoal = brief ? `${goal.trim()}\n\n<brief>\n${brief.trim()}\n</brief>` : goal;
   if (brief) send(root, { from: lead.name, to: '*', kind: 'plan', text: `Brief agreed with ${from}${briefQa.length ? ` after ${briefQa.flat().length} question(s)` : ''}:\n\n${truncate(brief, 3000)}`, data: { run: runId } });
-  const iso = Boolean(worktrees) && isGitRepo(root);
+  const iso = Boolean(worktrees) && inGit;
   if (worktrees && !iso) send(root, { from: 'headagent', to: '*', kind: 'status', text: 'Worktrees were requested, but this folder is not a git repository: writers will run one at a time.', data: { run: runId } });
   if (iso) updateRun(root, runId, (r) => { r.worktrees = true; });
 
@@ -368,8 +376,13 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
     result.audit = audit;
   }
 
+  let endSnapshot = null;
+  if (baseSnapshot) { try { endSnapshot = snapshotCommit(root); } catch { /* see above */ } }
   const totals = updateRun(root, runId, (r) => {
     r.status = result.status;
+    r.endSnapshot = endSnapshot;
+    r.leadVerdict = verdictOf(result.review);
+    r.review = truncate(result.review || '', 4000);
     if (r.audit && audit) r.audit = { ...r.audit, status: audit.ok ? audit.verdict || 'none' : 'failed' };
     r.ended = nowIso();
     for (const n of Object.values(r.nodes)) if (!['done', 'failed'].includes(n.status)) { n.status = n.runs ? 'done' : 'idle'; n.task = null; }
