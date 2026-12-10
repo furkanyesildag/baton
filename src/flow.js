@@ -6,9 +6,10 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { box, columns, cut, pad, PALETTE, VENDORS } from './theme.js';
-import { autoAuditor, normalizeTeam, orgChart, runTeam } from './team.js';
+import { autoAuditor, chatLog, followUpRun, normalizeTeam, orgChart, runPeople, runTeam, talkTo } from './team.js';
+import { postSteer, readState } from './bus.js';
 import { runBrief } from './brief.js';
-import { delegate, manifestOf } from './orchestrate.js';
+import { defaultChain, delegate, manifestOf, relay } from './orchestrate.js';
 import { modelsByAgent } from './models.js';
 import { isGitRepo } from './worktree.js';
 import { loadConfig, saveConfig } from './config.js';
@@ -487,23 +488,33 @@ export function interviewScreen(app, params) {
   };
 }
 
-// ---------------------------------------------------------------- 3. the run and its result
+// ---------------------------------------------------------------- 3. the run, its result, follow-ups and talking to the team
+
+/** A team run (or a follow-up) going on in the background while you look around the app. */
+function startJob(app, fn) {
+  const job = { id: null, finished: false, res: null, error: null };
+  fn((e) => { if (e.type === 'start') job.id = e.runId; })
+    .then((r) => { job.res = r; job.id ||= r?.runId; }, (e) => { job.error = e; })
+    .finally(() => { job.finished = true; app.paint(); });
+  return job;
+}
+
+/** The live dashboard for a run, until it ends (or you leave with q). */
+const watchRun = (app, getId, done) => app.suspend(async () => {
+  const t = Date.now();
+  while (!getId() && !done() && Date.now() - t < 30_000) await sleep(50);
+  // It stays open when the run ends: c asks for changes, m talks to an agent, q comes back here.
+  if (getId()) await liveDashboard(() => snapshot(app.cwd, { runId: getId() }), { done, holdMs: 1500, steer: true, from: 'human', stay: true, quitLabel: 'back' });
+}, { pauseAfter: false });
 
 /** Run the team on the live dashboard, then show the result screen in the app. */
 export function startRun(app, { goal, team, worktrees, brief = null, briefQa = [], briefUsage = null, after = 'ask' }) {
-  const run = { id: null, finished: false, res: null, error: null };
-  runTeam(app.cwd, { goal, team, worktrees, brief, briefQa, briefUsage, from: 'human', onEvent: (e) => { if (e.type === 'start') run.id = e.runId; } })
-    .then((r) => { run.res = r; }, (e) => { run.error = e; })
-    .finally(() => { run.finished = true; app.paint(); });
-  const watch = (a) => a.suspend(async () => {
-    while (!run.id && !run.finished) await sleep(50);
-    if (run.id) await liveDashboard(() => snapshot(a.cwd, { runId: run.id }), { done: () => run.finished, holdMs: 1500, steer: true, from: 'human' });
-  }, { pauseAfter: false });
-  const screen = resultScreen(app, run, { after, watch });
+  const job = startJob(app, (onEvent) => runTeam(app.cwd, { goal, team, worktrees, brief, briefQa, briefUsage, from: 'human', onEvent }));
   // Replace the form with the result screen, then open the dashboard.
-  while (app.stack.length > 1 && app.top?.title !== 'Home') app.stack.pop();
+  while (app.stack.length > 1) app.stack.pop();
+  const screen = runResultScreen(app, { job, after });
   app.push(screen);
-  watch(app);
+  screen.watch(app);
 }
 
 function shipLines(T, out) {
@@ -517,69 +528,219 @@ function shipLines(T, out) {
   return lines;
 }
 
-function resultScreen(app, run, { after, watch }) {
+const STATUS_PILL = { approved: 'green', done: 'green', failed: 'red', 'audit-rejected': 'red', 'changes-requested': 'yellow' };
+const runPillOf = (T, status) => T.pill(String(status || 'running').toUpperCase(), PALETTE[STATUS_PILL[status] || 'muted']);
+
+/**
+ * One run: while it works, watch it or message an agent; when it is done, read what the lead said,
+ * ask for changes (a follow-up in the same run), talk to any agent about its work, see the changes
+ * and ship them. Used right after a run from the app and for any run under Runs.
+ */
+export function runResultScreen(app, { runId = null, job = null, after = 'ask', record = null } = {}) {
+  let A = app; // the app; screens built for Runs get it on their first render
+  let cache = { at: 0, rec: null };
   let shipped = null;
-  let autoShipDone = false;
-  let changed; // the team's files, worked out once when the run ends
+  let autoShipDone = !job; // the form's "when it is done" choice, only for the run it started
+  let changed; // the team's files, worked out once per finished round
+  let changedFor = null;
+  const id = () => job?.id || runId;
+  const rec = () => {
+    if (!id() || !A) return null;
+    if (Date.now() - cache.at > 400) cache = { at: Date.now(), rec: readState(A.cwd).runs?.[id()] || (record?.id === id() ? record : null) };
+    return cache.rec;
+  };
+  // Busy while the job runs, or while the run is going (a follow-up started from the dashboard, say).
+  const busy = () => (job && !job.finished) || Boolean(rec() && !rec().ended);
+  const fresh = () => { cache.at = 0; };
+  const watch = (a) => watchRun(a, id, () => !busy());
   const ship = (a, opts) => {
+    const r = rec();
     try {
-      shipped = shipRun(a.cwd, { runId: run.res.runId, ...opts });
+      const prior = r?.shippedBefore?.at(-1);
+      shipped = shipRun(a.cwd, { runId: id(), ...(prior && !opts.branch ? { branch: `${prior.branch}-${(r.followUps?.length || 0) + 1}` } : {}), ...opts });
+      fresh();
       a.push(textScreen('Shipped', () => shipLines(a.T, shipped)));
     } catch (e) { a.say(a.T.red(`Not shipped: ${e.message}`)); }
   };
-  const base = menuScreen({
+  const askForChanges = (a) => a.push(inputScreen({
+    title: 'Ask for changes',
+    prompt: 'What should be different? The lead plans only what this asks for, the team does it, the lead reviews it again (and the auditor, if there is one). It all stays in this run.',
+    placeholder: 'e.g. Use padStart instead, and add a test for negative widths',
+    lines: 5,
+    onSubmit: (text, x) => {
+      job = startJob(x, (onEvent) => followUpRun(x.cwd, { runId: id(), feedback: text, from: 'human', onEvent }));
+      job.id = id();
+      changed = undefined; shipped = null; autoShipDone = true; fresh();
+      x.pop();
+      watch(x);
+    },
+  }));
+  const screen = menuScreen({
     title: 'Result',
     intro: (a, w) => {
+      A = a;
       const T = a.T;
-      if (!run.finished) return [`${T.accent(spin(a))} ${T.bold('The team is working.')}`, ...wrap('Open the dashboard with 1 to watch it, message an agent or send a task back.', w).map((l) => T.muted(l))];
-      if (run.error) return wrap(`The run failed to start: ${run.error.message}`, w).map((l) => T.red(l));
-      const r = run.res;
-      const pillCol = { approved: 'green', done: 'green', failed: 'red', 'audit-rejected': 'red', 'changes-requested': 'yellow' }[r.status] || 'muted';
+      const r = rec();
+      if (job?.error) return wrap(`The run stopped: ${job.error.message}`, w).map((l) => T.red(l));
+      if (!r) return [`${T.accent(spin(a))} ${T.bold('Starting the team…')}`];
       const tasks = r.tasks || [];
-      return [
-        `${T.pill(String(r.status).toUpperCase(), PALETTE[pillCol])} ${T.muted(`${tasks.filter((t) => t.status === 'done').length}/${tasks.length} tasks done`)}${r.costUsd ? T.muted(` · ${money(r.costUsd)}`) : ''}${r.audit ? T.muted(` · audit ${r.audit.verdict || '—'}`) : ''}${shipped ? T.green(` · on ${shipped.branch}`) : ''}`,
+      const head = [
+        T.bold(cut(r.goal, w)),
+        `${busy() ? `${T.accent(spin(a))} ${T.pill(String(r.status || 'running').toUpperCase(), PALETTE.accent)}` : runPillOf(T, r.status)} ${T.muted(`${tasks.filter((t) => t.status === 'done').length}/${tasks.length} tasks done`)}${r.costUsd ? T.muted(` · ${money(r.costUsd)}`) : ''}${r.audit?.status && r.audit.status !== 'pending' ? T.muted(` · audit ${r.audit.status}`) : ''}${r.followUps?.length ? T.muted(` · ${r.followUps.length} follow-up${r.followUps.length > 1 ? 's' : ''}`) : ''}${r.shipped ? T.green(` · on ${r.shipped.branch}`) : ''}`,
       ];
+      if (busy()) return [...head, ...wrap('The team is working. Watch it (1), or message an agent and it takes the message in without starting over.', w).map((l) => T.muted(l))];
+      // Things worth a second look: failed tasks (a model that stopped at its step limit, say).
+      const failed = tasks.filter((t) => t.status === 'failed');
+      for (const t of failed.slice(-3)) head.push(T.yellow(cut(`! ${t.id} ${t.assignee}: ${String(t.result || '').replace(/^FAILED:\s*/, '').split('\n')[0]}`, w)));
+      if (failed.length) head.push(...wrap('Ask for changes (2) to have the lead hand it to someone else, or talk to the agent (3).', w).map((l) => T.muted(l)));
+      return head;
     },
     items: (a) => {
-      if (!run.finished) return [{ key: '1', label: 'Watch the team', hint: 'The live dashboard: who is doing what, each agent\'s instructions and activity. m messages an agent, r sends a task back.', run: watch }];
-      if (run.error) return [{ key: '1', label: 'Back home', run: (x) => x.pop() }];
-      const r = run.res;
-      // The choice made in the form, once, when the run ends approved.
-      if (!autoShipDone && ['branch', 'pr'].includes(after) && ['approved', 'done'].includes(r.status)) { autoShipDone = true; setTimeout(() => ship(a, { push: after === 'pr', pr: after === 'pr' }), 0); }
-      if (changed === undefined) { changed = null; try { changed = teamChanges(a.cwd, findRun(a.cwd, r.runId)).files; } catch { /* not a git repo or no snapshot */ } }
+      A = a;
+      const r = rec();
+      if (job?.error || (!r && !busy())) return [{ key: '0', label: 'Back home', run: (x) => { while (x.stack.length > 1) x.stack.pop(); x.paint(); } }];
+      if (busy()) {
+        return [
+          { key: '1', label: 'Watch the team', hint: 'The live dashboard: who is doing what, each agent\'s instructions, activity and diff. There, m messages an agent and r sends a task back.', run: watch },
+          { key: '2', label: 'Message an agent', hint: 'It stops, takes your message in and carries on in the same session.', preview: (x, w) => peoplePreview(x, r, w), run: (x) => x.push(peopleScreen(x, () => (fresh(), rec()), { live: true })) },
+          { key: '0', label: 'Back home', hint: 'The team keeps working; open it again from Runs.', run: (x) => { while (x.stack.length > 1) x.stack.pop(); x.paint(); } },
+        ];
+      }
+      if (job && !autoShipDone && ['branch', 'pr'].includes(after) && ['approved', 'done'].includes(r.status)) { autoShipDone = true; setTimeout(() => ship(a, { push: after === 'pr', pr: after === 'pr' }), 0); }
+      if (changedFor !== r.ended) { changedFor = r.ended; changed = null; try { changed = teamChanges(a.cwd, findRun(a.cwd, r.id)).files; } catch { /* not a git repo, or no snapshot */ } }
       const files = changed;
-      const canShip = files && files.length && !shipped;
+      const canShip = files?.length && !r.shipped;
+      const review = String(r.review || '').replace(/^VERDICT:.*\n?/, '');
       return [
-        { key: '1', label: 'What the lead said', hint: 'The lead\'s review of the work.', preview: (x, w) => renderMarkdown(x.T, String(r.review || '').replace(/^VERDICT:.*\n?/, ''), w).slice(0, 40), run: (x) => x.push(textScreen('The lead\'s review', (y, w) => renderMarkdown(y.T, r.review || '(none)', w))) },
-        { key: '2', label: 'Read the report', hint: 'Brief, tasks, the review, the audit and every member\'s answer.', run: (x) => x.push(textScreen('Report', (y, w) => { try { return renderMarkdown(y.T, readReport(r.report), w); } catch { return ['(no report)']; } })) },
-        { key: '3', label: 'See the changes', badge: files ? a.T.muted(`${files.length} file(s)`) : '', hint: 'The diff of everything the team changed.', preview: (x) => (files || []).map((f) => `  ${x.T.green('•')} ${f}`), run: (x) => x.push(textScreen('Changes', (y) => diffOf(y, r.runId))) },
+        { key: '1', label: 'What the lead said', hint: 'The lead\'s review of the work.', preview: (x, w) => renderMarkdown(x.T, review || '(no review)', w).slice(0, 60), run: (x) => x.push(textScreen('The lead\'s review', (y, w) => renderMarkdown(y.T, r.review || '(none)', w))) },
+        { key: '2', label: 'Ask for changes', hint: 'Not what you wanted, or something stopped half way? Say what should change: the lead plans just that, the team does it, the lead reviews it again. Same run.', run: askForChanges },
+        { key: '3', label: 'Talk to the team', badge: a.T.muted(`${Object.keys(r.nodes || {}).length} agents`), hint: 'Ask any agent about its work, or give feedback on its feedback. Each one continues the session it worked in, so it remembers.', preview: (x, w) => peoplePreview(x, r, w), run: (x) => x.push(peopleScreen(x, rec)) },
+        { key: '4', label: 'Read the report', hint: 'The brief, follow-ups, every task, the review, the audit and each member\'s answer.', run: (x) => x.push(textScreen('Report', (y, w) => renderMarkdown(y.T, readFileSyncSafe(join(y.cwd, '.headagent', 'runs', `${r.id}-team.md`)) || '(no report yet)', w))) },
+        { key: '5', label: 'See the changes', badge: files ? a.T.muted(`${files.length} file(s)`) : '', hint: files ? 'Everything the team changed, as one diff.' : 'The diff each writing task made.', preview: (x) => (files || []).slice(0, 40).map((f) => `  ${x.T.green('•')} ${f}`), run: (x) => x.push(textScreen('Changes', (y) => diffOf(y, r))) },
         ...(canShip ? [
-          { key: '4', label: 'Commit to a new branch', hint: 'Only the team\'s changes; anything you had uncommitted before stays out. You end up on the new branch.', run: (x) => ship(x, {}) },
-          ...(hasRemote(a.cwd) ? [{ key: '5', label: 'Commit, push and open a draft PR', hint: 'The same, then git push and a draft pull request with gh (or a link to open one).', run: (x) => ship(x, { push: true, pr: true }) }] : []),
+          { key: '6', label: 'Commit to a new branch', hint: 'Only the team\'s changes; anything you had uncommitted before stays out. You end up on the new branch.', run: (x) => ship(x, {}) },
+          ...(hasRemote(a.cwd) ? [{ key: '7', label: 'Commit, push and open a draft PR', hint: 'The same, then git push and a draft pull request with gh (or a link to open one).', run: (x) => ship(x, { push: true, pr: true }) }] : []),
         ] : []),
-        { key: '6', label: 'Watch it again', hint: 'The final dashboard: every agent\'s instructions, activity and diff.', run: watch },
+        { key: '8', label: 'Open the dashboard', hint: 'The final state: every agent\'s instructions, activity and diff.', run: watch },
+        { key: '9', label: 'Replay it', hint: 'Play the run back from its recorded timeline.', run: (x) => x.suspend(() => x.commands.top?.({ _: [], replay: r.id }, x.cwd), { pauseAfter: false }) },
         { key: '0', label: 'Back home', run: (x) => { while (x.stack.length > 1) x.stack.pop(); x.paint(); } },
       ];
     },
   });
-  return base;
+  screen.watch = watch;
+  return screen;
 }
 
-const readReport = (path) => (path ? readFileSyncSafe(path) : '');
-function readFileSyncSafe(p) { try { return readFileSync(p, 'utf8'); } catch { return ''; } }
-function diffOf(app, runId) {
+const readFileSyncSafe = (p) => { try { return readFileSync(p, 'utf8'); } catch { return ''; } };
+
+function diffOf(app, r) {
   const T = app.T;
-  const dir = join(app.cwd, '.headagent', 'runs', runId);
-  const patches = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.patch')).sort() : [];
-  if (!patches.length) return [T.muted('No recorded changes.')];
-  return patches.flatMap((f) => readFileSyncSafe(join(dir, f)).split('\n')).map((l) => (l.startsWith('diff --git') ? T.bold(T.accent(l)) : /^(index |--- |\+\+\+ )/.test(l) ? T.faint(l) : l.startsWith('@@') ? T.cyan(l) : l.startsWith('+') ? T.green(l) : l.startsWith('-') ? T.red(l) : l));
+  let text = '';
+  try { text = teamChanges(app.cwd, findRun(app.cwd, r.id)).patch; } catch { /* fall back to the per-task patches */ }
+  if (!text) {
+    const dir = join(app.cwd, '.headagent', 'runs', r.id);
+    const patches = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.patch')).sort() : [];
+    text = patches.map((f) => readFileSyncSafe(join(dir, f))).join('\n');
+  }
+  if (!text.trim()) return [T.muted('No recorded changes.')];
+  return text.split('\n').map((l) => (l.startsWith('diff --git') ? T.bold(T.accent(l)) : /^(index |--- |\+\+\+ )/.test(l) ? T.faint(l) : l.startsWith('@@') ? T.cyan(l) : l.startsWith('+') ? T.green(l) : l.startsWith('-') ? T.red(l) : l));
+}
+
+const personLabel = (T, p) => `${vend(T, p.agent, T.bold(p.name))} ${T.muted(`${p.agent}${p.model ? ` · ${p.model}` : ''}`)}`;
+
+function peoplePreview(app, r, w) {
+  const T = app.T;
+  if (!r) return [];
+  return runPeople(r).flatMap((p) => [`${p.role === 'lead' ? T.accent('★') : p.role === 'auditor' ? T.cyan('◎') : T.faint('•')} ${personLabel(T, p)}`, ...(p.task ? [T.muted(cut(`   ${p.task.id} ${p.task.title}`, w))] : [])]);
+}
+
+/** Pick someone from the run to talk to (or, while it runs, to message). */
+function peopleScreen(app, getRec, { live = false } = {}) {
+  return menuScreen({
+    title: live ? 'Message an agent' : 'Talk to the team',
+    intro: (a, w) => wrap(live ? 'Your message reaches the agent at once: it stops, reads it and carries on in the same session.' : 'Each agent continues the session it worked in, so it remembers its task. It can look and answer; press tab in the chat to let it change files too.', w).map((l) => a.T.muted(l)),
+    items: (a) => {
+      const r = getRec();
+      if (!r) return [];
+      return runPeople(r).map((p, i) => ({
+        key: String(i + 1),
+        label: p.name,
+        badge: `${a.T.muted(`${p.role} · ${p.agent}`)}${!live && chatLog(a.cwd, r.id, p.name).length ? a.T.cyan(' · chatted') : ''}`,
+        hint: p.task ? `Last task: ${p.task.id} ${p.task.title} (${p.task.status}).` : p.role === 'lead' ? 'Planned the work, assigned it and reviewed every diff.' : p.role === 'auditor' ? 'Checked the lead\'s result independently.' : 'No task in this run.',
+        preview: (x, w) => (p.task?.result ? renderMarkdown(x.T, String(p.task.result), w).slice(0, 30) : p.role === 'lead' && r.review ? renderMarkdown(x.T, r.review, w).slice(0, 30) : []),
+        run: (x) => x.push(live ? inputScreen({
+          title: `Message ${p.name}`,
+          prompt: `${p.name} (${p.agent}) gets this while it works and carries on with it in mind.`,
+          placeholder: 'e.g. Keep the public API unchanged',
+          onSubmit: (text, y) => { try { postSteer(y.cwd, { to: p.name, text, runId: r.id }); y.pop(); y.say(y.T.green(`✓ sent to ${p.name}`)); } catch (e) { y.say(y.T.red(e.message)); } },
+        }) : chatScreen(x, r.id, p)),
+      }));
+    },
+  });
+}
+
+/** A conversation with one agent of a finished run. */
+function chatScreen(app, runId, person) {
+  const st = { f: { value: '', cursor: 0 }, mode: 'read', busy: null, scroll: 0, log: chatLog(app.cwd, runId, person.name) };
+  const send = (a) => {
+    const text = st.f.value.trim();
+    if (!text || st.busy) return;
+    st.f = { value: '', cursor: 0 };
+    st.busy = { raw: '', started: Date.now() };
+    st.log = [...st.log, { who: 'you', text, mode: st.mode }];
+    st.scroll = 0;
+    talkTo(a.cwd, { runId, name: person.name, text, mode: st.mode, onOutput: (c) => { if (st.busy) st.busy.raw += c; } })
+      .catch((e) => a.say(a.T.red(e.message)))
+      .finally(() => { st.busy = null; st.log = chatLog(a.cwd, runId, person.name); a.paint(); });
+  };
+  return {
+    title: person.name,
+    live: true,
+    typing: true,
+    keys: () => [['enter', 'send'], ['tab', st.mode === 'read' ? 'let it edit files' : 'read-only again'], ['pgup/pgdn', 'scroll'], ['esc', 'back']],
+    onKey(key, a) {
+      if (key === '\t') { st.mode = st.mode === 'read' ? 'write' : 'read'; return true; }
+      if (key === '\u001b[5~') { st.scroll += 5; return true; }
+      if (key === '\u001b[6~') { st.scroll = Math.max(0, st.scroll - 5); return true; }
+      const r = editText(st.f, key);
+      if (r.cancel) return false;
+      if (r.submit) { send(a); return true; }
+      st.f = r.f;
+      return true;
+    },
+    render(a, W, H) {
+      const T = a.T;
+      const w = W - 6;
+      const body = [];
+      if (!st.log.length && !st.busy) {
+        body.push(T.muted(`Say something to ${person.name}.`), '');
+        if (person.task) body.push(T.faint(`Its last task: ${person.task.id} ${person.task.title} (${person.task.status})`));
+        body.push(T.faint(person.session ? 'It continues the session it worked in, so it remembers what it did.' : 'Its CLI starts fresh, with its task and report as context.'));
+      }
+      for (const m of st.log) {
+        if (m.who === 'you') body.push(`${T.accent(T.bold('you'))}${m.mode === 'write' ? T.yellow(' (may edit)') : ''}`, ...wrap(m.text, w - 2).map((l) => `  ${l}`), '');
+        else body.push(`${vend(T, person.agent, T.bold(person.name))}${m.ok === false ? T.red(' failed') : ''}${m.costUsd ? T.faint(` ${money(m.costUsd)}`) : ''}`, ...renderMarkdown(T, m.text, w - 2).map((l) => `  ${l}`), '');
+      }
+      if (st.busy) {
+        body.push(`${vend(T, person.agent, T.bold(person.name))} ${T.accent(spin(a))} ${T.muted(`${Math.round((Date.now() - st.busy.started) / 1000)}s`)}`);
+        body.push(...activityOf(person.agent, st.busy.raw).slice(-6).map((s) => `  ${s.startsWith('$') ? T.yellow(s) : T.muted(s)}`));
+      }
+      const input = box(T, { width: W - 4, active: !st.busy, title: st.mode === 'write' ? T.yellow('may edit files') : T.muted('read-only'), lines: fieldLines(T, st.f, W - 8, { placeholder: st.busy ? 'waiting for the answer…' : `message ${person.name}`, maxLines: 3, focused: !st.busy }) });
+      const room = H - 2 - input.length;
+      st.scroll = Math.min(st.scroll, Math.max(0, body.length - room));
+      const end = body.length - st.scroll;
+      const view = body.slice(Math.max(0, end - room), end);
+      while (view.length < room) view.unshift('');
+      return box(T, { title: `${T.bold('Talking to')} ${personLabel(T, person)}`, right: T.muted(person.role), lines: [...view, ...input], width: W, height: H, active: true });
+    },
+  };
 }
 
 // ---------------------------------------------------------------- 4. a quick task
 
-export function quickTaskScreen(app, { multi = false } = {}) {
+export function quickTaskScreen(app, { multi = false, agent = null } = {}) {
   const agents = (app.data.agents() || []).filter((a) => a.installed && a.id !== 'gemini');
-  const st = { focus: 'task', row: 0, task: { value: '', cursor: 0 }, mode: 'read', picked: new Set(multi ? agents.slice(0, 2).map((a) => a.id) : [agents[0]?.id]), models: {}, loaded: null, runs: null };
+  const st = { focus: 'task', row: 0, task: { value: '', cursor: 0 }, mode: 'read', picked: new Set(agent ? [agent] : multi ? agents.slice(0, 2).map((a) => a.id) : [agents[0]?.id]), models: {}, loaded: null, runs: null };
   modelsByAgent(agents.map((a) => a.id)).then((m) => { st.loaded = m; for (const a of agents) st.models[a.id] = modelChoices(m, a.id)[0]; app.paint(); }).catch(() => { st.loaded = {}; });
   const MODES = [['read', 'look and answer'], ['check', 'also run tests and linters'], ['write', 'may edit files']];
   const start = (a) => {
@@ -726,7 +887,7 @@ export function settingsScreen(app) {
 // ---------------------------------------------------------------- 6. one text field
 
 /** A small screen with one text field; onSubmit(value, app) runs on Enter. */
-export function inputScreen({ title, prompt, placeholder = '', onSubmit }) {
+export function inputScreen({ title, prompt, placeholder = '', onSubmit, lines = 4 }) {
   const st = { f: { value: '', cursor: 0 } };
   return {
     title,
@@ -741,7 +902,116 @@ export function inputScreen({ title, prompt, placeholder = '', onSubmit }) {
     },
     render(a, W, H) {
       const T = a.T;
-      return box(T, { title: T.bold(title), lines: [...para(T, prompt, W - 4), '', ...box(T, { width: W - 4, active: true, lines: fieldLines(T, st.f, W - 8, { placeholder, maxLines: 4 }) })], width: W, height: H, active: true });
+      return box(T, { title: T.bold(title), lines: [...para(T, prompt, W - 4), '', ...box(T, { width: W - 4, active: true, lines: fieldLines(T, st.f, W - 8, { placeholder, maxLines: lines }) })], width: W, height: H, active: true });
+    },
+  };
+}
+
+// ---------------------------------------------------------------- 7. a relay
+
+const RELAY_ROLES = ['plan', 'implement', 'review', 'test', 'docs'];
+const ROLE_TEXT = { plan: 'writes a plan, edits nothing', implement: 'builds it, runs the tests', review: 'reviews the diff: APPROVE or CHANGES', test: 'writes and runs tests', docs: 'updates the docs' };
+
+/** plan → build → review (or any chain): each agent gets the goal and everything said before it. */
+export function relayScreen(app) {
+  const agents = (app.data.agents() || []).filter((a) => a.installed && a.id !== 'gemini');
+  let chain = [];
+  try { chain = defaultChain(app.cwd).map((s) => ({ ...s })); } catch { /* no agents */ }
+  const st = { focus: 'goal', row: 0, goal: { value: '', cursor: 0 }, rounds: 1, models: null, steps: null, res: null };
+  modelsByAgent(agents.map((a) => a.id)).then((m) => { st.models = m; app.paint(); }).catch(() => { st.models = {}; });
+  const start = (a) => {
+    const goal = st.goal.value.trim();
+    if (!goal) { st.focus = 'goal'; return a.say(a.T.yellow('Type the goal first.')); }
+    if (!chain.length) return a.say(a.T.yellow('Add an agent to the chain (a).'));
+    st.steps = []; st.res = null;
+    relay(a.cwd, {
+      goal, chain, rounds: st.rounds, from: 'human',
+      onStep: (e) => { if (e.phase === 'start') st.steps[e.index] = { agent: e.agent, role: e.role, raw: '', started: Date.now() }; else Object.assign(st.steps[e.index], { done: true, ok: e.ok, output: e.output, error: e.error, verdict: e.verdict }); a.paint(); },
+      onOutput: (i, c) => { if (st.steps[i]) st.steps[i].raw += c; },
+    }).then((r) => { st.res = r; }, (e) => { st.res = { status: 'failed', error: e.message }; }).finally(() => a.paint());
+    a.push(relayRunScreen(st, goal));
+  };
+  return {
+    title: 'Relay',
+    live: true,
+    get typing() { return st.focus === 'goal'; },
+    keys: () => (st.focus === 'goal' ? [['enter', 'run'], ['tab', 'the chain'], ['esc', 'back']]
+      : [['↑↓', 'move'], ['←→', 'agent'], ['r', 'role'], ['m', 'model'], ['a', 'add'], ['x', 'remove'], ['+/-', 'fix rounds'], ['tab', 'goal'], ['enter', 'run'], ['esc', 'back']]),
+    onKey(key, a) {
+      if (key === '\t') { st.focus = st.focus === 'goal' ? 'chain' : 'goal'; return true; }
+      if (st.focus === 'goal') {
+        if (key === '\r') { start(a); return true; }
+        if (key === '\u001b') return false;
+        st.goal = editText(st.goal, key).f;
+        return true;
+      }
+      const s = chain[st.row];
+      const ids = agents.map((x) => x.id);
+      if (key === '\u001b[A' || key === 'k') st.row = Math.max(0, st.row - 1);
+      else if (key === '\u001b[B' || key === 'j') st.row = Math.min(chain.length - 1, st.row + 1);
+      else if (s && (key === '\u001b[D' || key === '\u001b[C')) { s.agent = cycle(ids, s.agent, key === '\u001b[C' ? 1 : -1); s.model = undefined; }
+      else if (s && key === 'r') s.role = cycle(RELAY_ROLES, s.role, 1);
+      else if (s && key === 'm') s.model = cycle(modelChoices(st.models, s.agent), s.model ?? null, 1) || undefined;
+      else if (key === 'a') { chain.splice(st.row + 1, 0, { agent: s?.agent || ids[0], role: 'review' }); st.row = Math.min(chain.length - 1, st.row + 1); }
+      else if (key === 'x' && s) { chain.splice(st.row, 1); st.row = Math.max(0, Math.min(st.row, chain.length - 1)); }
+      else if (key === '+' || key === '=') st.rounds = Math.min(3, st.rounds + 1);
+      else if (key === '-') st.rounds = Math.max(0, st.rounds - 1);
+      else if (key === '\r') start(a);
+      else if (key === '\u001b') return false;
+      return true;
+    },
+    render(a, W, H) {
+      const T = a.T;
+      const w = W - 4;
+      const lines = [
+        ...para(T, 'A chain of agents on one goal: each one gets the goal and everything the ones before it said. If the last step is a review that asks for changes, the builder fixes and the reviewer looks again.', w),
+        '',
+        T.bold('The goal'),
+        ...box(T, { width: w, active: st.focus === 'goal', lines: fieldLines(T, st.goal, w - 4, { placeholder: 'e.g. Add retry with backoff to the HTTP client', focused: st.focus === 'goal', maxLines: 3 }) }),
+        '',
+        `${T.bold('The chain')}  ${T.faint(`fix rounds after a review: ${st.rounds} (+/-)`)}`,
+      ];
+      const first = lines.length;
+      chain.forEach((s, i) => {
+        const ag = agents.find((x) => x.id === s.agent);
+        const on = st.focus === 'chain' && i === st.row;
+        lines.push(`${T.faint(`${i + 1}.`)} ${pad(on ? chooser(T, ag?.label || s.agent, true) : vend(T, s.agent, T.bold(ag?.label || s.agent)), 22)} ${pad(T.cyan(s.role), 10)} ${pad(T.muted(modelLabel(s.model)), 26)} ${T.faint(ROLE_TEXT[s.role] || '')}`);
+        if (i < chain.length - 1) lines.push(`   ${T.faint('↓')}`);
+      });
+      if (!chain.length) lines.push(T.faint('Empty: press tab, then a to add an agent.'));
+      const rowOf = (i) => first + i * 2;
+      return box(T, { title: T.bold('Relay'), right: T.muted('plan → build → review'), lines, width: W, height: H, active: true, selectRow: st.focus === 'chain' && chain.length ? rowOf(st.row) : -1 });
+    },
+  };
+}
+
+function relayRunScreen(st, goal) {
+  return {
+    title: 'Relay run',
+    live: true,
+    keys: () => [['↑↓', 'scroll'], ['esc', 'back'], ['q', 'quit']],
+    onKey(key) {
+      if (key === '\u001b[A' || key === 'k') { this.scroll = (this.scroll || 0) + 3; return true; }
+      if (key === '\u001b[B' || key === 'j') { this.scroll = Math.max(0, (this.scroll || 0) - 3); return true; }
+      return false;
+    },
+    render(a, W, H) {
+      const T = a.T;
+      const w = W - 4;
+      const body = [T.bold(cut(goal, w)), ''];
+      st.steps.forEach((s, i) => {
+        const head = s.done ? (s.ok ? T.green('✓') : T.red('✗')) : T.accent(spin(a));
+        const verdict = s.verdict ? `  ${s.verdict === 'APPROVE' ? T.green('APPROVE') : T.yellow('CHANGES')}` : '';
+        body.push(`${head} ${T.faint(`${i + 1}.`)} ${vend(T, s.agent, T.bold(s.agent))} ${T.cyan(s.role)}${s.done ? '' : T.muted(` ${Math.round((Date.now() - s.started) / 1000)}s`)}${verdict}`);
+        if (s.done) body.push(...renderMarkdown(T, s.ok ? s.output : s.error || 'failed', w - 4).slice(0, s === st.steps.at(-1) ? 60 : 8).map((l) => `    ${l}`));
+        else body.push(...activityOf(s.agent, s.raw).slice(-8).map((l) => `    ${l.startsWith('$') ? T.yellow(l) : T.muted(l)}`));
+        body.push('');
+      });
+      if (st.res) body.push(`${runPillOf(T, st.res.status)} ${st.res.error ? T.red(st.res.error) : T.muted(st.res.report ? `report: ${st.res.report.replace(`${a.cwd}/`, '')}` : '')}`);
+      const room = H - 2;
+      const scroll = Math.min(this.scroll || 0, Math.max(0, body.length - room));
+      const end = body.length - scroll;
+      return box(T, { title: T.bold('Relay'), right: st.res ? T.muted('done') : `${T.accent(spin(a))} ${T.muted('working')}`, lines: body.slice(Math.max(0, end - room), end), width: W, height: H, active: true });
     },
   };
 }

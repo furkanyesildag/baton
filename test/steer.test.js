@@ -411,3 +411,25 @@ test('headagent steer --revise: re-queues the task', async () => {
   const res = await job;
   assert.ok(res.tasks[0].requeues >= 1, 'the task was re-queued and re-run');
 });
+test('after a run, the dashboard offers c (ask for changes) and m (talk to the picked agent)', async () => {
+  const { chatTarget, followUpTarget, dashKey: key } = await import('../src/tui.js');
+  const run = { id: 'r', kind: 'team', ended: 'x', status: 'approved', order: ['auditor', 'lead', 'api'], nodes: { auditor: { name: 'auditor', agent: 'codex', label: 'Codex CLI', depth: 0, parent: null, last: true, prefix: '', status: 'done', auditor: true }, lead: { name: 'lead', agent: 'claude', label: 'Claude Code', depth: 0, parent: null, last: true, prefix: '', status: 'done' }, api: { name: 'api', agent: 'codex', label: 'Codex CLI', depth: 1, parent: 'lead', last: true, prefix: '', status: 'done' } }, tasks: [{ id: 'T1', title: 'Build', assignee: 'api', status: 'done', mode: 'write', dependsOn: [] }], started: new Date().toISOString(), round: 1, rounds: 1, costUsd: 0 };
+  const snap = { run, root: '/r', messages: [], leases: [] };
+  assert.deepEqual(chatTarget(snap, null), { to: 'lead', chat: true }, 'nothing picked: the lead');
+  assert.deepEqual(chatTarget(snap, { type: 'node', id: 'api' }), { to: 'api', chat: true });
+  assert.deepEqual(chatTarget(snap, { type: 'task', id: 'T1' }), { to: 'api', task: 'T1', chat: true });
+  assert.deepEqual(followUpTarget(snap), { to: 'lead', followUp: true });
+  assert.equal(chatTarget({ run: { ...run, ended: null }, root: '/r' }, null), null, 'not while it runs');
+  assert.equal(followUpTarget({ ...snap, demo: true }), null, 'never in the demo');
+  let s = key({ view: 'main', selected: -1 }, 'c', 3, 1, null, null, chatTarget(snap, null), followUpTarget(snap));
+  assert.equal(s.compose.followUp, true);
+  for (const ch of 'use padStart') s = key(s, ch, 3);
+  s = key(s, '\r', 3);
+  assert.deepEqual(s.send, { to: 'lead', task: undefined, text: 'use padStart', followUp: true });
+  s = key({ view: 'main', selected: 2 }, 'm', 3, 1, null, null, { to: 'api', task: 'T1', chat: true }, null);
+  assert.deepEqual(s.compose, { to: 'api', task: 'T1', text: '', chat: true });
+  const frame = stripAnsi(renderDashboard(snap, { width: 120, height: 30, interactive: true, steer: true, quitLabel: 'back' }));
+  assert.match(frame, /c ask for changes/);
+  assert.match(frame, /m talk to lead/);
+  assert.match(frame, /q back/);
+});

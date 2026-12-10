@@ -11,10 +11,10 @@
 // `headagent log -f` and every agent's MCP tools see it), and the live org chart is kept in
 // the bus state as a "run" record.
 
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ensureIgnored } from './bundle.js';
-import { claimTask, completeTask, createTask, inbox, logOffset, readLogFrom, releaseFiles, send, updateRun } from './bus.js';
+import { claimTask, completeTask, createTask, inbox, logOffset, readLogFrom, readState, releaseFiles, send, updateRun } from './bus.js';
 import { manifestOf, verdictOf } from './orchestrate.js';
 import { MODES, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker } from './runners.js';
 import { slugify, truncate, writeText } from './util/fs.js';
@@ -318,10 +318,26 @@ export function newRunId(goal) {
  * Run a team on a goal.
  * @returns {Promise<{status, runId, tasks, review, report, costUsd}>}
  */
-export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null } = {}) {
+/**
+ * Ask a finished run for changes: the same lead and team take the human's feedback on the result
+ * (approved or not), plan only what it asks for, do it, review it, and the auditor checks again.
+ * Everything lands in the same run (its tasks, report and dashboard); shipping afterwards ships
+ * the whole change, or only the follow-up if the run was already shipped.
+ */
+export async function followUpRun(root, { runId, feedback, timeoutMs, from = 'human', onEvent, rounds = 1, auditRounds = 1 } = {}) {
+  if (!feedback?.trim()) throw new Error('Say what should change.');
+  const rec = readState(root).runs?.[runId];
+  if (!rec || rec.kind !== 'team') throw new Error(`No team run ${runId}.`);
+  if (!rec.ended) throw new Error('That run is still going: message the lead or send a task back from the dashboard instead.');
+  if (!rec.team) throw new Error('That run is from an older headagent that did not record its team, so it cannot be continued. Start a new run.');
+  return runTeam(root, { goal: rec.goal, team: rec.team, rounds, auditRounds, timeoutMs, from, onEvent, runId, worktrees: rec.worktrees, brief: rec.brief, followUp: feedback.trim() });
+}
+
+export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null, followUp = null } = {}) {
   if (!goal?.trim()) throw new Error('A team needs a goal.');
   const manifest = manifestOf(root);
   const lead = team || resolveTeam(root);
+  const prev = followUp ? readState(root).runs?.[runId] : null;
   const flat = flattenTeam(lead);
   const emit = (e) => { try { onEvent?.(e); } catch { /* UI errors must not stop the team */ } };
   // The working tree as it is before anyone works (tracked + untracked, as a dangling commit),
@@ -329,10 +345,22 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
   // uncommitted. `headagent ship` commits exactly that difference (see src/ship.js).
   const inGit = isGitRepo(root);
   let baseSnapshot = null;
-  if (inGit) { try { baseSnapshot = snapshotCommit(root); } catch { /* shipping just won't be possible */ } }
+  // A follow-up keeps the run's starting point, so shipping it ships the whole change; once the
+  // run was shipped, the follow-up starts from now and ships on its own.
+  if (prev && prev.baseSnapshot && !prev.shipped) baseSnapshot = prev.baseSnapshot;
+  else if (inGit) { try { baseSnapshot = snapshotCommit(root); } catch { /* shipping just won't be possible */ } }
   try { ensureIgnored(root); } catch { /* best effort: keeps the bus and run logs out of the snapshots */ }
 
-  updateRun(root, runId, (r) => {
+  const fuN = prev ? (prev.followUps?.length || 0) + 1 : 0;
+  if (prev) {
+    updateRun(root, runId, (r) => {
+      r.followUps = [...(r.followUps || []), { n: fuN, text: truncate(followUp, 4000), from, at: nowIso(), after: r.status }];
+      if (r.shipped) { r.shippedBefore = [...(r.shippedBefore || []), r.shipped]; r.shipped = null; }
+      Object.assign(r, { status: 'planning', ended: null, round: 1, rounds: rounds + 1, baseSnapshot, endSnapshot: null });
+      if (r.audit) r.audit = { status: 'pending', round: 0 };
+      for (const n of Object.values(r.nodes || {})) { n.status = 'idle'; n.task = null; }
+    });
+  } else updateRun(root, runId, (r) => {
     Object.assign(r, {
       kind: 'team', goal, status: 'planning', started: nowIso(), ended: null, round: 1, rounds: rounds + 1, costUsd: 0, from,
       nodes: Object.fromEntries([
@@ -344,28 +372,33 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
       tasks: [],
       brief: brief ? truncate(brief, 8000) : null,
       baseSnapshot,
+      team: lead,
     });
   });
-  send(root, { from: lead.name, to: '*', kind: 'status', text: `Team run started: ${truncate(goal, 200)}\n${orgChart(lead, manifest)}`, data: { run: runId } });
+  if (prev) send(root, { from, to: lead.name, kind: 'message', text: `Follow-up ${fuN} on "${truncate(goal, 120)}": ${truncate(followUp, 2000)}`, data: { run: runId, followUp: fuN } });
+  else send(root, { from: lead.name, to: '*', kind: 'status', text: `Team run started: ${truncate(goal, 200)}\n${orgChart(lead, manifest)}`, data: { run: runId } });
   emit({ type: 'start', runId });
   if (briefUsage) setNode(root, runId, lead.name, {}, briefUsage);
   // The prompts see the agreed brief as part of the goal; the record and the header keep the short goal.
   const fullGoal = brief ? `${goal.trim()}\n\n<brief>\n${brief.trim()}\n</brief>` : goal;
-  if (brief) send(root, { from: lead.name, to: '*', kind: 'plan', text: `Brief agreed with ${from}${briefQa.length ? ` after ${briefQa.flat().length} question(s)` : ''}:\n\n${truncate(brief, 3000)}`, data: { run: runId } });
+  if (brief && !prev) send(root, { from: lead.name, to: '*', kind: 'plan', text: `Brief agreed with ${from}${briefQa.length ? ` after ${briefQa.flat().length} question(s)` : ''}:\n\n${truncate(brief, 3000)}`, data: { run: runId } });
   const iso = Boolean(worktrees) && inGit;
   if (worktrees && !iso) send(root, { from: 'headagent', to: '*', kind: 'status', text: 'Worktrees were requested, but this folder is not a git repository: writers will run one at a time.', data: { run: runId } });
   if (iso) updateRun(root, runId, (r) => { r.worktrees = true; });
 
-  let runGoal = fullGoal;
-  let result = await leadLoop(root, { goal: runGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso });
+  // A follow-up: the team already did the goal; the human looked at the result and wants changes.
+  const baseGoal = prev ? `${fullGoal}\n\nThe team already worked on this goal: the result is in the repository (see its uncommitted changes${prev.shipped ? ' and the last commit' : ''}). Your review of it was:\n\n<previous-review>\n${truncate(prev.review || '(none)', 3000)}\n</previous-review>\n\nThe human (${from}) looked at the result and asks for this:\n\n<follow-up>\n${followUp}\n</follow-up>\n\nThe follow-up is binding and overrides the brief where they disagree. Plan ONLY the tasks it needs; do not redo work that is already fine.` : fullGoal;
+  const kp = prev ? `f${fuN}` : '';
+  let runGoal = baseGoal;
+  let result = await leadLoop(root, { goal: runGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso, keyPrefix: kp });
   // The lead can be asked to revise: it re-plans (with the revision note) and the work runs again,
   // bounded so a loop of revisions cannot spin forever.
   let leadRequeues = 0;
   while (result.requeued && leadRequeues < 3) {
     leadRequeues += 1;
     const notes = (result.steers || []).filter((s) => s.revise).map((s) => `- ${s.from}: ${s.text}`).join('\n');
-    runGoal = `${fullGoal}\n\n<revision>\nThe human asked for a revision of this run:\n${notes}\n</revision>`;
-    result = await leadLoop(root, { goal: runGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso });
+    runGoal = `${baseGoal}\n\n<revision>\nThe human asked for a revision of this run:\n${notes}\n</revision>`;
+    result = await leadLoop(root, { goal: runGoal, lead, rounds, timeoutMs, manifest, runId, emit, depth: 0, iso, keyPrefix: kp });
   }
   if (result.requeued) {
     result = { ...result, status: 'failed', review: `The lead was re-queued more than 3 times already.\n\n${result.review || ''}` };
@@ -374,7 +407,7 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
   if (lead.auditor && result.status !== 'failed') {
     const allTasks = [...result.tasks];
     for (let i = 0; ; i++) {
-      audit = await runAudit(root, { goal: fullGoal, lead, tasks: allTasks, review: result.review, manifest, runId, emit, timeoutMs, round: i + 1 });
+      audit = await runAudit(root, { goal: prev ? `${fullGoal}\n\nThe human then asked for this follow-up, which is binding:\n<follow-up>\n${followUp}\n</follow-up>` : fullGoal, lead, tasks: allTasks, review: result.review, manifest, runId, emit, timeoutMs, round: i + 1 });
       if (!audit.ok) { result = { ...result, status: 'failed' }; break; }
       if (audit.verdict === 'APPROVE') { result = { ...result, status: 'approved' }; break; }
       if (audit.verdict !== 'CHANGES' || i >= auditRounds) { result = { ...result, status: 'audit-rejected' }; break; }
@@ -382,14 +415,14 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
       const followGoal = `${fullGoal}\n\nThe team already worked on this goal (see the repository and its uncommitted changes). An independent auditor (${lead.auditor.name}) rejected the result:\n\n<auditor-findings>\n${truncate(audit.output, 4000)}\n</auditor-findings>\n\nPlan ONLY the follow-up tasks needed to address every finding.`;
       send(root, { from: lead.auditor.name, to: lead.name, kind: 'audit', text: `Sending the result back to ${lead.name} with ${audit.findings} finding(s).` });
       let followGoal2 = followGoal;
-      let again = await leadLoop(root, { goal: followGoal2, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `a${i + 1}`, iso });
+      let again = await leadLoop(root, { goal: followGoal2, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `${kp}a${i + 1}`, iso });
       // A revise during the follow-up: the lead re-plans and runs again (bounded).
       let againRequeues = 0;
       while (again.requeued && againRequeues < 3) {
         againRequeues += 1;
         const notes = (again.steers || []).filter((s) => s.revise).map((s) => `- ${s.from}: ${s.text}`).join('\n');
         followGoal2 = `${followGoal}\n\n<revision>\nThe human asked for a revision of this follow-up:\n${notes}\n</revision>`;
-        again = await leadLoop(root, { goal: followGoal2, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `a${i + 1}`, iso });
+        again = await leadLoop(root, { goal: followGoal2, lead, rounds: 0, timeoutMs, manifest, runId, emit, depth: 0, keyPrefix: `${kp}a${i + 1}`, iso });
       }
       if (again.requeued) again = { ...again, status: 'failed' };
       allTasks.push(...again.tasks);
@@ -410,7 +443,9 @@ export async function runTeam(root, { goal, team, rounds = 1, auditRounds = 1, t
     r.ended = nowIso();
     for (const n of Object.values(r.nodes)) if (!['done', 'failed'].includes(n.status)) { n.status = n.runs ? 'done' : 'idle'; n.task = null; }
   });
-  const report = writeReport(root, { runId, goal, lead, manifest, ...result, run: totals, brief, briefQa });
+  // The report covers the whole run: earlier tasks (from the record) and this round's.
+  const earlier = prev ? (prev.tasks || []).filter((x) => !result.tasks.some((t) => t.busId === x.id)).map((x) => ({ ...x, busId: x.id })) : [];
+  const report = writeReport(root, { runId, goal, lead, manifest, ...result, tasks: [...earlier, ...result.tasks], run: totals, brief, briefQa: prev ? [] : briefQa, followUps: totals.followUps || [] });
   send(root, { from: lead.name, to: from, kind: 'result', text: `Team run ${result.status}: ${truncate(goal, 160)}\n\n${truncate(result.review || '', 3000)}`, data: { run: runId, status: result.status } });
   emit({ type: 'end', runId, status: result.status, report });
   return { ...result, runId, report, costUsd: totals.costUsd };
@@ -495,6 +530,12 @@ async function steerableRun(root, { runId, node, sink, emit, task, sync }, promp
       } catch { /* the bus is best-effort here */ }
       emit?.({ type: 'steer', agent: node.name, task: task?.busId, how, steers: recs });
     },
+    onContinue({ n, max }) {
+      const text = `stopped at its step limit before finishing; continuing the same session (${n}/${max})`;
+      sink.write(steerMarker({ from: 'headagent', text, at: new Date().toISOString(), how: 'continue' }));
+      try { send(root, { from: 'headagent', to: '*', kind: 'status', text: `${node.name}${task?.busId ? ` on ${task.busId}` : ''} ${text}.`, data: { run: runId, agent: node.name, task: task?.busId, continue: n } }); } catch { /* best effort */ }
+      emit?.({ type: 'continue', agent: node.name, task: task?.busId, n });
+    },
   });
 }
 
@@ -523,7 +564,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
     emit({ type: 'lead', lead: lead.name, status });
     const r = await steerableRun(root, { runId, node: lead, sink, emit }, prompt, { cwd: root, mode, timeoutMs, manifest, from: 'headagent', model: lead.model, name: lead.name });
     if (r.requeued) return r; // the lead was re-queued: nothing else may happen
-    setNode(root, runId, lead.name, { status: r.ok ? 'idle' : 'failed', task: r.ok ? null : `failed: ${truncate(r.error, 80)}` }, r.usage || { costUsd: 0 });
+    setNode(root, runId, lead.name, { status: r.ok ? 'idle' : 'failed', task: r.ok ? null : `failed: ${truncate(r.error, 80)}`, ...(r.session ? { session: r.session } : {}) }, r.usage || { costUsd: 0 });
     return r;
   };
 
@@ -586,7 +627,7 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
     r.tasks = [...keep, ...tasks.map((t) => ({
       id: t.busId, key: t.key, title: t.title, assignee: t.assignee, lead: lead.name, mode: t.mode, status: t.status,
       dependsOn: t.dependsOn.map((d) => byKey[d].busId), startedAt: t.startedAt || null, durationMs: t.durationMs || null,
-      prompt: truncate(t.prompt || '', 4000), result: t.result ? truncate(t.result, 4000) : null, log: t.log || null, merge: t.merge?.note || null, patch: t.patch || null,
+      prompt: truncate(t.prompt || '', 4000), result: t.result ? truncate(t.result, 4000) : null, log: t.log || null, merge: t.merge?.note || null, patch: t.patch || null, session: t.session || null, agent: lead.members.find((m) => m.name === t.assignee)?.agent || null,
       steers: t.steers?.length ? t.steers.map((s) => ({ ...s, text: truncate(s.text, 1000) })) : null,
     }))];
   });
@@ -725,6 +766,7 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
       return requeueTask(t, `The human asked for a revision of this task:\n${notes}`, r.requeuedSeqs);
     }
     ({ ok, output, error, usage } = r);
+    if (r.session) t.session = r.session; // so you can talk to it about this task afterwards
     if (base) {
       try {
         const d = diffSince(root, base);
@@ -745,7 +787,7 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
   sync?.();
   try { releaseFiles(root, node.name); } catch { /* ignore */ }
   try { completeTask(root, node.name, t.busId, { result: t.result, failed: !ok }); } catch { /* ignore */ }
-  setNode(root, runId, node.name, { status: ok ? 'done' : 'failed', task: `${t.busId} ${t.title}` }, node.members.length ? null : (usage || { costUsd: 0 }));
+  setNode(root, runId, node.name, { status: ok ? 'done' : 'failed', task: `${t.busId} ${t.title}`, ...(t.session ? { session: t.session } : {}) }, node.members.length ? null : (usage || { costUsd: 0 }));
   emit({ type: 'task', phase: 'end', task: t, member: node.name });
   return t;
 }
@@ -774,7 +816,7 @@ function mergeWorktree(root, wt, { ok, runId, t }) {
 
 // ------------------------------------------------------------------ report
 
-function writeReport(root, { runId, goal, lead, manifest, status, tasks, review, run, audit, brief, briefQa = [] }) {
+function writeReport(root, { runId, goal, lead, manifest, status, tasks, review, run, audit, brief, briefQa = [], followUps = [] }) {
   const secs = (ms) => `${Math.round((ms || 0) / 1000)}s`;
   const cost = run?.costUsd ? `$${run.costUsd.toFixed(2)}` : 'n/a';
   const md = [
@@ -783,6 +825,7 @@ function writeReport(root, { runId, goal, lead, manifest, status, tasks, review,
     `**Status:** ${status} · ${tasks.length} task(s) · cost ${cost}`, '',
     '## Team', '', '```', orgChart(lead, manifest), '```', '',
     ...(brief ? ['## Brief', '', brief, '', ...(briefQa.length ? ['<details><summary>Questions the lead asked</summary>', '', ...briefQa.flat().map((q) => `- **${q.title}** ${q.question}\n  → ${q.answer}`), '', '</details>', ''] : [])] : []),
+    ...(followUps.length ? ['## Follow-ups', '', ...followUps.map((f) => `${f.n}. ${f.text} *(after ${f.after})*`), ''] : []),
     '## Tasks', '',
     '| Task | Member | Mode | Status | Time |', '|---|---|---|---|---|',
     ...tasks.map((t) => `| ${t.busId} ${t.title.replace(/\|/g, '/')} | ${t.assignee} | ${t.mode} | ${t.status} | ${secs(t.durationMs)} |`), '',
@@ -797,4 +840,72 @@ function writeReport(root, { runId, goal, lead, manifest, status, tasks, review,
     writeText(path, md);
     return path;
   } catch { return null; }
+}
+
+// ------------------------------------------------------------------ talking to an agent after a run
+
+/** Everyone in a run you can talk to: the lead, the members (with their last task) and the auditor. */
+export function runPeople(rec) {
+  const out = [];
+  for (const name of rec.order || Object.keys(rec.nodes || {})) {
+    const n = rec.nodes?.[name];
+    if (!n) continue;
+    const tasks = (rec.tasks || []).filter((t) => t.assignee === name);
+    const last = tasks.at(-1) || null;
+    out.push({ name, agent: n.agent, model: n.model || null, role: n.depth === 0 && !n.auditor ? 'lead' : n.auditor ? 'auditor' : 'member', session: last?.session || n.session || null, task: last, tasks: tasks.length });
+  }
+  return out;
+}
+
+const chatPath = (root, runId, name) => join(root, '.headagent', 'runs', runId, `chat-${slugify(name)}.jsonl`);
+
+/** The conversation you had with one agent of a run: [{ who: 'you'|'agent', text, at, session? }]. */
+export function chatLog(root, runId, name) {
+  try {
+    return readFileSync(chatPath(root, runId, name), 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  } catch { return []; }
+}
+
+function chatPrompt(rec, person, history, text, fresh) {
+  const ctx = fresh ? [
+    `You are ${person.name}, the ${person.role} of a team run coordinated by headagent. The run has ended.`,
+    `<goal>\n${rec.goal}\n</goal>`,
+    ...(person.task ? [`Your last task was ${person.task.id} "${person.task.title}". You reported:\n<your-report>\n${truncate(person.task.result || '(nothing)', 3000)}\n</your-report>`] : []),
+    ...(person.role === 'lead' && rec.review ? [`Your final review:\n<your-review>\n${truncate(rec.review, 3000)}\n</your-review>`] : []),
+    ...(history.length ? [`What the human and you said so far:\n${history.slice(-10).map((m) => `${m.who === 'you' ? 'Human' : 'You'}: ${truncate(m.text, 1200)}`).join('\n')}`] : []),
+    '',
+  ] : [];
+  return [
+    ...ctx,
+    'The human is talking to you about the work, after the run. Answer them directly and concisely. If they ask you to change something, do it (if you are allowed to edit files here), check it, and say what you changed.',
+    `<chat>\n${text}\n</chat>`,
+  ].join('\n');
+}
+
+/**
+ * Say something to one agent of a finished run. It continues the session it worked in when its CLI
+ * can (it remembers the task), otherwise it starts fresh with the task, its report and the chat so
+ * far. mode 'read' lets it look and answer; 'write' lets it change files too.
+ */
+export async function talkTo(root, { runId, name, text, mode = 'read', timeoutMs, onOutput } = {}) {
+  const rec = readState(root).runs?.[runId];
+  if (!rec) throw new Error(`No run ${runId}.`);
+  const person = runPeople(rec).find((p) => p.name === name);
+  if (!person) throw new Error(`No ${name} in run ${runId}.`);
+  const manifest = manifestOf(root);
+  const history = chatLog(root, runId, name);
+  const lastSession = history.filter((m) => m.session).at(-1)?.session || person.session;
+  let resumable = false;
+  try { resumable = getRunner(person.agent, manifest).resumable; } catch { /* runAgent reports it */ }
+  const resume = resumable && lastSession ? lastSession : undefined;
+  const path = chatPath(root, runId, name);
+  mkdirSync(join(root, '.headagent', 'runs', runId), { recursive: true });
+  appendFileSync(path, `${JSON.stringify({ who: 'you', text, at: nowIso(), mode })}\n`);
+  const r = await runSteerable(person.agent, chatPrompt(rec, person, history, text, !resume), { cwd: root, busRoot: root, mode, timeoutMs, manifest, from: 'human', model: person.model || undefined, name: person.name, resume, onOutput });
+  const reply = r.ok ? r.output : `(${r.error || 'failed'})`;
+  appendFileSync(path, `${JSON.stringify({ who: 'agent', text: reply, at: nowIso(), session: r.session || null, ok: r.ok, costUsd: r.usage?.costUsd || 0, resumed: Boolean(resume) })}\n`);
+  if (r.usage) setNode(root, runId, name, {}, r.usage);
+  send(root, { from: 'human', to: name, kind: 'message', text: truncate(text, 1000), data: { run: runId, chat: true } });
+  send(root, { from: name, to: 'human', kind: 'message', text: truncate(reply, 2000), data: { run: runId, chat: true } });
+  return { ok: r.ok, reply, session: r.session, resumed: Boolean(resume), usage: r.usage };
 }

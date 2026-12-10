@@ -19,7 +19,7 @@ function setup() {
   mkdirSync(state);
   process.env.FAKE_STATE = state;
   process.env.HEADAGENT_HOME = mkdtempSync(join(tmpdir(), 'headagent-flow-home-'));
-  const agents = Object.fromEntries(['alpha', 'beta'].map((n) => [n, { command: [process.execPath, FAKE, n, '{prompt}'], output: 'json:result' }]));
+  const agents = Object.fromEntries(['alpha', 'beta'].map((n) => [n, { command: [process.execPath, FAKE, n, '{prompt}'], resume: [process.execPath, FAKE, n, '--resume={session}', '{prompt}'], output: 'json:result' }]));
   saveBundle(root, { manifest: { ...newManifest(['agents']), agents }, context: '#', rules: [] });
   const out = { columns: 130, rows: 30, write() {}, on() {}, off() {} };
   const app = new App(root, { out, input: { isTTY: false }, version: 't' });
@@ -140,7 +140,18 @@ test('a run from the app: the result screen shows the verdict and commits the te
   await until(() => /APPROVED/.test(screen()), 15000);
   assert.match(screen(), /1\/1 tasks done/);
   assert.match(screen(), /See the changes 1 file/);
-  keys('4');
+  // Talk to a member: it continues the session it worked in.
+  keys('3');
+  assert.match(screen(), /Talk to the team/);
+  assert.match(screen(), /2 {2}beta member · beta/);
+  keys('2');
+  assert.match(screen(), /Talking to beta/);
+  for (const c of 'Why?') keys(c);
+  keys('\r');
+  await until(() => /beta replies to: Why\? \(in fake-beta-/.test(screen()));
+  keys('\u001b', '\u001b');
+  assert.match(screen(), /Result/);
+  keys('6');
   await until(() => /Shipped/.test(screen()));
   assert.match(screen(), /Committed 1 file\(s\) to headagent\/add-greet/);
   assert.equal(git('branch', '--show-current').trim(), 'headagent/add-greet');

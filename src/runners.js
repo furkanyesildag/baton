@@ -203,6 +203,8 @@ export const RUNNERS = {
       const j = lastJson(stdout);
       if (!j) return { output: stdout.trim() };
       if (j.type && j.type !== 'result') return claudePartial(stdout); // stopped before its result line (steered or killed)
+      // Out of turns: not a failure but an unfinished job; runSteerable continues the session.
+      if (j.subtype === 'error_max_turns') return { output: pick(j, 'result', 'text') || '', incomplete: true, session: j.session_id, usage: usageOf(j) };
       return { output: pick(j, 'result', 'text') ?? stdout.trim(), isError: Boolean(j.is_error), session: j.session_id, usage: usageOf(j) };
     },
   },
@@ -298,7 +300,9 @@ export const RUNNERS = {
         }
       }
       const output = texts.filter(Boolean).at(-1) || errors.join('\n') || stdout.trim();
-      return { output, isError: errors.length > 0 && !texts.length, session, usage: steps ? usage : undefined };
+      // At its agent's step limit ("steps"/"maxSteps" in opencode.json) OpenCode switches the tools off and the model
+      // writes what is left, in whatever language: an unfinished job, not a result.
+      return { output, isError: errors.length > 0 && !texts.length, session, usage: steps ? usage : undefined, incomplete: hitStepLimit(output) };
     },
   },
   gemini: {
@@ -534,6 +538,7 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
       rmSync(ctx.tmp, { recursive: true, force: true });
       const ok = code === 0 && !timedOut && !stopped && !parsed.isError;
       resolve({
+        ...(ok && (parsed.incomplete || hitStepLimit(parsed.output)) ? { incomplete: true } : {}),
         agent, ok, output: parsed.output || '', exitCode: code, durationMs: Date.now() - started,
         stderr: stderr.trim().slice(-4000), session: parsed.session || session || undefined, usage: parsed.usage, model,
         raw: stopped ? stdout.slice(-200_000) : undefined, ...(stopped ? { stopped: true } : {}),
@@ -544,6 +549,18 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
 }
 
 // ------------------------------------------------------------------ steering
+
+/**
+ * An agent that ran out of steps or turns says so at the top of its answer (OpenCode's step limit
+ * makes the model write a "maximum steps reached" note, in the user's language). Only the opening
+ * is checked, so a task that is about step limits does not trip it.
+ */
+const STEP_LIMIT_RE = /max(imum)?[ _-]*(number of )?(steps|turns|iterations)( (reached|exceeded|hit))?|(step|turn|iteration) limit|maksimum adım|adım (sınırı|limiti|sayısına)|nombre maximal d.étapes|máximo de pasos|maximale (anzahl|schritte)/i;
+export const hitStepLimit = (text) => STEP_LIMIT_RE.test(String(text || '').slice(0, 240));
+
+/** What an agent that stopped at its step limit is told when its session is continued. */
+export const CONTINUE_PROMPT = 'You stopped before finishing because you reached your step limit. Your tools work again now. Continue exactly where you left off: do the remaining steps, verify them, then give your final report (what you changed, what you checked, anything still open).';
+const MAX_CONTINUES = () => Number(process.env.HEADAGENT_MAX_CONTINUES ?? 2);
 
 /** What a resumed agent is told when a message reaches it mid-task. */
 export function resumePromptFor(steers) {
@@ -592,9 +609,12 @@ const addUsage = (a, b) => {
  * (resumePromptFor), or, for CLIs that cannot resume, run again with steerPrompt. A steer that
  * lands just as the CLI finishes still gets a resumed turn. Usage adds up over every segment.
  *   onSteer({ steers, how, session })  before each resumed segment (how: 'resume' | 'restart')
+ *   onContinue({ n, max, session })     before continuing a session that stopped at its step limit
+ * An agent that stops at its step or turn limit is continued in the same session (up to
+ * HEADAGENT_MAX_CONTINUES times, default 2); if it still has not finished, the result is a failure.
  * @returns runAgent's result plus steers: [{ from, text, at, how }]
  */
-export async function runSteerable(agent, prompt, opts = {}, { nextSteers = () => [], onSteer, pollMs = 500 } = {}) {
+export async function runSteerable(agent, prompt, opts = {}, { nextSteers = () => [], onSteer, onContinue, pollMs = 500 } = {}) {
   let runner = null;
   try { runner = getRunner(agent, opts.manifest || {}); } catch { /* runAgent reports it */ }
   const applied = [];
@@ -603,6 +623,7 @@ export async function runSteerable(agent, prompt, opts = {}, { nextSteers = () =
   let current = prompt;
   let resume = opts.resume;
   let raw = '';
+  let continues = 0;
   const started = Date.now();
   for (;;) {
     const ac = new AbortController();
@@ -625,7 +646,17 @@ export async function runSteerable(agent, prompt, opts = {}, { nextSteers = () =
       // A steer that arrived as it finished: give it a turn too, unless the run failed outright.
       try { if (r.ok) caught = nextSteers() || []; } catch { caught = []; }
     }
-    if (!caught.length) return { ...r, usage, session: session || undefined, steers: applied, durationMs: Date.now() - started };
+    if (!caught.length && r.incomplete) {
+      if (runner?.resumable && session && continues < MAX_CONTINUES()) {
+        continues += 1;
+        try { onContinue?.({ n: continues, max: MAX_CONTINUES(), session }); } catch { /* UI only */ }
+        resume = session; current = CONTINUE_PROMPT;
+        continue;
+      }
+      return { ...r, ok: false, usage, session: session || undefined, steers: applied, durationMs: Date.now() - started, continues,
+        error: `${runner?.label || agent} stopped at its step limit before finishing${continues ? ` (continued ${continues} time${continues > 1 ? 's' : ''})` : ''}. Its last words: ${truncateLine(r.output || '(nothing)')}` };
+    }
+    if (!caught.length) return { ...r, usage, session: session || undefined, steers: applied, durationMs: Date.now() - started, ...(continues ? { continues } : {}) };
     const revise = caught.some((s) => s.data?.revise);
     const how = revise ? 'revise' : runner?.resumable && session ? 'resume' : 'restart';
     const at = new Date().toISOString();

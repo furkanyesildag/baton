@@ -13,7 +13,8 @@ import { checkBundle } from './ops.js';
 import { installedAgents } from './runners.js';
 import { agentLabel, listSessions } from './sessions/index.js';
 import { box, columns, cut, keyBar, pad, padLeft, PALETTE, stripAnsi, theme, VENDORS, vlen } from './theme.js';
-import { inputScreen, newRunScreen, quickTaskScreen, settingsScreen } from './flow.js';
+import { inputScreen, newRunScreen, quickTaskScreen, relayScreen, runResultScreen, settingsScreen } from './flow.js';
+import { modelsByAgent } from './models.js';
 import { syncBundle } from './ops.js';
 import { appendMemory } from './bundle.js';
 import { doctor, setup } from './setup.js';
@@ -323,7 +324,7 @@ export const wrap = (text, width) => {
 const mdStyle = (T, l) => {
   const h = l.match(/^(\s*)#{1,6}\s+(.*)$/);
   if (h) return `${h[1]}${T.bold(T.accent(h[2]))}`;
-  return l.replace(/\*\*([^*]+)\*\*/g, (_, x) => T.bold(x)).replace(/`([^`]+)`/g, (_, x) => T.cyan(x));
+  return l.replace(/\*\*([^*]+)\*\*/g, (_, x) => T.bold(x)).replace(/(^|[\s(])\*([^*\s][^*]*?)\*(?=[\s).,;:!?]|$)/g, (_, p, x) => `${p}${T.muted(x)}`).replace(/`([^`]+)`/g, (_, x) => T.cyan(x));
 };
 
 /** Markdown for the terminal: no front matter, aligned tables, dimmed code, styled headings and bullets. */
@@ -368,7 +369,7 @@ export function homeScreen() {
       const bundle = app.data.bundle();
       return [
         { key: '1', label: 'Start a team run', hint: 'Type a goal, pick a lead and a team; the lead asks you first, then plans, delegates and reviews.', preview: previewStart, run: (a) => a.push(newRunScreen(a)) },
-        { key: '2', label: 'Watch', badge: active ? T.yellow('● running') : '', hint: 'The live dashboard: org chart, tasks, what each agent is doing. ↑↓ + Enter inside to look closer.', preview: previewWatch, run: (a) => a.suspend(() => a.commands.top?.({ _: [], run: active?.id }, a.cwd), { pauseAfter: false }) },
+        { key: '2', label: 'Watch', badge: active ? T.yellow('● running') : '', hint: 'The live dashboard: org chart, tasks, what each agent is doing. ↑↓ + Enter inside to look closer.', preview: previewWatch, run: (a) => { if (active) return a.suspend(() => a.commands.top?.({ _: [], run: active.id }, a.cwd), { pauseAfter: false }); const last = listRuns(a.cwd)[0]; return last ? a.push({ ...runResultScreen(a, { runId: last.id, record: last }), title: cut(last.goal, 40) }) : a.say(a.T.yellow('No team runs here yet: start one with 1.')); } },
         { key: '3', label: 'Runs', badge: runs.length ? T.muted(`${runs.length}`) : '', hint: 'Past team runs: replay, read the report, see the changes, ship them to a branch or PR.', preview: previewRuns, run: (a) => a.push(runsScreen()) },
         { key: '4', label: 'Agents', badge: T.muted(`${agents.length} found`), hint: 'Which agent CLIs are on this machine, their models, how to sign in, connecting headagent over MCP.', preview: previewAgents, run: (a) => a.push(agentsScreen()) },
         { key: '5', label: 'Quick task', hint: 'One task for one agent, the same question to several at once, or a plan → build → review relay.', run: (a) => a.push(quickScreen()) },
@@ -476,24 +477,7 @@ function runsScreen() {
   });
 }
 
-function runScreen(r) {
-  const reportPath = (app) => join(app.cwd, '.headagent', 'runs', `${r.id}-team.md`);
-  const patches = (app) => {
-    const dir = join(app.cwd, '.headagent', 'runs', r.id);
-    return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.patch')).sort().map((f) => join(dir, f)) : [];
-  };
-  return menuScreen({
-    title: cut(r.goal, 40),
-    intro: (app) => [`${runPill(app.T, r)} ${app.T.muted(ago(r.started))}${r.costUsd ? app.T.muted(` · $${r.costUsd.toFixed(2)}`) : ''}`],
-    items: (app) => [
-      { key: '1', label: 'Open the dashboard', hint: r.ended ? 'The final state: org chart, tasks, each agent\'s instructions, activity and diff.' : 'It is running: watch it live.', run: (a) => a.suspend(() => a.commands.top?.({ _: [], run: r.id }, a.cwd), { pauseAfter: false }) },
-      { key: '2', label: 'Replay it', hint: 'Play the run back from its recorded timeline.', run: (a) => a.suspend(() => a.commands.top?.({ _: [], replay: r.id }, a.cwd), { pauseAfter: false }) },
-      { key: '3', label: 'Read the report', hint: 'Brief, tasks, the lead\'s review, the audit and every member\'s answer.', run: (a) => (existsSync(reportPath(a)) ? a.push(textScreen('Report', (x, w) => renderMarkdown(x.T, readFileSync(reportPath(x), 'utf8'), w))) : a.say(a.T.yellow('This run has no report yet.'))) },
-      { key: '4', label: 'See the changes', badge: patches(app).length ? app.T.muted(`${patches(app).length} patch(es)`) : '', hint: 'The diff each writing task made.', run: (a) => { const ps = patches(a); if (!ps.length) return a.say(a.T.yellow('No recorded changes (read-only run, or it ran before diffs were recorded).')); a.push(textScreen('Changes', (x) => ps.flatMap((p) => readFileSync(p, 'utf8').split('\n')).map((l) => diffStyle(x.T, l)))); } },
-      ...(app.commands.ship ? [{ key: '5', label: 'Ship it', hint: 'Commit the team\'s changes to a new branch; optionally push and open a draft pull request.', run: (a) => a.suspend(() => a.commands.ship({ _: [], run: r.id }, a.cwd)) }] : []),
-    ],
-  });
-}
+const runScreen = (r) => ({ ...runResultScreen(null, { runId: r.id, record: r }), title: cut(r.goal, 40) });
 
 // ---- Agents
 
@@ -507,7 +491,7 @@ function agentsScreen() {
       const state = !a.installed ? T.faint('✗ not installed') : r ? (r.status === 'ready' ? T.green(`✓ ${statusText(r)}`) : T.yellow(`${r.status === 'unknown' ? '?' : '!'} ${statusText(r)}`)) : T.faint(`${SPIN[app.frame % SPIN.length]} checking…`);
       return { agent: a, title: a.label, line: `${pad(T.fg(VENDORS[a.id] || PALETTE.text)(a.label), 22)}${state}` };
     }),
-    onOpen: (row, app) => app.push(textScreen(row.agent.label, (x, w) => agentDetail(x, row.agent, w))),
+    onOpen: (row, app) => app.push(agentScreen(app, row.agent)),
     preview: (row, app, w) => agentDetail(app, row.agent, w),
     keys: () => [['↑↓', 'move'], ['enter', 'details'], ['s', 'connect MCP'], ['d', 'doctor'], ['esc', 'back'], ['q', 'quit']],
     onKey: (k, app) => {
@@ -515,6 +499,21 @@ function agentsScreen() {
       if (k === 'd') { const d = doctor(app.cwd); app.push(textScreen('Doctor', (x, w) => doctorLines(x, w, d))); return true; }
       return false;
     },
+  });
+}
+
+/** One agent: ask it something, its models, how it is signed in and how to fix it. */
+function agentScreen(app, a) {
+  let models = null;
+  if (a.installed) modelsByAgent([a.id]).then((m) => { models = m[a.id] || []; app.paint(); }).catch(() => { models = []; });
+  return menuScreen({
+    title: a.label,
+    intro: (x, w) => agentDetail(x, a, w).slice(2),
+    items: (x) => [
+      ...(a.installed && a.id !== 'gemini' ? [{ key: '1', label: `Ask ${a.label} something`, hint: 'One task for this agent; watch it work, its answer appears when it is done.', run: (y) => y.push(quickTaskScreen(y, { agent: a.id })) }] : []),
+      { key: '2', label: 'Models', badge: models ? x.T.muted(`${models.length}`) : x.T.faint('…'), hint: 'The models this CLI offers, as it lists them itself. Use them as agent@model in a team.', preview: (y, w) => (models === null ? [y.T.faint('asking the CLI…')] : models.length ? models.slice(0, 40).map((m) => `  ${y.T.vendor(a.id, '•')} ${cut(m.id, w - 4)}${m.label ? y.T.faint(`  ${cut(m.label, 50)}`) : ''}`) : [y.T.muted('Its default model only (it does not list them).')]), run: (y) => y.push(textScreen(`${a.label} models`, (z) => (models || []).map((m) => `  ${z.T.vendor(a.id, '•')} ${m.id}${m.label ? z.T.faint(`  ${m.label}`) : ''}`))) },
+      { key: '3', label: 'Check again', hint: 'Ask the CLI whether it is installed and signed in, now.', run: async (y) => { y.say(y.T.muted(`checking ${a.label}…`)); try { const { checkAgent } = await import('./onboard.js'); const r = await checkAgent(a.id); y.data.readiness = { ...(y.data.readiness || {}), [a.id]: r }; y.say(r.status === 'ready' ? y.T.green(`✓ ${a.label} is ready`) : y.T.yellow(`${a.label}: ${statusText(r)}`)); } catch (e) { y.say(y.T.red(e.message)); } } },
+    ],
   });
 }
 
@@ -573,7 +572,7 @@ function quickScreen() {
     items: () => [
       { key: '1', label: 'Ask one agent', hint: 'Hand one task to one agent and watch it work; its answer appears when it is done.', run: (a) => a.push(quickTaskScreen(a)) },
       { key: '2', label: 'Ask several at once', hint: 'The same question to several agents in parallel, side by side: second opinions, best of N.', run: (a) => a.push(quickTaskScreen(a, { multi: true })) },
-      { key: '3', label: 'Relay', hint: 'Plan → implement → review ⟲ fix, each step by a different agent.', run: (a) => a.suspend(() => quickRelay(a)) },
+      { key: '3', label: 'Relay', hint: 'Plan → implement → review ⟲ fix, each step by a different agent, each seeing what the ones before it said.', run: (a) => a.push(relayScreen(a)) },
     ],
   });
 }
@@ -582,30 +581,6 @@ async function pickAgent(app, title, { multi = false } = {}) {
   const { select } = await import('./prompt.js');
   const agents = (app.data.agents() || []).filter((a) => a.installed && a.id !== 'gemini');
   return select(title, agents.map((a) => ({ label: a.label, value: a.id })), { multi, picked: multi ? agents.slice(0, 2).map((_, i) => i) : [] });
-}
-
-async function quickDelegate(app) {
-  const { input, select } = await import('./prompt.js');
-  const agent = await pickAgent(app, 'Which agent?');
-  const mode = await select('Allowed to', [{ label: 'read only', hint: 'look and answer', value: 'read' }, { label: 'check', hint: 'also run tests and linters', value: 'check' }, { label: 'write', hint: 'edit files', value: 'write' }], {});
-  const task = await input(`${app.T.bold('The task:')} `);
-  if (!task) return;
-  await app.commands.delegate?.({ _: [agent, task], mode }, app.cwd);
-}
-
-async function quickFanout(app) {
-  const { input } = await import('./prompt.js');
-  const agents = await pickAgent(app, 'Which agents?', { multi: true });
-  const task = await input(`${app.T.bold('The question:')} `);
-  if (!task) return;
-  await app.commands.fanout?.({ _: [task], to: agents.join(',') }, app.cwd);
-}
-
-async function quickRelay(app) {
-  const { input } = await import('./prompt.js');
-  const goal = await input(`${app.T.bold('The goal:')} `);
-  if (!goal) return;
-  await app.commands.relay?.({ _: [goal] }, app.cwd);
 }
 
 // ---- Sessions / handoff

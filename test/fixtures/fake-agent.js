@@ -36,7 +36,14 @@ function out(result, extra = {}) {
 
 if (prompt.includes('PLEASE_FAIL')) { process.stderr.write('boom\n'); process.exit(3); }
 if (prompt.includes('PLEASE_HANG')) setTimeout(() => {}, 60_000);
-else if (resumed) {
+else if (prompt.includes('reached your step limit')) {
+  // Continued after its step limit: finishes, unless the test wants it stuck for good.
+  out(read('stuck', '') ? 'Maximum steps reached. Still not done: the tests are left.' : `continued ${resumed}: finished the rest`);
+} else if (prompt.includes('FAKE_STEP_LIMIT')) {
+  out('Maximum steps reached — I can no longer use tools.\nDone: read the files. Left: the edit and the tests.');
+} else if (prompt.includes('<chat>')) {
+  out(`${name} replies to: ${(prompt.match(/<chat>\n([\s\S]*?)\n<\/chat>/) || [])[1] || ''}${resumed ? ` (in ${resumed})` : ' (fresh)'}`);
+} else if (resumed) {
   // Steered: report what reached it, so tests can see the message was applied to the same session.
   const msgs = [...prompt.matchAll(/Message from (\S+) while you were working: (.+)/g)].map((m) => `${m[1]}: ${m[2]}`);
   out(`resumed ${resumed} with: ${msgs.join(' | ')}`);
@@ -56,6 +63,7 @@ else if (resumed) {
   else out(`\`\`\`json\n${JSON.stringify({ done: true, brief: `## Brief\nDecisions: ${answered.join(' | ')}\n- [ ] tests pass` })}\n\`\`\``);
 } else if (prompt.includes('split the goal into tasks for your team')) {
   if (state && prompt.includes('<brief>')) appendFileSync(join(state, 'saw-brief.log'), 'plan\n');
+  if (state && prompt.includes('<follow-up>')) appendFileSync(join(state, 'saw-followup.log'), `${(prompt.match(/<follow-up>\n([^\n]+)/) || [])[1]}\n`);
   // Team lead, planning.
   out(`Here is my plan.\n\n\`\`\`json\n${read('plan.json', '{"tasks":[]}')}\n\`\`\``);
 } else if (/Round \d+ of your team's work is finished/.test(prompt)) {

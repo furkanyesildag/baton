@@ -138,9 +138,31 @@ export function reviseTarget(snap, sel) {
   return null;
 }
 
+/** The lead of a run (the top node that is not the auditor). */
+const leadOf = (run) => (run?.order || Object.keys(run?.nodes || {})).find((n) => run.nodes[n]?.depth === 0 && !run.nodes[n]?.auditor) || null;
+
+/** After a run: whom `m` talks to (the picked agent, or the picked task's agent; the lead if nothing is picked). */
+export function chatTarget(snap, sel) {
+  const run = snap?.run;
+  if (!run?.ended || snap.demo || !snap.root) return null;
+  if (sel?.type === 'node' && run.nodes?.[sel.id]) return { to: sel.id, chat: true };
+  if (sel?.type === 'task') { const t = (run.tasks || []).find((x) => x.id === sel.id); if (t) return { to: t.assignee, task: t.id, chat: true }; }
+  const lead = leadOf(run);
+  return lead ? { to: lead, chat: true } : null;
+}
+
+/** After a run: `c` asks the lead for changes (a follow-up in the same run). */
+export function followUpTarget(snap) {
+  const run = snap?.run;
+  if (!run?.ended || snap.demo || !snap.root || run.kind !== 'team') return null;
+  const lead = leadOf(run);
+  return lead ? { to: lead, followUp: true } : null;
+}
+
 /** The one-line message input that replaces the key bar while you write to an agent. */
 function composeBar(T, compose, W) {
-  const head = ` ${T.accent(compose.revise ? '↺' : '✉')} ${T.muted(compose.revise ? 'revise' : 'to')} ${T.bold(compose.to)}${compose.task ? T.muted(` on ${compose.task}`) : ''} ${T.accent('›')} `;
+  const head = compose.followUp ? ` ${T.accent('↻')} ${T.muted('ask')} ${T.bold(compose.to)} ${T.muted('for changes')} ${T.accent('›')} `
+    : ` ${T.accent(compose.revise ? '↺' : '✉')} ${T.muted(compose.revise ? 'revise' : compose.chat ? 'talk to' : 'to')} ${T.bold(compose.to)}${compose.task ? T.muted(` ${compose.chat ? 'about' : 'on'} ${compose.task}`) : ''} ${T.accent('›')} `;
   const keys = `${T.accent(T.bold('⏎'))} ${T.muted('send')}${T.faint('  ·  ')}${T.accent(T.bold('esc'))} ${T.muted('cancel')} `;
   const room = Math.max(8, W - vlen(head) - vlen(keys) - 2);
   const chars = [...compose.text];
@@ -152,7 +174,7 @@ function composeBar(T, compose, W) {
  * Render one frame of the dashboard.
  * @param {{run?, agents?, tasks?, messages?, leases?, demo?, source?, steps?}} snap
  */
-export function renderDashboard(snap, { width = 100, height = 34, color = true, now = Date.now(), frame = 0, selected = -1, interactive = false, readLog = () => null, steer = false, compose = null, notice = '' } = {}) {
+export function renderDashboard(snap, { width = 100, height = 34, color = true, now = Date.now(), frame = 0, selected = -1, interactive = false, readLog = () => null, steer = false, compose = null, notice = '', quitLabel = 'quit' } = {}) {
   const W = Math.max(60, width);
   const H = Math.max(18, height);
   const T = themeFor(color);
@@ -298,15 +320,17 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
     : '';
   const canSteer = interactive && steer && steerTarget(snap, sel);
   const canRevise = interactive && steer && reviseTarget(snap, sel);
+  const canChat = interactive && steer && chatTarget(snap, sel);
+  const canFollow = interactive && steer && followUpTarget(snap);
   const keys = interactive && run
-    ? [['↑↓', 'select'], ['⏎', 'open'], ...(canSteer ? [['m', 'message']] : []), ...(canRevise ? [['r', 'revise']] : []), ...(run.brief ? [['b', 'brief']] : []), ['q', 'quit']]
+    ? [['↑↓', 'select'], ['⏎', 'open'], ...(canSteer ? [['m', 'message']] : []), ...(canRevise ? [['r', 'revise']] : []), ...(canFollow ? [['c', 'ask for changes']] : []), ...(canChat ? [['m', `talk to ${canChat.to}`]] : []), ...(run.brief ? [['b', 'brief']] : []), ['q', quitLabel]]
     : [['q', 'quit'], ...(run ? [] : [['headagent', 'start a team']])];
   const bar = compose ? composeBar(T, compose, W) : keyBar(T, keys, notice || endMsg || (run ? T.faint(run.ended ? 'report in .headagent/runs/' : 'headagent log -f for every message') : ''), W);
   return [header, ...body.slice(0, bodyH), bar].map((l) => cut(l, W)).join('\n');
 }
 
 /** Keys in the live dashboard → next view state. Pure, for tests. */
-export function dashKey(state, key, count, tabs = 1, target = null, revise = null) {
+export function dashKey(state, key, count, tabs = 1, target = null, revise = null, chat = null, follow = null) {
   const s = { tab: 0, ...state };
   delete s.send;
   // Writing a message to an agent (m) or a revision (r): the keys are text until Enter sends it or Esc cancels.
@@ -324,13 +348,15 @@ export function dashKey(state, key, count, tabs = 1, target = null, revise = nul
     }
     if (!submit) return { ...s, compose: { ...s.compose, text } };
     const msg = text.trim();
-    return msg ? { ...s, compose: null, send: { to: s.compose.to, task: s.compose.task, text: msg, ...(s.compose.revise ? { revise: true } : {}) } } : { ...s, compose: null };
+    return msg ? { ...s, compose: null, send: { to: s.compose.to, task: s.compose.task, text: msg, ...(s.compose.revise ? { revise: true } : {}), ...(s.compose.chat ? { chat: true } : {}), ...(s.compose.followUp ? { followUp: true } : {}) } } : { ...s, compose: null };
   }
   const up = key === '\u001b[A' || key === 'k';
   const down = key === '\u001b[B' || key === 'j';
   if (key === 'q' || key === '\u0003') return { ...s, quit: true };
   if (key === 'm' && target) return { ...s, compose: { to: target.to, task: target.task || null, text: '' } };
   if (key === 'r' && revise) return { ...s, compose: { to: revise.to, task: revise.task || null, text: '', revise: true } };
+  if (key === 'm' && chat && s.view !== 'text') return { ...s, compose: { to: chat.to, task: chat.task || null, text: '', chat: true } };
+  if (key === 'c' && follow && s.view !== 'text') return { ...s, compose: { to: follow.to, text: '', followUp: true } };
   if (s.view === 'main') {
     if (key === '\u001b') return { ...s, quit: true };
     if (!count) return s;
@@ -498,7 +524,19 @@ export function loadTimeline(root, idOrPath) {
  * Redraw `getSnap()` until `done()` is true, the signal aborts, or the user presses q.
  * Uses the alternate screen; returns the last rendered frame (without colors if !color).
  */
-export async function liveDashboard(getSnap, { interval = 250, signal, done, out = process.stdout, input = process.stdin, now = () => Date.now(), holdMs = 0, steer = false, from = 'human' } = {}) {
+/** A full-screen page of text inside the dashboard (an agent's answer), scrollable. */
+function renderText(T, { title, right = '', lines }, { width, height, scroll }) {
+  const room = height - 3;
+  const s = Math.max(0, Math.min(scroll, Math.max(0, lines.length - room)));
+  const more = lines.length > room ? T.muted(`${s + 1}–${Math.min(lines.length, s + room)} of ${lines.length}`) : '';
+  return [...box(T, { title, right: right || more, lines: lines.slice(s, s + room), width, height: height - 1, active: true }), keyBar(T, [['↑↓', 'scroll'], ['m', 'reply'], ['esc', 'back']], '', width)].map((l) => cut(l, width)).join('\n');
+}
+
+/**
+ * stay: keep the dashboard open when the run ends (the app does: you can ask for changes with c,
+ * talk to an agent with m, and q goes back to the run's screen). Otherwise it closes holdMs after done().
+ */
+export async function liveDashboard(getSnap, { interval = 250, signal, done, out = process.stdout, input = process.stdin, now = () => Date.now(), holdMs = 0, steer = false, from = 'human', stay = false, quitLabel = 'quit' } = {}) {
   const color = true; // the theme decides: truecolor, 256 colors, or none with NO_COLOR
   const T = themeFor(color);
   let frame = 0;
@@ -506,6 +544,7 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
   let ui = { view: 'main', selected: -1, scroll: 0, tab: 0 };
   let current = null;
   let notice = null; // { text, until }: what happened to the last message you sent
+  let talking = null; // { to, started }: an agent answering you after the run
   const readLog = (name) => (current?.root && current.run?.id ? readText(join(current.root, '.headagent', 'runs', current.run.id, name)) : null);
   let redraw = () => {};
   const onKey = (k) => {
@@ -513,8 +552,29 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
     // steer: a live run you can message (m); never a replay or the demo.
     const target = steer && current?.root && ui.view !== 'brief' ? steerTarget(current, sel) : null;
     const revise = steer && current?.root && ui.view !== 'brief' ? reviseTarget(current, sel) : null;
-    ui = dashKey(ui, String(k), current ? selectables(current).length : 0, detailTabs(sel, ui.view).length, target, revise);
-    if (ui.send) {
+    const chat = steer && current?.root ? (ui.view === 'text' && ui.page?.to ? { to: ui.page.to, chat: true } : ui.view !== 'brief' ? chatTarget(current, sel) : null) : null;
+    const follow = steer && current?.root && ui.view === 'main' ? followUpTarget(current) : null;
+    ui = dashKey(ui, String(k), current ? selectables(current).length : 0, detailTabs(sel, ui.view).length, target, revise, chat, follow);
+    if (ui.send?.followUp) {
+      const { text } = ui.send;
+      const runId = current.run?.id;
+      notice = { text: T.accent('↻ asking the lead for changes: it plans them now, the team works here'), until: Date.now() + 8000 };
+      import('./team.js').then(({ followUpRun }) => followUpRun(current.root, { runId, feedback: text, from }))
+        .catch((e) => { notice = { text: T.red(`follow-up failed: ${e.message}`), until: Date.now() + 8000 }; });
+      delete ui.send;
+    } else if (ui.send?.chat) {
+      const { to, text } = ui.send;
+      const runId = current.run?.id;
+      const root = current.root;
+      talking = { to, started: Date.now() };
+      Promise.all([import('./team.js'), import('./app.js')]).then(async ([{ talkTo }, { renderMarkdown }]) => {
+        const r = await talkTo(root, { runId, name: to, text });
+        const w = (out.columns || 101) - 5;
+        ui = { ...ui, view: 'text', scroll: 0, page: { to, title: `${T.bold(to)} ${T.muted('answers')}`, lines: [T.accent(T.bold('you')), ...wrapText(text, w), '', T.bold(to), ...renderMarkdown(T, r.reply, w - 2).map((l) => `  ${l}`)] } };
+      }).catch((e) => { notice = { text: T.red(`${to} could not answer: ${e.message}`), until: Date.now() + 8000 }; })
+        .finally(() => { talking = null; redraw(); });
+      delete ui.send;
+    } else if (ui.send) {
       try {
         const r = postSteer(current.root, { to: ui.send.to, text: ui.send.text, from, runId: current.run?.id, revise: ui.send.revise });
         const label = ui.send.revise ? 're-queued' : 'sent';
@@ -539,8 +599,11 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
     const paint = (advance) => {
       const opts = { width: (out.columns || 101) - 1, height: out.rows || 34, color, now: now(), frame: advance ? frame++ : frame };
       const sel = ui.selected >= 0 ? selectables(current)[ui.selected] : null;
-      const talk = { steer: steer && Boolean(raw) && Boolean(current?.root), compose: ui.compose || null, notice: notice && Date.now() < notice.until ? notice.text : '' };
-      const screen = ui.view === 'main' || (!sel && ui.view === 'detail')
+      const busyNote = talking ? T.accent(`${SPIN[frame % SPIN.length]} ${talking.to} is answering… ${Math.round((Date.now() - talking.started) / 1000)}s`) : '';
+      const talk = { steer: steer && Boolean(raw) && Boolean(current?.root), compose: ui.compose || null, notice: busyNote || (notice && Date.now() < notice.until ? notice.text : ''), quitLabel };
+      const screen = ui.view === 'text' && ui.page
+        ? (ui.compose ? `${renderText(T, ui.page, { ...opts, scroll: ui.scroll }).split('\n').slice(0, -1).join('\n')}\n${composeBar(T, ui.compose, opts.width)}` : renderText(T, ui.page, { ...opts, scroll: ui.scroll }))
+        : ui.view === 'main' || (!sel && ui.view === 'detail')
         ? renderDashboard(current, { ...opts, selected: ui.selected, interactive: Boolean(raw), readLog, ...talk })
         : renderDetail(current, sel, { ...opts, scroll: ui.scroll, readLog, view: ui.view, tab: ui.tab, ...talk });
       if (ui.view === 'main') last = screen;
@@ -554,7 +617,7 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
       if (ui.view !== 'main') last = renderDashboard(snap, { width: (out.columns || 101) - 1, height: out.rows || 34, color, now: now(), frame, readLog });
       if (quit || signal?.aborted) break;
       // Once you start looking around, the screen stays until you press q.
-      if (done?.(snap) && (ui.selected < 0 || !raw)) { finishedAt ??= Date.now(); if (Date.now() - finishedAt >= holdMs) break; }
+      if (!(stay && raw) && done?.(snap) && (ui.selected < 0 || !raw)) { finishedAt ??= Date.now(); if (Date.now() - finishedAt >= holdMs) break; }
       await new Promise((r) => setTimeout(r, interval));
     }
   } finally {

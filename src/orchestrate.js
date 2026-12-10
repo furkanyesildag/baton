@@ -102,14 +102,15 @@ function relayLog(steps) {
  * Run a relay. If the chain ends in a review that asks for changes, loop
  * fix → review up to `rounds` extra times (fix by the last implementer).
  */
-export async function relay(root, { goal, chain, rounds = 1, from = 'human', timeoutMs, onStep } = {}) {
+export async function relay(root, { goal, chain, rounds = 1, from = 'human', timeoutMs, onStep, onOutput } = {}) {
   const steps = [];
   const runStep = async ({ agent, model, role }) => {
     const R = ROLES[role];
     onStep?.({ phase: 'start', agent, role, index: steps.length });
     const context = steps.length ? `Relay log so far:\n\n${relayLog(steps)}` : '';
     const task = `Goal: ${goal}\n\nYour job in this relay: ${R.brief}`;
-    const r = await delegate(root, { agent, model, task, mode: R.mode, from, timeoutMs, role: R.role, context });
+    const index = steps.length;
+    const r = await delegate(root, { agent, model, task, mode: R.mode, from, timeoutMs, role: R.role, context, onOutput: onOutput ? (c) => onOutput(index, c) : undefined });
     const step = { agent, model, role, ok: r.ok, output: r.output, error: r.error, durationMs: r.durationMs, verdict: role === 'review' ? verdictOf(r.output) : undefined };
     steps.push(step);
     onStep?.({ phase: 'end', ...step, index: steps.length - 1 });

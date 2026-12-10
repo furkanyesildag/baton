@@ -54,9 +54,14 @@ test('app: numbers jump, enter opens, esc goes back, q quits; actions call the c
   assert.match(screen(), /APPROVED .*Add a pad helper/);
   keys('\r');
   assert.match(screen(), /Home › Runs › Add a pad helper/);
-  keys('4');
+  assert.match(screen(), /APPROVED/);
+  assert.match(screen(), /3 {2}Talk to the team/);
+  keys('5');
   assert.match(screen(), /\+export const pad = 1;/);
   keys('\u001b', '3');
+  assert.match(screen(), /1 {2}lead +lead · claude/);
+  assert.match(screen(), /2 {2}api +member · codex/);
+  keys('\u001b', '4');
   assert.match(screen(), /Team run/);
   assert.doesNotMatch(screen(), /goal: x|```|\|---\|/, 'markdown is rendered, not shown raw');
   keys('\u001b', '\u001b', '\u001b');
