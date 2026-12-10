@@ -15,7 +15,7 @@ Local-first · zero dependencies · MCP server included · MIT
 
 [Quick start](#-quick-start) · [Teams](#-teams-one-lead-any-models) · [Orchestration](#-orchestration-agents-working-together) · [Agent bus](#-the-agent-bus) · [Handoffs](#-handoffs) · [Shared context](#-one-context-every-agent) · [MCP](#-mcp-server) · [Safety](#-safety-model) · [Examples](examples/) · [Spec](spec/HEADAGENT-SPEC.md) · [Website](https://furkanyesildag.github.io/headagent/)
 
-<img src="docs/assets/team-demo.svg" alt="headagent top: live org chart of an AI team. Lead Claude Fable 5.2 assigns tasks to Codex (gpt-5.5), a Gemini sub-team with Antigravity and Claude Haiku, and a Claude Sonnet reviewer; tasks, file leases and messages update live" width="100%">
+<img src="docs/assets/team-demo.svg" alt="headagent top: the org chart of an AI team on the left (lead Claude Fable 5.2, Codex, a Gemini sub-team with Antigravity and Claude Haiku, a Claude Sonnet reviewer), tasks and messages below it, and on the right what the picked agent is doing right now" width="100%">
 
 <sub><code>headagent team --demo</code>: the live dashboard with a mixed-vendor team. This one is <b>simulated</b> (no API calls), so you can try it without installing anything.<br>The same view during a real run is in <a href="#-verified-with-real-agents">Verified with real agents</a>.</sub>
 
@@ -93,9 +93,9 @@ This isn't a mock-up. Each of these was run end to end against the real CLIs: **
 | `headagent relay` plan → implement → review | **approved** in 66 s (the demo at the top) |
 | Claude Code using headagent **over MCP** | joined the bus as `claude` automatically, messaged Codex, created a task for it |
 
-<img src="docs/assets/team-real.svg" alt="headagent top replaying the real team run: Claude Fable 5.2 lead, Sonnet builder, Haiku tester; tasks complete, round 1 review asks for changes, round 2 approves" width="100%">
+<img src="docs/assets/team-real.svg" alt="headagent top replaying a real four-vendor run: Claude Fable 5.2 leads Codex, Antigravity and OpenCode in worktrees, with a Codex auditor" width="100%">
 
-<sub>That team run, replayed with <code>headagent top --replay</code> from its recorded timeline. Every agent here is Claude. Swap any member to <code>codex@…</code>, <code>gemini@…</code>, <code>opencode@…</code> or <code>antigravity</code>.</sub>
+<sub>A real four-vendor run (the earlier one in the table), replayed with <code>headagent top --replay</code> from its recorded timeline: Claude leads Codex, Antigravity and OpenCode, each writer in its own worktree, Codex audits.</sub>
 
 <img src="docs/assets/team-opencode.svg" alt="headagent top replaying the mixed run: Claude Fable 5.2 lead, OpenCode builder and auditor on a local model, Claude Haiku tester" width="100%">
 

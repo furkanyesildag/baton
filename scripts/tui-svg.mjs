@@ -7,7 +7,11 @@
 // The last frame is visible by default, so static renderers (social cards, image previews,
 // LLM vision) show the finished org chart; SMIL-capable viewers play the run.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { demoRun, loadTimeline, renderDashboard } from '../src/tui.js';
+
+const readRunFile = (snap, name) => { try { return readFileSync(join(snap.root, '.headagent', 'runs', snap.run.id, name), 'utf8'); } catch { return null; } };
 
 const args = Object.fromEntries(process.argv.slice(2).map((a, i, all) => (a.startsWith('--') ? [a.slice(2), all[i + 1]?.startsWith('--') || all[i + 1] === undefined ? true : all[i + 1]] : null)).filter(Boolean));
 const COLS = Number(args.cols || 112);
@@ -20,7 +24,7 @@ if (args.demo) {
   const t0 = Date.parse('2026-12-09T10:00:00Z');
   const times = [0, 2, 4, 5, 6, 9, 13, 16, 19, 21, 23, 26, 28, 31, 33, 35, 37, 39, 41, 43, 46, 50, 53, 57];
   frames = times.map((s, i) => ({
-    text: renderDashboard(demo.at(s * 1000), { width: COLS, height: ROWS, color: true, now: t0 + s * 1000, frame: i }),
+    text: renderDashboard(demo.at(s * 1000), { width: COLS, height: ROWS, color: 'truecolor', now: t0 + s * 1000, frame: i, interactive: true, selected: s >= 33 && s < 41 ? 11 : -1 }),
     ms: i === times.length - 1 ? 6000 : Math.max(500, ((times[i + 1] ?? s) - s) * 450),
   }));
 } else if (args.run) {
@@ -30,7 +34,7 @@ if (args.demo) {
   for (let i = 0; i < tl.length; i++) {
     const f = tl[i];
     if (i + 1 < tl.length && tl[i + 1].t - f.t < 40) continue; // transient state, superseded within ms
-    const text = renderDashboard(f.snap, { width: COLS, height: ROWS, color: true, now: f.t, frame: i });
+    const text = renderDashboard(f.snap, { width: COLS, height: ROWS, color: 'truecolor', now: f.t, frame: i, interactive: true, readLog: (n) => readRunFile(f.snap, n) });
     const key = text.replace(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/g, '').replace(/\d+:\d\d/g, '');
     if (key === prev && i !== tl.length - 1) continue;
     prev = key;
@@ -56,7 +60,8 @@ function xterm(n) {
 
 function parseLine(line) {
   const runs = [];
-  let st = { fg: null, bold: false, dim: false, inv: false };
+  const reset = () => ({ fg: null, bg: null, bold: false, dim: false, inv: false });
+  let st = reset();
   let col = 0;
   for (const part of line.split(/(\x1b\[[0-9;]*m)/)) {
     if (!part) continue;
@@ -65,12 +70,17 @@ function parseLine(line) {
       const codes = m[1].split(';').map(Number);
       for (let i = 0; i < codes.length; i++) {
         const c = codes[i];
-        if (c === 0 || Number.isNaN(c)) st = { fg: null, bold: false, dim: false, inv: false };
+        if (c === 0 || Number.isNaN(c)) st = reset();
         else if (c === 1) st = { ...st, bold: true };
         else if (c === 2) st = { ...st, dim: true };
+        else if (c === 22) st = { ...st, bold: false, dim: false };
         else if (c === 7) st = { ...st, inv: true };
+        else if (c === 27) st = { ...st, inv: false };
+        else if (c === 39) st = { ...st, fg: null };
+        else if (c === 49) st = { ...st, bg: null };
         else if (BASIC[c]) st = { ...st, fg: BASIC[c] };
-        else if (c === 38 && codes[i + 1] === 5) { st = { ...st, fg: xterm(codes[i + 2]) }; i += 2; }
+        else if ((c === 38 || c === 48) && codes[i + 1] === 5) { st = { ...st, [c === 38 ? 'fg' : 'bg']: xterm(codes[i + 2]) }; i += 2; }
+        else if ((c === 38 || c === 48) && codes[i + 1] === 2) { st = { ...st, [c === 38 ? 'fg' : 'bg']: `rgb(${codes[i + 2]},${codes[i + 3]},${codes[i + 4]})` }; i += 4; }
       }
       continue;
     }
@@ -82,7 +92,7 @@ function parseLine(line) {
 }
 
 const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const CW = 8.4; const LH = 19; const PADX = 18; const TOP = 44;
+const CW = 8.4; const LH = 17; const PADX = 18; const TOP = 44;
 const W = Math.round(COLS * CW + PADX * 2);
 const H = TOP + ROWS * LH + 16;
 
@@ -91,14 +101,15 @@ function frameSvg(text) {
   text.split('\n').slice(0, ROWS).forEach((line, r) => {
     const y = TOP + r * LH + 13;
     for (const run of parseLine(line)) {
-      if (!run.text.trim() && !run.inv) continue;
       const x = (PADX + run.col * CW).toFixed(1);
+      if (run.bg) out.push(`<rect x="${x}" y="${y - 13}" width="${(run.len * CW + 0.6).toFixed(1)}" height="${LH}" fill="${run.bg}"/>`);
+      if (!run.text.trim() && !run.inv) continue;
       if (run.inv) {
         out.push(`<rect x="${x}" y="${y - 13}" width="${(run.len * CW).toFixed(1)}" height="17" rx="3" fill="${run.fg || '#e2e8f0'}"/>`);
         out.push(`<text x="${x}" y="${y}" fill="#0b1020" font-weight="700" xml:space="preserve">${esc(run.text)}</text>`);
         continue;
       }
-      const attrs = [`x="${x}"`, `y="${y}"`, `fill="${run.fg || '#cbd5e1'}"`];
+      const attrs = [`x="${x}"`, `y="${y}"`, `fill="${run.fg || '#d8dee9'}"`];
       if (run.bold) attrs.push('font-weight="700"');
       if (run.dim) attrs.push('opacity="0.55"');
       out.push(`<text ${attrs.join(' ')} xml:space="preserve">${esc(run.text)}</text>`);
@@ -120,7 +131,7 @@ const groups = frames.map((f, i) => {
 
 process.stdout.write(`<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="headagent top: live org chart of an AI agent team — lead, members, tasks and messages">
 <style>text{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'DejaVu Sans Mono','Liberation Mono',monospace;font-size:14px}</style>
-<rect width="${W}" height="${H}" rx="12" fill="#0b1020"/>
+<rect width="${W}" height="${H}" rx="12" fill="#14171f"/>
 <rect x="0.5" y="0.5" width="${W - 1}" height="${H - 1}" rx="12" fill="none" stroke="#1f2a44"/>
 <circle cx="22" cy="20" r="6" fill="#ff5f57"/><circle cx="42" cy="20" r="6" fill="#febc2e"/><circle cx="62" cy="20" r="6" fill="#28c840"/>
 <text x="${W / 2}" y="25" fill="#64748b" text-anchor="middle" font-size="13">${esc(args.title || (args.demo ? 'headagent team --demo' : 'headagent top --replay'))}</text>

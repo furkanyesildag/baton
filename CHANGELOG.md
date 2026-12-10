@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+- A new look for every screen, on one palette taken from the logo: rounded panels with their titles in the border, status pills, a key bar at the bottom, a highlighted row for your pick, vendor colors that match across screens, 24-bit color where the terminal supports it (256 colors otherwise, none with `NO_COLOR`).
+- The dashboard uses wide terminals: organization, tasks and messages on the left, and on the right a live feed of what the picked agent (or whoever is busy) is doing. The detail view has tabs: Overview (the lead's instructions and the report), Activity, and Diff (the patch each writing task made, recorded for every task in a git repo).
+- The start screen, the lead's questions, `headagent help` and the org chart use the same look.
+
 ### Added
 - You can look inside a run. In `headagent top` (and the live view of `headagent team`), ↑↓ picks an agent or a task and Enter opens it: for a task, the lead's exact instructions, what the agent is doing right now (files read and edited, commands run, its last words), its report and the worktree merge; for an agent, its status, cost and tasks. `b` shows the agreed brief. Activity comes from each CLI's streamed events (Claude Code and Antigravity now run with `stream-json`; Codex `--json`; OpenCode JSON events), saved per task under `.headagent/runs/<run>/`. The `--demo` run has all of this, simulated.
 - A start screen: `headagent` alone in a terminal (or `headagent team` with no goal) asks for the goal, the lead (agent, then model, listed from the CLIs themselves), the members and their roles, an auditor and worktrees, shows the org chart and starts the run. It can save the team as the repo's default.

@@ -3,12 +3,12 @@
 // Without a TTY they fall back to plain numbered input, so they also work in pipes and tests.
 
 import { createInterface } from 'node:readline';
+import { theme } from './theme.js';
 
 const ESC = '\x1b[';
 const tty = (input, out) => Boolean(input?.isTTY && out?.isTTY && input.setRawMode);
-const color = !process.env.NO_COLOR;
-const S = (code) => (s) => (color ? `${ESC}${code}m${s}${ESC}0m` : String(s));
-export const C = { bold: S(1), dim: S(2), cyan: S(36), green: S(32), yellow: S(33), magenta: S(35), red: S(31), inv: S(7) };
+const T = theme(process.env.NO_COLOR ? false : true);
+export const C = { bold: T.bold, dim: T.muted, faint: T.faint, cyan: T.accent, accent: T.accent, green: T.green, yellow: T.yellow, magenta: T.magenta, red: T.red, T };
 
 export class Cancelled extends Error {
   constructor() { super('Cancelled.'); this.cancelled = true; }
@@ -26,7 +26,8 @@ export function input(question, { def = '', inp = process.stdin, out = process.s
 }
 
 export async function confirm(question, { def = true, ...io } = {}) {
-  const a = (await input(`${question} ${C.dim(def ? '[Y/n]' : '[y/N]')} `, { def: def ? 'y' : 'n', ...io })).toLowerCase();
+  const nl = question.startsWith('\n') ? '\n' : '';
+  const a = (await input(`${nl}${C.accent('?')} ${C.bold(question.replace(/^\n/, ''))} ${C.faint(def ? 'Y/n' : 'y/N')} `, { def: def ? 'y' : 'n', ...io })).toLowerCase();
   return ['y', 'yes', 'e', 'evet'].includes(a);
 }
 
@@ -56,7 +57,7 @@ export async function select(title, items, { multi = false, initial = 0, picked 
   if (!items.length) throw new Error(`Nothing to choose for: ${title}`);
   if (!tty(inp, out)) return selectPlain(title, items, { multi, initial, inp, out });
   let state = { index: Math.min(initial, items.length - 1), picked: new Set(picked), multi, count: items.length };
-  const help = multi ? '↑↓ move · space select · a all · Enter confirm' : '↑↓ move · Enter choose';
+  const help = multi ? '↑↓ move · space pick · a all · ⏎ done' : '↑↓ move · ⏎ choose';
   let drawn = 0;
   const rows = Math.max(5, Math.min(12, (out.rows || 24) - 6));
   const draw = () => {
@@ -64,12 +65,15 @@ export async function select(title, items, { multi = false, initial = 0, picked 
     const top = Math.max(0, Math.min(state.index - Math.floor(rows / 2), items.length - rows));
     const view = items.length > rows ? items.slice(top, top + rows) : items;
     const more = items.length > rows ? C.dim(`  ${top > 0 ? '↑ ' : '  '}${items.length - top - view.length > 0 ? '↓ ' : '  '}${items.length} in all`) : '';
-    const lines = [`${C.bold(title)} ${C.dim(help)}`, ...view.map((it, j) => {
+    const width = Math.min(out.columns || 80, 100);
+    const lines = [`${C.bold(title)}  ${C.faint(help)}`, ...view.map((it, j) => {
       const i = items.length > rows ? top + j : j;
       const cur = i === state.index;
-      const box = multi ? (state.picked.has(i) ? C.green('◉') : C.dim('○')) : cur ? C.cyan('❯') : ' ';
-      const label = cur ? C.cyan(it.label) : it.label;
-      return ` ${multi && cur ? C.cyan('❯') : multi ? ' ' : ''}${box} ${label}${it.hint ? `  ${C.dim(it.hint)}` : ''}`;
+      const mark = multi ? (state.picked.has(i) ? C.green('◉') : C.faint('○')) : '';
+      const text = `${cur ? C.accent('❯') : ' '} ${mark ? `${mark} ` : ''}${cur ? C.bold(it.label) : it.label}${it.hint ? `  ${C.dim(it.hint)}` : ''}`;
+      if (!cur || !T.depth) return ` ${text}`;
+      const len = [...text.replace(/\x1b\[[0-9;]*m/g, '')].length;
+      return T.select(` ${text.replace(/\x1b\[0m/g, `\x1b[0m${T.selectOpen}`)}${' '.repeat(Math.max(0, width - len - 2))}`);
     }), ...(more ? [more] : [])];
     out.write(lines.map((l) => `${ESC}2K${l}`).join('\n') + '\n');
     drawn = lines.length;
@@ -83,7 +87,7 @@ export async function select(title, items, { multi = false, initial = 0, picked 
       if (state.done) {
         const chosen = multi ? [...state.picked].sort((a, b) => a - b).map((i) => items[i]) : [items[state.index]];
         if (drawn) out.write(`${ESC}${drawn}A${ESC}J`);
-        out.write(`${C.bold(title)} ${C.green(chosen.map((c) => c.label).join(', '))}\n`);
+        out.write(`${C.bold(title)}  ${C.accent(chosen.map((c) => c.label).join(', '))}\n`);
         return finish(() => resolve(multi ? chosen.map((c) => c.value) : chosen[0].value));
       }
       draw();

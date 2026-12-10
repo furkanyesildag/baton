@@ -94,6 +94,14 @@ export function applyPatch(root, { patch, files }, savePath) {
   }
 }
 
+/** What changed in the working tree since `base` (a snapshot commit), as a binary patch. */
+export function diffSince(root, base) {
+  const now = snapshotCommit(root);
+  const patch = git(root, ['diff', '--binary', '--no-color', '--no-ext-diff', base, now]);
+  const files = git(root, ['diff', '--name-only', base, now]).split('\n').filter(Boolean);
+  return { patch, files };
+}
+
 export function removeWorktree(root, wt) {
   try { git(root, ['worktree', 'remove', '--force', wt.path]); } catch { /* fall back below */ }
   rmSync(wt.path, { recursive: true, force: true });

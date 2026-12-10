@@ -61,27 +61,47 @@ function snap() {
   };
 }
 
-test('dashboard: the picked row is marked and the footer says how to look inside', () => {
+test('dashboard: the picked row is marked, the key bar says how to look inside, wide screens follow the busy agent', () => {
   const s = snap();
   assert.deepEqual(selectables(s), [{ type: 'node', id: 'lead' }, { type: 'node', id: 'api' }, { type: 'task', id: 'T1' }]);
-  const out = stripAnsi(renderDashboard(s, { color: false, selected: 2, interactive: true, width: 110 }));
-  assert.match(out, /❯\S T1 +api/);
-  assert.match(out, /Enter what it was told and what it is doing · b brief/);
+  const out = stripAnsi(renderDashboard(s, { color: false, selected: 2, interactive: true, width: 100 }));
+  assert.match(out, /│▸\S T1 +api/);
+  assert.match(out, /↑↓ select {2}· {2}⏎ open {2}· {2}b brief {2}· {2}q quit/);
+  const logs = { 'T1-api.log': j({ type: 'item.started', item: { type: 'command_execution', command: 'npm test' } }) };
+  const wide = stripAnsi(renderDashboard(s, { color: false, width: 140, height: 30, readLog: (n) => logs[n] || null }));
+  assert.match(wide, /Activity · api/, 'the right column follows whoever is working');
+  assert.match(wide, /\$ npm test/);
+  for (const line of wide.split('\n')) assert.ok([...line].length <= 140);
+  assert.equal(wide.split('\n').length, 30, 'fills the screen exactly');
 });
 
-test('detail views: a task shows the lead\'s instructions and the live activity; a node its tasks; the brief', () => {
+test('detail views: tabs for a task (instructions, live activity, diff), an agent, and the brief', () => {
   const s = snap();
-  const logs = { 'T1-api.log': j({ type: 'item.started', item: { type: 'command_execution', command: 'npm test' } }) };
-  const task = stripAnsi(renderDetail(s, { type: 'task', id: 'T1' }, { color: false, width: 100, height: 40, readLog: (n) => logs[n] || null }));
-  assert.match(task, /T1 {2}Implement wordWrap/);
-  assert.match(task, /INSTRUCTIONS {2}what lead told api\n {2}Write src\/wrap\.js with wordWrap/);
-  assert.match(task, /ACTIVITY {2}live — what the agent is doing\n {2}\$ npm test/);
-  const node = stripAnsi(renderDetail(s, { type: 'node', id: 'api' }, { color: false, width: 100, height: 40, readLog: (n) => logs[n] || null }));
+  s.run.tasks[0].patch = 'T1.patch';
+  const files = {
+    'T1-api.log': j({ type: 'item.started', item: { type: 'command_execution', command: 'npm test' } }),
+    'T1.patch': 'diff --git a/src/wrap.js b/src/wrap.js\n+export const wordWrap = () => {};\n',
+  };
+  const readLog = (n) => files[n] || null;
+  const sel = { type: 'task', id: 'T1' };
+  const overview = stripAnsi(renderDetail(s, sel, { color: false, width: 100, height: 30, readLog }));
+  assert.match(overview, /T1 {2}Implement wordWrap/);
+  assert.match(overview, /▍Overview {4}Activity {4}Diff/);
+  assert.match(overview, /Instructions {2}what lead told api *│\n│ Write src\/wrap\.js with wordWrap/);
+  assert.match(stripAnsi(renderDetail(s, sel, { color: false, width: 100, height: 30, readLog, tab: 1 })), /\$ npm test/);
+  const diff = stripAnsi(renderDetail(s, sel, { color: false, width: 100, height: 30, readLog, tab: 2 }));
+  assert.match(diff, /src\/wrap\.js/);
+  assert.match(diff, /\+export const wordWrap/);
+  const node = stripAnsi(renderDetail(s, { type: 'node', id: 'api' }, { color: false, width: 100, height: 30, readLog }));
   assert.match(node, /api {2}Codex CLI · gpt-6-luna/);
-  assert.match(node, /TASKS\n.*T1 Implement wordWrap/);
+  assert.match(node, /Tasks[\s\S]*T1 Implement wordWrap/);
   const brief = stripAnsi(renderDetail(s, null, { color: false, width: 100, height: 20, view: 'brief' }));
-  assert.match(brief, /wordWrap\(text, width\) keeps long words/);
-  assert.match(stripAnsi(renderDetail(s, { type: 'node', id: 'lead' }, { color: false, readLog: () => null })), /\(nothing yet\)/);
+  assert.match(brief, /☐ wordWrap\(text, width\) keeps long words/);
+  assert.match(stripAnsi(renderDetail(s, { type: 'node', id: 'lead' }, { color: false, tab: 1, readLog: () => null })), /\(nothing yet\)/);
+  let k = dashKey({ view: 'detail', selected: 2, scroll: 0, tab: 0 }, '\t', 3, 3);
+  assert.equal(k.tab, 1);
+  k = dashKey(k, '\u001b[D', 3, 3);
+  assert.equal(k.tab, 0);
 });
 
 test('runTeam records each task\'s instructions, result and a raw output log', async () => {

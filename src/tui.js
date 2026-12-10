@@ -11,35 +11,11 @@ import { latestRun, listAgents, listLeases, readLog, readState, timelinePath } f
 import { readText } from './util/fs.js';
 import { join } from 'node:path';
 import { activityOf } from './runners.js';
+import { box, columns, cut, keyBar, pad, padLeft, PALETTE, stripAnsi, theme, vlen } from './theme.js';
 
 const ESC = '\x1b[';
 const SPIN = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏';
-const VENDOR = { claude: '38;5;209', codex: '38;5;114', gemini: '38;5;75', antigravity: '38;5;141', opencode: '38;5;180' };
-
-export const stripAnsi = (s) => String(s).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
-const vlen = (s) => [...stripAnsi(s)].length;
-
-function cut(s, w) {
-  if (w <= 0) return '';
-  if (vlen(s) <= w) return s;
-  // Cut by visible chars, keep escape codes intact.
-  let out = ''; let n = 0;
-  const styled = String(s).includes('\x1b[');
-  for (const part of String(s).split(/(\x1b\[[0-9;?]*[A-Za-z])/)) {
-    if (part.startsWith('\x1b[')) { out += part; continue; }
-    for (const ch of part) { if (n >= w - 1) return `${out}…${styled ? `${ESC}0m` : ''}`; out += ch; n++; }
-  }
-  return out;
-}
-const pad = (s, w) => { const c = cut(s, w); return c + ' '.repeat(Math.max(0, w - vlen(c))); };
-
-function painter(color) {
-  const p = (code) => (s) => (color ? `${ESC}${code}m${s}${ESC}0m` : String(s));
-  return {
-    bold: p(1), dim: p(2), green: p(32), yellow: p(33), red: p(31), cyan: p(36), magenta: p(35), inv: p('7'),
-    vendor: (agent, s) => (color ? `${ESC}${VENDOR[agent] || '38;5;250'}m${s}${ESC}0m` : String(s)),
-  };
-}
+export { stripAnsi };
 
 export function fmtDuration(ms) {
   if (!Number.isFinite(ms) || ms < 0) return '';
@@ -49,161 +25,53 @@ export function fmtDuration(ms) {
 }
 
 const money = (n) => (n ? `$${n < 10 ? n.toFixed(2) : n.toFixed(1)}` : '');
+const tok = (n) => (n ? `${n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`} tok` : '');
+const themeFor = (color) => theme(color === false ? false : color === 'truecolor' || color === '256' ? color : true);
 
-function statusCell(n, P, now, frame) {
+function statusCell(n, T, now, frame) {
   const since = n.since ? fmtDuration(now - Date.parse(n.since)) : '';
   switch (n.status) {
-    case 'planning': return P.magenta(`◆ planning ${since}`);
-    case 'reviewing': return P.magenta(`◆ reviewing ${since}`);
-    case 'supervising': return P.cyan('◇ supervising');
-    case 'working': return P.yellow(`${SPIN[frame % SPIN.length]} working ${since}`);
-    case 'waiting': return P.dim('○ waiting');
-    case 'done': return P.green('✓ done');
-    case 'failed': return P.red('✗ failed');
-    default: return P.dim('· idle');
+    case 'planning': return T.magenta(`◆ planning ${since}`);
+    case 'reviewing': return T.magenta(`◆ reviewing ${since}`);
+    case 'supervising': return T.cyan('◇ supervising');
+    case 'working': return T.yellow(`${SPIN[frame % SPIN.length]} working ${since}`);
+    case 'waiting': return T.muted('○ waiting');
+    case 'done': return T.green('✓ done');
+    case 'failed': return T.red('✗ failed');
+    default: return T.faint('· idle');
   }
 }
 
 const RUN_STATUS = {
-  planning: ['magenta', '◆ planning'], running: ['yellow', '● running'], supervising: ['yellow', '● running'],
-  reviewing: ['magenta', '◆ reviewing'], approved: ['green', '✓ approved'], done: ['green', '✓ done'],
-  'changes-requested': ['yellow', '! changes requested'], failed: ['red', '✗ failed'],
-  auditing: ['magenta', '◎ auditing'], 'audit-rejected': ['red', '✗ auditor rejected'],
+  planning: ['magenta', 'PLANNING'], running: ['yellow', 'RUNNING'], supervising: ['yellow', 'RUNNING'],
+  reviewing: ['magenta', 'REVIEWING'], approved: ['green', 'APPROVED'], done: ['green', 'DONE'],
+  'changes-requested': ['yellow', 'CHANGES REQUESTED'], failed: ['red', 'FAILED'],
+  auditing: ['magenta', 'AUDITING'], 'audit-rejected': ['red', 'AUDIT REJECTED'],
 };
 
-function msgLine(m, P, nodes) {
-  const who = (name) => P.vendor(nodes?.[name]?.agent, name);
+const ICON = (T, frame) => ({ done: T.green('✓'), failed: T.red('✗'), skipped: T.red('–'), running: T.yellow(SPIN[frame % SPIN.length]), waiting: T.muted('○') });
+
+function msgText(m) {
   let first = String(m.text || '').split('\n')[0];
-  if (m.kind === 'result') {
-    // "T1 done by builder: <title>\n\n<report>" → "T1 done: <first line of the report>"
-    const body = String(m.text).split('\n').slice(1).map((l) => l.replace(/^\s*#{1,6}\s+/, '').replace(/[*`]/g, '').trim()).find((l) => l && !/^[-_=]{3,}$/.test(l));
-    const head = first.match(/^(T\d+ \w+)/)?.[1];
-    if (head && body) first = `${head}: ${body}`;
-  }
-  if (m.kind === 'review' || m.kind === 'audit') {
-    const body = String(m.text).split('\n').slice(1).map((l) => l.replace(/^\s*#{1,6}\s+/, '').replace(/[*`]/g, '').trim()).find((l) => l && !/^VERDICT:/i.test(l) && !/^[-_=]{3,}$/.test(l));
-    if (body) first = `${first} — ${body}`;
-  }
+  const body = () => String(m.text).split('\n').slice(1).map((l) => l.replace(/^\s*#{1,6}\s+/, '').replace(/[*`]/g, '').trim()).find((l) => l && !/^VERDICT:/i.test(l) && !/^[-_=]{3,}$/.test(l));
+  if (m.kind === 'result') { const head = first.match(/^(T\d+ \w+)/)?.[1]; const b = body(); if (head && b) first = `${head}: ${b}`; }
+  if (m.kind === 'review' || m.kind === 'audit') { const b = body(); if (b) first = `${first} — ${b}`; }
   if (m.kind === 'plan' && first.endsWith(':')) first = `${first} ${String(m.text).split('\n').slice(1).filter(Boolean).map((l) => l.replace(/^\S+ → /, '→ ')).join(' · ')}`;
   if (m.kind === 'task') first = first.replace(/^New task /, '').replace(/ \(for [^)]+\)$/, '');
-  const to = m.to === '*' || m.to === 'all' ? P.dim('all') : who(m.to);
+  return first;
+}
+
+function msgLine(m, T, nodes, width) {
+  const who = (name) => T.vendor(nodes?.[name]?.agent, name);
+  const to = m.to === '*' || m.to === 'all' ? T.muted('all') : who(m.to);
   const kind = {
-    task: P.cyan('assign'), result: m.data?.status === 'failed' || /FAILED/.test(first) ? P.red('result') : P.green('result'),
-    plan: P.magenta('plan'), review: P.magenta('review'), audit: P.magenta('audit'), lease: P.yellow('lease'), status: P.dim('status'), message: P.bold('msg'),
-  }[m.kind] || P.dim(m.kind || 'msg');
+    task: T.cyan('assign'), result: m.data?.status === 'failed' || /FAILED/.test(m.text) ? T.red('result') : T.green('result'),
+    plan: T.magenta('plan'), review: T.magenta('review'), audit: T.magenta('audit'), lease: T.yellow('lease'), status: T.muted('status'), message: T.bold('msg'),
+  }[m.kind] || T.muted(m.kind || 'msg');
   const t = new Date(m.ts).toLocaleTimeString([], { hour12: false });
-  return `${P.dim(t)}  ${pad(`${who(m.from)} ${P.dim('→')} ${to}`, 22)} ${pad(kind, 7)} ${first}`;
+  const route = pad(`${who(m.from)} ${T.faint('→')} ${to}`, width > 70 ? 22 : 16);
+  return `${width > 70 ? `${T.faint(t)}  ` : ''}${route} ${pad(kind, 7)} ${msgText(m)}`;
 }
-
-/**
- * Render one frame.
- * @param {{run?, agents?, tasks?, messages?, leases?, demo?, source?}} snap
- */
-export function renderDashboard(snap, { width = 100, height = 34, color = true, now = Date.now(), frame = 0, selected = -1, interactive = false } = {}) {
-  const sel = selected >= 0 ? selectables(snap)[selected] : null;
-  const mark = (line, on) => (on ? `${painter(color).cyan('❯')}${line.slice(1)}` : line);
-  const W = Math.max(60, width);
-  const P = painter(color);
-  const run = snap.run;
-  const lines = [];
-  const rule = P.dim('─'.repeat(W));
-  const section = (title, extra = '') => lines.push(`${P.bold(title)}${extra ? `  ${extra}` : ''}`);
-
-  // ---- header
-  const title = `${P.bold(P.cyan(' headagent'))} ${P.dim('▸')} ${run ? P.bold('team') : P.bold('top')}${snap.demo ? ` ${P.inv(' SIMULATED ')}` : ''}${snap.source ? ` ${P.dim(snap.source)}` : ''}`;
-  let right = '';
-  if (run) {
-    const leadNode = Object.values(run.nodes || {}).find((n) => n.depth === 0 && !n.auditor);
-    const live = !run.ended && (run.status === 'auditing' ? 'auditing' : leadNode && { planning: 'planning', supervising: 'running', reviewing: 'reviewing' }[leadNode.status]);
-    const [col, label] = RUN_STATUS[live || run.status] || ['dim', run.status];
-    const end = run.ended ? Date.parse(run.ended) : now;
-    const audit = run.audit ? (run.audit.status === 'APPROVE' ? P.green('audited ✓') : run.audit.status === 'CHANGES' ? P.yellow(`audit ✗${run.audit.round > 1 ? ` ×${run.audit.round}` : ''}`) : run.audit.status === 'reviewing' ? P.magenta('auditing') : P.dim('audit pending')) : '';
-    right = [P[col](label), audit, run.worktrees ? P.dim('worktrees') : '', run.rounds > 1 ? `round ${run.round}/${run.rounds}` : '', fmtDuration(end - Date.parse(run.started)), money(run.costUsd)].filter(Boolean).join(P.dim(' · '));
-  } else right = P.dim(new Date(now).toLocaleTimeString([], { hour12: false }));
-  const goal = run ? `  ${P.dim('“')}${run.goal}${P.dim('”')}` : '';
-  const leftW = W - vlen(right) - 1;
-  lines.push(pad(title + cut(goal, Math.max(0, leftW - vlen(title))), leftW) + ' ' + right);
-  lines.push(rule);
-
-  // ---- org chart
-  if (run) {
-    const order = run.order || Object.keys(run.nodes || {});
-    const nameW = Math.min(26, Math.max(14, ...order.map((k) => run.nodes[k].prefix.length + k.length + 5)));
-    const labelW = Math.min(34, Math.max(18, ...order.map((k) => run.nodes[k].label.length + 2)));
-    const statW = 17;
-    const costW = 8;
-    const nowW = Math.max(10, W - nameW - labelW - statW - costW - 2);
-    section('ORGANIZATION', P.dim(`${order.length} agents · ${new Set(order.map((k) => run.nodes[k].agent)).size} vendor(s)`));
-    for (const k of order) {
-      const n = run.nodes[k];
-      const branch = n.auditor ? P.magenta('◎ ') : n.depth === 0 ? P.yellow('★ ') : P.dim(`${n.prefix}${n.last ? '└─ ' : '├─ '}`);
-      const name = n.depth === 0 || (run.nodes[k] && order.some((o) => run.nodes[o].parent === k)) ? P.bold(k) : k;
-      const label = P.vendor(n.agent, n.label);
-      const task = n.task ? (n.status === 'working' || n.status === 'waiting' || n.depth === 0 ? n.task : P.dim(n.task)) : '';
-      const cost = n.costUsd ? P.dim(money(n.costUsd)) : n.tokens ? P.dim(`${Math.round(n.tokens / 1000)}k tok`) : '';
-      lines.push(mark(` ${pad(branch + name, nameW)}${pad(label, labelW)}${pad(statusCell(n, P, now, frame), statW)}${pad(task, nowW)} ${pad(cost, costW - 1)}`, sel?.type === 'node' && sel.id === k));
-    }
-    lines.push('');
-  } else {
-    const agents = snap.agents || [];
-    section('AGENTS ON THE BUS', P.dim(`${agents.filter((a) => a.online).length} online`));
-    if (!agents.length) lines.push(P.dim('  nobody yet — start a team with `headagent team "<goal>"`, or connect agents with `headagent setup`'));
-    for (const a of agents.slice(0, 8)) {
-      lines.push(`  ${a.online ? P.green('●') : P.dim('○')} ${pad(P.vendor(a.name, a.name), 16)} ${P.dim(`last seen ${fmtDuration(now - Date.parse(a.lastSeen))} ago${a.client ? ` · ${a.client}` : ''}`)}`);
-    }
-    lines.push('');
-  }
-
-  // ---- tasks
-  const tasks = run ? run.tasks || [] : (snap.tasks || []).map((t) => ({ ...t, assignee: t.claimedBy || t.assignee || 'anyone', status: { open: 'waiting', claimed: 'running' }[t.status] || t.status }));
-  if (tasks.length) {
-    const done = tasks.filter((t) => t.status === 'done').length;
-    const failed = tasks.filter((t) => ['failed', 'skipped'].includes(t.status)).length;
-    const active = tasks.filter((t) => t.status === 'running').length;
-    const barW = Math.min(24, Math.max(10, Math.floor(W / 5)));
-    const fill = Math.round((done / tasks.length) * barW);
-    const failFill = Math.round((failed / tasks.length) * barW);
-    const bar = P.green('█'.repeat(fill)) + P.red('█'.repeat(Math.min(failFill, barW - fill))) + P.dim('░'.repeat(Math.max(0, barW - fill - failFill)));
-    section('TASKS', `${bar} ${done}/${tasks.length} done${active ? P.dim(` · ${active} running`) : ''}${failed ? P.red(` · ${failed} failed`) : ''}`);
-    const icon = { done: P.green('✓'), failed: P.red('✗'), skipped: P.red('–'), running: P.yellow(SPIN[frame % SPIN.length]), waiting: P.dim('○') };
-    const maxTasks = Math.max(3, Math.min(tasks.length, height - lines.length - 9));
-    let shown = tasks.length > maxTasks ? [...tasks.filter((t) => t.status === 'running'), ...tasks.filter((t) => t.status !== 'running')].slice(0, maxTasks) : tasks;
-    if (sel?.type === 'task' && !shown.some((t) => t.id === sel.id)) shown = [...shown.slice(0, -1), tasks.find((t) => t.id === sel.id)].filter(Boolean);
-    for (const t of shown) {
-      const who = P.vendor(run?.nodes?.[t.assignee]?.agent, t.assignee);
-      const time = t.durationMs ? P.dim(fmtDuration(t.durationMs)) : t.status === 'running' && t.startedAt ? P.yellow(fmtDuration(now - Date.parse(t.startedAt))) : '';
-      const deps = t.status === 'waiting' && t.dependsOn?.length ? P.dim(` (after ${t.dependsOn.join(', ')})`) : '';
-      const mode = t.mode === 'read' ? P.dim(' read') : '';
-      lines.push(mark(` ${icon[t.status] || P.dim('·')} ${pad(P.bold(t.id), 5)}${pad(who, 13)}${pad(`${t.title}${deps}${mode}`, W - 30)} ${pad(time, 8)}`, sel?.type === 'task' && sel.id === t.id));
-    }
-    if (shown.length < tasks.length) lines.push(P.dim(`   … ${tasks.length - shown.length} more`));
-    lines.push('');
-  }
-
-  // ---- leases
-  const leases = snap.leases || [];
-  if (leases.length) {
-    section('FILE LEASES');
-    lines.push(' ' + cut(leases.map((l) => `${P.yellow(l.path)} ${P.dim('←')} ${P.vendor(run?.nodes?.[l.agent]?.agent || l.agent, l.agent)}`).join(P.dim('   ')), W - 1));
-    lines.push('');
-  }
-
-  // ---- messages
-  const room = Math.max(3, height - lines.length - 3);
-  const msgs = (snap.messages || []).filter((m) => !(m.kind === 'status' && / claimed T\d+/.test(m.text))).slice(-room);
-  section('MESSAGES', P.dim('the team bus — every agent reads and writes it'));
-  if (!msgs.length) lines.push(P.dim('  (quiet)'));
-  for (const m of msgs) lines.push(' ' + cut(msgLine(m, P, run?.nodes), W - 1));
-
-  lines.push(rule);
-  const foot = run?.ended
-    ? `${run.status === 'approved' ? P.green(run.audit?.status === 'APPROVE' ? 'Lead approved the result, and the independent auditor agreed.' : 'Lead approved the result.') : run.status === 'audit-rejected' ? P.red('The independent auditor rejected the result — see its findings in the report.') : `Run ${run.status}.`}  ${P.dim('Report in .headagent/runs/ · q to quit')}`
-    : P.dim('q quit · headagent log -f for full messages · headagent tasks for results');
-  lines.push(cut(interactive && run ? `${P.dim('↑↓ pick an agent or task · Enter what it was told and what it is doing')}${run.brief ? P.dim(' · b brief') : ''}${P.dim(' · q quit')}${run.ended ? `  ${foot}` : ''}` : foot, W));
-  return lines.map((l) => cut(l, W)).join('\n');
-}
-
-// ------------------------------------------------------------------ snapshots
 
 /** Rows you can pick in the dashboard: the org chart's agents, then the tasks. */
 export function selectables(snap) {
@@ -212,9 +80,185 @@ export function selectables(snap) {
   return [...(run.order || Object.keys(run.nodes || {})).map((id) => ({ type: 'node', id })), ...(run.tasks || []).map((t) => ({ type: 'task', id: t.id }))];
 }
 
+/** What the activity panel follows: your pick, else whoever is busy right now, else the lead. */
+function focusOf(snap, sel) {
+  if (sel) return sel;
+  const run = snap.run;
+  if (!run) return null;
+  const busy = Object.values(run.nodes || {}).filter((n) => ['working', 'planning', 'reviewing'].includes(n.status)).sort((a, b) => Date.parse(b.since || 0) - Date.parse(a.since || 0))[0];
+  if (busy) return { type: 'node', id: busy.name };
+  const lead = Object.values(run.nodes || {}).find((n) => n.depth === 0 && !n.auditor);
+  return lead ? { type: 'node', id: lead.name } : null;
+}
+
+function stepsFor(snap, agent, logName, readLog) {
+  if (!logName) return [];
+  if (snap.steps) return snap.steps[logName] || [];
+  const raw = readLog(logName);
+  if (!raw?.trim()) return [];
+  const steps = activityOf(agent, raw);
+  return steps.length ? steps : null; // null: output so far, but nothing step-by-step (the CLI reports at the end)
+}
+
+const stepStyle = (T, st) => (st.startsWith('$') ? T.yellow(st) : /^(edit|create|delete) /.test(st) ? T.green(st) : st.startsWith('›') ? T.muted(st) : st);
+
+/**
+ * Render one frame of the dashboard.
+ * @param {{run?, agents?, tasks?, messages?, leases?, demo?, source?, steps?}} snap
+ */
+export function renderDashboard(snap, { width = 100, height = 34, color = true, now = Date.now(), frame = 0, selected = -1, interactive = false, readLog = () => null } = {}) {
+  const W = Math.max(60, width);
+  const H = Math.max(18, height);
+  const T = themeFor(color);
+  const run = snap.run;
+  const sel = selected >= 0 ? selectables(snap)[selected] : null;
+
+  // ---- header: brand, what it is, the goal · status pill, audit, time, cost
+  const brand = `${T.depth ? T.pill('headagent') : 'headagent'}${T.muted(' ▸ ')}${T.bold(run ? 'team' : 'top')}${snap.demo ? ` ${T.pill('SIMULATED', PALETTE.muted)}` : ''}${snap.source ? ` ${T.muted(snap.source)}` : ''}`;
+  let right = '';
+  if (run) {
+    const leadNode = Object.values(run.nodes || {}).find((n) => n.depth === 0 && !n.auditor);
+    const live = !run.ended && (run.status === 'auditing' ? 'auditing' : leadNode && { planning: 'planning', supervising: 'running', reviewing: 'reviewing' }[leadNode.status]);
+    const [col, label] = RUN_STATUS[live || run.status] || ['muted', String(run.status || '').toUpperCase()];
+    const end = run.ended ? Date.parse(run.ended) : now;
+    const audit = run.audit ? (run.audit.status === 'APPROVE' ? T.green('audited ✓') : run.audit.status === 'CHANGES' ? T.yellow(`audit ✗${run.audit.round > 1 ? ` ×${run.audit.round}` : ''}`) : run.audit.status === 'reviewing' ? T.magenta('auditing') : T.muted('audit pending')) : '';
+    right = [T.pill(label, PALETTE[col] || PALETTE.muted), audit, run.worktrees ? T.muted('worktrees') : '', run.rounds > 1 ? T.muted(`round ${run.round}/${run.rounds}`) : '', T.muted(fmtDuration(end - Date.parse(run.started))), money(run.costUsd) ? T.bold(money(run.costUsd)) : ''].filter(Boolean).join(T.faint(' · '));
+  } else right = T.muted(new Date(now).toLocaleTimeString([], { hour12: false }));
+  const goal = run ? `  ${T.muted('“')}${run.goal}${T.muted('”')}` : '';
+  const leftW = W - vlen(right) - 1;
+  const header = pad(brand + cut(goal, Math.max(0, leftW - vlen(brand))), leftW) + ' ' + right;
+
+  const bodyH = H - 2;
+  const wide = Boolean(run) && W >= 112;
+  const LW = wide ? Math.floor(W * 0.58) : W;
+  const RW = W - LW - 1;
+  const left = [];
+  const rightCol = [];
+
+  // ---- organization
+  if (run) {
+    const order = run.order || Object.keys(run.nodes || {});
+    const IW = LW - 4;
+    const nameW = Math.min(24, Math.max(12, ...order.map((k) => run.nodes[k].prefix.length + k.length + 4)));
+    const labelW = Math.min(32, Math.max(16, ...order.map((k) => run.nodes[k].label.length + 1)));
+    const statW = 16;
+    const costW = 8;
+    const taskW = IW - nameW - labelW - statW - costW;
+    const rows = order.map((k) => {
+      const n = run.nodes[k];
+      const branch = n.auditor ? T.magenta('◎ ') : n.depth === 0 ? T.accent('★ ') : T.faint(`${n.prefix}${n.last ? '└─ ' : '├─ '}`);
+      const name = n.depth === 0 || order.some((o) => run.nodes[o].parent === k) ? T.bold(k) : k;
+      const task = taskW >= 8 && n.task ? (n.status === 'working' || n.status === 'waiting' || n.depth === 0 ? n.task : T.muted(n.task)) : '';
+      const cost = n.costUsd ? T.muted(money(n.costUsd)) : n.tokens ? T.faint(tok(n.tokens)) : '';
+      return `${pad(branch + name, nameW - 1)} ${pad(T.vendor(n.agent, n.label), labelW - 1)} ${pad(statusCell(n, T, now, frame), statW - 1)} ${taskW >= 8 ? `${pad(task, taskW - 1)} ` : ''}${padLeft(cost, costW)}`;
+    });
+    const vendors = new Set(order.map((k) => run.nodes[k].agent)).size;
+    const selRow = sel?.type === 'node' ? order.indexOf(sel.id) : -1;
+    left.push(...box(T, { title: T.bold('Organization'), right: T.muted(`${order.length} agents · ${vendors} vendor${vendors === 1 ? '' : 's'}`), lines: rows, width: LW, selectRow: selRow, active: selRow >= 0 }));
+  } else {
+    const agents = snap.agents || [];
+    const rows = agents.length
+      ? agents.slice(0, 8).map((a) => `${a.online ? T.green('●') : T.faint('○')} ${pad(T.vendor(a.name, a.name), 16)} ${T.muted(`last seen ${fmtDuration(now - Date.parse(a.lastSeen))} ago${a.client ? ` · ${a.client}` : ''}`)}`)
+      : [T.muted('Nobody yet. Start a team with `headagent`, or connect agents with `headagent setup`.')];
+    left.push(...box(T, { title: T.bold('Agents on the bus'), right: T.muted(`${agents.filter((a) => a.online).length} online`), lines: rows, width: W }));
+  }
+
+  // ---- tasks
+  const tasks = run ? run.tasks || [] : (snap.tasks || []).map((t) => ({ ...t, assignee: t.claimedBy || t.assignee || 'anyone', status: { open: 'waiting', claimed: 'running' }[t.status] || t.status }));
+  const messagesRoom = Math.max(5, Math.floor((bodyH - left.length) * 0.4));
+  if (tasks.length) {
+    const done = tasks.filter((t) => t.status === 'done').length;
+    const failed = tasks.filter((t) => ['failed', 'skipped'].includes(t.status)).length;
+    const active = tasks.filter((t) => t.status === 'running').length;
+    const barW = 14;
+    const fill = Math.round((done / tasks.length) * barW);
+    const failFill = Math.min(barW - fill, Math.round((failed / tasks.length) * barW));
+    const bar = T.green('━'.repeat(fill)) + T.red('━'.repeat(failFill)) + T.faint('━'.repeat(Math.max(0, barW - fill - failFill)));
+    const avail = Math.max(3, bodyH - left.length - messagesRoom - 2 - (snap.leases?.length ? 3 : 0));
+    let shown = tasks.length > avail ? [...tasks.filter((t) => t.status === 'running'), ...tasks.filter((t) => t.status !== 'running')].slice(0, avail - 1) : tasks;
+    if (sel?.type === 'task' && !shown.some((t) => t.id === sel.id)) shown = [...shown.slice(0, -1), tasks.find((t) => t.id === sel.id)].filter(Boolean);
+    const IW = LW - 4;
+    const icon = ICON(T, frame);
+    const rows = shown.map((t) => {
+      const who = T.vendor(run?.nodes?.[t.assignee]?.agent, t.assignee);
+      const time = t.durationMs ? T.muted(fmtDuration(t.durationMs)) : t.status === 'running' && t.startedAt ? T.yellow(fmtDuration(now - Date.parse(t.startedAt))) : '';
+      const deps = t.status === 'waiting' && t.dependsOn?.length ? T.faint(` after ${t.dependsOn.join(', ')}`) : '';
+      const mode = t.mode === 'read' ? T.faint(' · read') : '';
+      return `${icon[t.status] || T.faint('·')} ${pad(T.bold(t.id), 5)}${pad(who, 11)} ${pad(`${t.status === 'done' ? T.muted(t.title) : t.title}${mode}${deps}`, IW - 28)} ${padLeft(time, 7)}`;
+    });
+    if (shown.length < tasks.length) rows.push(T.faint(`… ${tasks.length - shown.length} more`));
+    const selRow = sel?.type === 'task' ? shown.findIndex((t) => t.id === sel.id) : -1;
+    left.push(...box(T, { title: `${T.bold('Tasks')}  ${bar} ${T.muted(`${done}/${tasks.length} done`)}${active ? T.yellow(` · ${active} running`) : ''}${failed ? T.red(` · ${failed} failed`) : ''}`, lines: rows, width: LW, selectRow: selRow, active: selRow >= 0 }));
+  }
+
+  else if (wide) left.push(...box(T, { title: T.bold('Tasks'), lines: [T.faint(run?.ended ? '(no tasks)' : 'waiting for the lead\'s plan…')], width: LW }));
+
+  // ---- file leases
+  const leases = snap.leases || [];
+  if (leases.length) left.push(...box(T, { title: T.bold('File leases'), lines: [leases.map((l) => `${T.yellow(l.path)} ${T.faint('←')} ${T.vendor(run?.nodes?.[l.agent]?.agent || l.agent, l.agent)}`).join(T.faint('   '))], width: LW }));
+
+  // ---- activity (wide only): what the focused agent is doing
+  const msgs = (snap.messages || []).filter((m) => !(m.kind === 'status' && / claimed T\d+/.test(m.text)));
+  if (wide) {
+    const focus = focusOf(snap, sel);
+    const actH = bodyH; // the live activity runs down the whole right side
+    const IW = RW - 4;
+    let title = T.bold('Activity');
+    let sub = '';
+    const lines = [];
+    if (focus?.type === 'node' && run.nodes[focus.id]) {
+      const n = run.nodes[focus.id];
+      title = `${T.bold('Activity')} ${T.faint('·')} ${T.vendor(n.agent, focus.id)}`;
+      sub = statusCell(n, T, now, frame);
+      if (n.task) lines.push(T.muted(cut(n.task, IW)));
+      const st = stepsFor(snap, n.agent, n.log, readLog);
+      if (st === null) lines.push(T.faint('(this CLI reports only when it finishes)'));
+      else if (!st.length) lines.push(T.faint(n.status === 'idle' || n.status === 'waiting' ? '(not started)' : '(nothing yet)'));
+      else lines.push(...st.slice(-(actH - 3 - lines.length)).map((s) => stepStyle(T, s)));
+      if (['working', 'planning', 'reviewing'].includes(n.status)) lines.push(T.yellow(SPIN[frame % SPIN.length]));
+    } else if (focus?.type === 'task') {
+      const t = (run.tasks || []).find((x) => x.id === focus.id);
+      if (t) {
+        const n = run.nodes[t.assignee] || {};
+        title = `${T.bold('Activity')} ${T.faint('·')} ${T.bold(t.id)} ${T.vendor(n.agent, t.assignee)}`;
+        sub = (ICON(T, frame)[t.status] || '') + ' ' + T.muted(t.status);
+        if (t.prompt) lines.push(...wrapText(t.prompt, IW, '').slice(0, 2).map((l) => T.muted(l)), T.faint('─'.repeat(Math.min(IW, 30))));
+        const st = stepsFor(snap, n.agent, t.log, readLog);
+        if (st === null) lines.push(T.faint('(this CLI reports only when it finishes)'));
+        else if (!st.length) lines.push(T.faint(t.status === 'waiting' ? '(waiting for its turn)' : '(nothing yet)'));
+        else lines.push(...st.slice(-(actH - 3 - lines.length)).map((s) => stepStyle(T, s)));
+        if (t.status === 'running') lines.push(T.yellow(SPIN[frame % SPIN.length]));
+      }
+    }
+    rightCol.push(...box(T, { title, right: sub, lines, width: RW, height: actH, active: Boolean(sel) }));
+    const mH = Math.max(4, bodyH - left.length);
+    const shownMsgs = msgs.slice(-(mH - 2));
+    left.push(...box(T, { title: T.bold('Messages'), right: T.muted('the team bus'), lines: shownMsgs.length ? shownMsgs.map((m) => msgLine(m, T, run?.nodes, LW - 4)) : [T.faint('(quiet)')], width: LW, height: mH }));
+  } else {
+    const mH = Math.max(4, bodyH - left.length);
+    const shownMsgs = msgs.slice(-(mH - 2));
+    left.push(...box(T, { title: T.bold('Messages'), right: T.muted('the team bus — every agent reads and writes it'), lines: shownMsgs.length ? shownMsgs.map((m) => msgLine(m, T, run?.nodes, W - 4)) : [T.faint('(quiet)')], width: W, height: mH }));
+  }
+
+  // pad the left column to the body height so the key bar sits at the bottom
+  const body = wide ? columns(left, rightCol, LW) : left;
+  while (body.length < bodyH) body.push('');
+
+  // ---- key bar
+  const endMsg = run?.ended
+    ? run.status === 'approved' ? T.green(run.audit?.status === 'APPROVE' ? 'Lead approved the result, and the auditor agreed.' : 'Lead approved the result.')
+      : run.status === 'audit-rejected' ? T.red('The auditor rejected the result: see the report.') : T.yellow(`Run ${run.status}.`)
+    : '';
+  const keys = interactive && run
+    ? [['↑↓', 'select'], ['⏎', 'open'], ...(run.brief ? [['b', 'brief']] : []), ['q', 'quit']]
+    : [['q', 'quit'], ...(run ? [] : [['headagent', 'start a team']])];
+  const bar = keyBar(T, keys, endMsg || (run ? T.faint(run.ended ? 'report in .headagent/runs/' : 'headagent log -f for every message') : ''), W);
+  return [header, ...body.slice(0, bodyH), bar].map((l) => cut(l, W)).join('\n');
+}
+
 /** Keys in the live dashboard → next view state. Pure, for tests. */
-export function dashKey(state, key, count) {
-  const s = { ...state };
+export function dashKey(state, key, count, tabs = 1) {
+  const s = { tab: 0, ...state };
   const up = key === '\u001b[A' || key === 'k';
   const down = key === '\u001b[B' || key === 'j';
   if (key === 'q' || key === '\u0003') return { ...s, quit: true };
@@ -223,12 +267,14 @@ export function dashKey(state, key, count) {
     if (!count) return s;
     if (up) s.selected = s.selected <= 0 ? count - 1 : s.selected - 1;
     else if (down) s.selected = s.selected < 0 || s.selected >= count - 1 ? 0 : s.selected + 1;
-    else if ((key === '\r' || key === '\n' || key === '\u001b[C' || key === 'l') && s.selected >= 0) { s.view = 'detail'; s.scroll = 0; }
+    else if ((key === '\r' || key === '\n' || key === 'l') && s.selected >= 0) { s.view = 'detail'; s.scroll = 0; s.tab = 0; }
     else if (key === 'b') { s.view = 'brief'; s.scroll = 0; }
     return s;
   }
-  if (key === '\u001b' || key === '\u001b[D' || key === 'h' || key === '\u007f' || key === '\r' || key === '\n') return { ...s, view: 'main', scroll: 0 };
-  if (up) s.scroll = Math.max(0, s.scroll - 1);
+  if (key === '\u001b' || key === 'h' || key === '\u007f' || key === '\r' || key === '\n') return { ...s, view: 'main', scroll: 0 };
+  if (key === '\t' || key === '\u001b[C') { s.tab = (s.tab + 1) % tabs; s.scroll = 0; }
+  else if (key === '\u001b[Z' || key === '\u001b[D') { s.tab = (s.tab - 1 + tabs) % tabs; s.scroll = 0; }
+  else if (up) s.scroll = Math.max(0, s.scroll - 1);
   else if (down) s.scroll += 1;
   else if (key === ' ' || key === '\u001b[6~') s.scroll += 10;
   else if (key === '\u001b[5~') s.scroll = Math.max(0, s.scroll - 10);
@@ -251,69 +297,105 @@ function wrapText(text, width, indent = '  ') {
   return out;
 }
 
+const md = (T, l) => {
+  const h = stripAnsi(l).match(/^(\s*)#{1,6}\s+(.*)$/);
+  if (h) return `${h[1]}${T.bold(T.accent(h[2]))}`;
+  return l.replace(/\*\*([^*]+)\*\*/g, (_, x) => T.bold(x)).replace(/`([^`]+)`/g, (_, x) => T.cyan(x)).replace(/^(\s*)- \[ \]/, (_, s) => `${s}${T.muted('☐')}`).replace(/^(\s*)- \[x\]/i, (_, s) => `${s}${T.green('☑')}`);
+};
+
+function diffLines(T, patch) {
+  return String(patch).split('\n').map((l) => (
+    l.startsWith('diff --git') ? T.bold(T.accent(l.replace(/^diff --git a\/(\S+) b\/\S+$/, '$1')))
+      : /^(index |--- |\+\+\+ |new file|deleted file|similarity|rename )/.test(l) ? T.faint(l)
+        : l.startsWith('@@') ? T.cyan(l)
+          : l.startsWith('+') ? T.green(l)
+            : l.startsWith('-') ? T.red(l)
+              : T.muted(l)));
+}
+
+/** Tabs of the detail view for a pick. */
+export function detailTabs(sel, view = 'detail') {
+  if (view === 'brief') return ['Brief'];
+  return sel?.type === 'task' ? ['Overview', 'Activity', 'Diff'] : ['Overview', 'Activity'];
+}
+
 /**
- * The detail view: for an agent, what it is doing now and its tasks; for a task, the lead's
- * instructions, the live activity, the result and the merge; or the agreed brief.
- * readLog(name) → raw output of a log file (or null).
+ * The detail view: for a task, the lead's instructions and the report, the live activity and its
+ * diff; for an agent, its state and tasks and its activity; or the agreed brief.
+ * readLog(name) → contents of a file in the run's folder (or null).
  */
-export function renderDetail(snap, sel, { width = 100, height = 34, color = true, now = Date.now(), frame = 0, scroll = 0, readLog = () => null, view = 'detail' } = {}) {
+export function renderDetail(snap, sel, { width = 100, height = 34, color = true, now = Date.now(), frame = 0, scroll = 0, readLog = () => null, view = 'detail', tab = 0 } = {}) {
   const W = Math.max(60, width);
-  const P = painter(color);
+  const H = Math.max(14, height);
+  const T = themeFor(color);
   const run = snap.run || {};
+  const tabs = detailTabs(sel, view);
+  const which = tabs[Math.min(tab, tabs.length - 1)];
+  const IW = W - 4;
   const body = [];
-  const section = (t, extra = '') => { body.push(''); body.push(`${P.bold(t)}${extra ? `  ${P.dim(extra)}` : ''}`); };
+  const heading = (t, extra = '') => { if (body.length) body.push(''); body.push(`${T.bold(t)}${extra ? `  ${T.muted(extra)}` : ''}`); };
   const activity = (agent, logName, live) => {
-    const raw = logName && !snap.steps ? readLog(logName) : null;
-    const steps = snap.steps ? snap.steps[logName] || [] : raw ? activityOf(agent, raw) : [];
-    section('ACTIVITY', live ? 'live — what the agent is doing' : 'what the agent did');
-    if (!steps.length) body.push(P.dim(raw ? '  (this CLI only reports at the end)' : '  (nothing yet)'));
-    else if (snap.demo) body.push(P.dim('  (simulated)'));
-    for (const st of steps.slice(-40)) body.push(`  ${st.startsWith('$') ? P.yellow(st) : st.startsWith('edit') || st.startsWith('create') ? P.green(st) : st.startsWith('›') ? P.dim(st) : st}`);
-    if (live) body.push(`  ${P.yellow(SPIN[frame % SPIN.length])}`);
+    const st = stepsFor(snap, agent, logName, readLog);
+    if (snap.demo && st?.length) body.push(T.faint('(simulated)'));
+    if (st === null) body.push(T.faint('This CLI reports only when it finishes; its answer is under Overview.'));
+    else if (!st.length) body.push(T.faint('(nothing yet)'));
+    else body.push(...st.map((s) => stepStyle(T, s)));
+    if (live) body.push(T.yellow(SPIN[frame % SPIN.length]));
   };
   let title = '';
+  let right = '';
+
   if (view === 'brief') {
-    title = `${P.bold('Brief')} ${P.dim('· agreed with the human before the team started')}`;
-    body.push(...(run.brief ? wrapText(run.brief, W) : [P.dim('  This run had no brief (it started without the lead\'s questions).')]));
+    title = `${T.bold('Brief')} ${T.muted('· agreed with the human before the team started')}`;
+    body.push(...(run.brief ? wrapText(run.brief, IW, '').map((l) => md(T, l)) : [T.muted('This run had no brief: it started without the lead\'s questions.')]));
   } else if (sel?.type === 'node') {
     const n = run.nodes?.[sel.id];
     if (n) {
-      title = `${n.auditor ? P.magenta('◎') : n.depth === 0 ? P.yellow('★') : P.dim('•')} ${P.bold(sel.id)}  ${P.vendor(n.agent, n.label)}  ${statusCell(n, P, now, frame)}${n.costUsd ? P.dim(`  ${money(n.costUsd)}`) : ''}${n.tokens ? P.dim(`  ${Math.round(n.tokens / 1000)}k tokens`) : ''}`;
-      body.push(`  ${P.dim('role')} ${n.role || '—'}   ${P.dim('mode')} ${n.mode}${n.parent ? `   ${P.dim('reports to')} ${n.parent}` : ''}`);
-      if (n.task) body.push(`  ${P.dim('now')}  ${n.task}`);
-      activity(n.agent, n.log, ['working', 'planning', 'reviewing'].includes(n.status));
-      const mine = (run.tasks || []).filter((t) => t.assignee === sel.id);
-      if (mine.length) {
-        section('TASKS');
-        for (const t of mine) body.push(`  ${{ done: P.green('✓'), failed: P.red('✗'), running: P.yellow('⠿'), skipped: P.red('–') }[t.status] || P.dim('○')} ${P.bold(t.id)} ${t.title}${t.durationMs ? P.dim(`  ${fmtDuration(t.durationMs)}`) : ''}`);
-      }
+      title = `${n.auditor ? T.magenta('◎') : n.depth === 0 ? T.accent('★') : T.faint('•')} ${T.bold(sel.id)}  ${T.vendor(n.agent, n.label)}`;
+      right = statusCell(n, T, now, frame);
+      if (which === 'Overview') {
+        body.push(`${T.muted('role')} ${n.role || '—'}    ${T.muted('mode')} ${n.mode}${n.parent ? `    ${T.muted('reports to')} ${n.parent}` : ''}`);
+        body.push(`${T.muted('cost')} ${money(n.costUsd) || '—'}    ${T.muted('tokens')} ${n.tokens ? tok(n.tokens).replace(' tok', '') : '—'}    ${T.muted('runs')} ${n.runs || 0}`);
+        if (n.task) body.push(`${T.muted('now')}  ${n.task}`);
+        const mine = (run.tasks || []).filter((t) => t.assignee === sel.id);
+        if (mine.length) {
+          heading('Tasks');
+          const icon = ICON(T, frame);
+          for (const t of mine) body.push(`${icon[t.status] || T.faint('○')} ${T.bold(t.id)} ${t.title}${t.durationMs ? T.muted(`  ${fmtDuration(t.durationMs)}`) : ''}`);
+        }
+      } else activity(n.agent, n.log, ['working', 'planning', 'reviewing'].includes(n.status));
     }
   } else if (sel?.type === 'task') {
     const t = (run.tasks || []).find((x) => x.id === sel.id);
     if (t) {
       const n = run.nodes?.[t.assignee] || {};
+      title = `${T.bold(t.id)}  ${t.title}`;
+      right = `${(ICON(T, frame)[t.status] || '')} ${T.muted(t.status)}`;
       const time = t.durationMs ? fmtDuration(t.durationMs) : t.startedAt ? fmtDuration(now - Date.parse(t.startedAt)) : '';
-      title = `${P.bold(t.id)}  ${t.title}  ${P.dim('·')} ${P.vendor(n.agent, t.assignee)} ${P.dim(`(${n.label || ''})`)}  ${P.dim(t.mode)}  ${{ done: P.green('✓ done'), failed: P.red('✗ failed'), running: P.yellow('running'), skipped: P.red('skipped'), waiting: P.dim('waiting') }[t.status] || t.status}${time ? P.dim(`  ${time}`) : ''}`;
-      if (t.dependsOn?.length) body.push(`  ${P.dim('after')} ${t.dependsOn.join(', ')}`);
-      section('INSTRUCTIONS', `what ${t.lead || 'the lead'} told ${t.assignee}`);
-      body.push(...(t.prompt ? wrapText(t.prompt, W) : [P.dim('  (not recorded)')]));
-      activity(n.agent, t.log, t.status === 'running');
-      if (t.result) { section('RESULT', `${t.assignee}'s report`); body.push(...wrapText(t.result, W)); }
-      if (t.merge) { section('WORKTREE'); body.push(...wrapText(t.merge, W)); }
+      if (which === 'Overview') {
+        body.push(`${T.vendor(n.agent, t.assignee)} ${T.muted(`(${n.label || n.agent || ''})`)}    ${T.muted('mode')} ${t.mode}${time ? `    ${T.muted('time')} ${time}` : ''}${t.dependsOn?.length ? `    ${T.muted('after')} ${t.dependsOn.join(', ')}` : ''}`);
+        heading('Instructions', `what ${t.lead || 'the lead'} told ${t.assignee}`);
+        body.push(...(t.prompt ? wrapText(t.prompt, IW, '').map((l) => md(T, l)) : [T.muted('(not recorded)')]));
+        if (t.result) { heading('Report', `${t.assignee}'s answer`); body.push(...wrapText(t.result, IW, '').map((l) => md(T, l))); }
+        if (t.merge) { heading('Worktree'); body.push(...wrapText(t.merge, IW, '')); }
+      } else if (which === 'Activity') activity(n.agent, t.log, t.status === 'running');
+      else {
+        const patch = t.patch ? readLog(t.patch) : null;
+        if (patch?.trim()) body.push(...diffLines(T, patch));
+        else body.push(T.muted(t.status === 'running' || t.status === 'waiting' ? 'The diff appears when the task finishes.' : t.mode === 'read' ? 'A read-only task changes no files.' : 'No changes recorded for this task.'));
+      }
     }
   }
-  // Markdown headings and bold read better as terminal styles.
-  for (let i = 0; i < body.length; i++) {
-    const h = stripAnsi(body[i]).match(/^(\s*)#{1,6}\s+(.*)$/);
-    if (h) body[i] = `${h[1]}${P.bold(h[2])}`;
-    else body[i] = body[i].replace(/\*\*([^*]+)\*\*/g, (_, x) => P.bold(x));
-  }
-  const head = [cut(` ${title}`, W), P.dim('─'.repeat(W))];
-  const foot = [P.dim('─'.repeat(W)), P.dim(`Esc back · ↑↓ scroll${body.length > height - 4 ? ` (${Math.min(scroll + 1, body.length)}/${body.length})` : ''} · q quit`)];
-  const room = Math.max(3, height - head.length - foot.length);
+
+  const tabBar = tabs.length > 1 ? tabs.map((x) => (x === which ? T.accent(T.bold(`▍${x}`)) : T.muted(` ${x}`))).join('   ') : '';
+  const room = Math.max(3, H - 3 - (tabBar ? 2 : 0));
   const top = Math.max(0, Math.min(scroll, body.length - room));
   const page = body.slice(top, top + room);
-  return [...head, ...page.map((l) => cut(l, W)), ...Array(Math.max(0, room - page.length)).fill(''), ...foot].join('\n');
+  const lines = [...(tabBar ? [tabBar, T.faint('─'.repeat(IW))] : []), ...page];
+  const scrollInfo = body.length > room ? T.muted(`${top + 1}–${Math.min(body.length, top + room)} of ${body.length}`) : '';
+  const panel = box(T, { title, right, lines, width: W, height: H - 1, active: true });
+  const keys = [['esc', 'back'], ...(tabs.length > 1 ? [['tab', 'switch tab']] : []), ['↑↓', 'scroll'], ['q', 'quit']];
+  return [...panel, keyBar(T, keys, scrollInfo, W)].map((l) => cut(l, W)).join('\n');
 }
 
 export function snapshot(root, { runId } = {}) {
@@ -344,15 +426,16 @@ export function loadTimeline(root, idOrPath) {
  * Uses the alternate screen; returns the last rendered frame (without colors if !color).
  */
 export async function liveDashboard(getSnap, { interval = 250, signal, done, out = process.stdout, input = process.stdin, now = () => Date.now(), holdMs = 0 } = {}) {
-  const color = !process.env.NO_COLOR;
+  const color = true; // the theme decides: truecolor, 256 colors, or none with NO_COLOR
   let frame = 0;
   let quit = false;
-  let ui = { view: 'main', selected: -1, scroll: 0 };
+  let ui = { view: 'main', selected: -1, scroll: 0, tab: 0 };
   let current = null;
   const readLog = (name) => (current?.root && current.run?.id ? readText(join(current.root, '.headagent', 'runs', current.run.id, name)) : null);
   let redraw = () => {};
   const onKey = (k) => {
-    ui = dashKey(ui, String(k), current ? selectables(current).length : 0);
+    const sel = current && ui.selected >= 0 ? selectables(current)[ui.selected] : null;
+    ui = dashKey(ui, String(k), current ? selectables(current).length : 0, detailTabs(sel, ui.view).length);
     if (ui.quit) quit = true;
     redraw();
   };
@@ -368,8 +451,8 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
       const opts = { width: out.columns || 100, height: out.rows || 34, color, now: now(), frame: advance ? frame++ : frame };
       const sel = ui.selected >= 0 ? selectables(current)[ui.selected] : null;
       const screen = ui.view === 'main' || (!sel && ui.view === 'detail')
-        ? renderDashboard(current, { ...opts, selected: ui.selected, interactive: Boolean(raw) })
-        : renderDetail(current, sel, { ...opts, scroll: ui.scroll, readLog, view: ui.view });
+        ? renderDashboard(current, { ...opts, selected: ui.selected, interactive: Boolean(raw), readLog })
+        : renderDetail(current, sel, { ...opts, scroll: ui.scroll, readLog, view: ui.view, tab: ui.tab });
       if (ui.view === 'main') last = screen;
       out.write(`${ESC}H${screen.split('\n').map((l) => `${l}${ESC}K`).join('\n')}${ESC}J`);
     };
@@ -378,7 +461,7 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
       const snap = getSnap();
       current = snap;
       paint(true);
-      if (ui.view !== 'main') last = renderDashboard(snap, { width: out.columns || 100, height: out.rows || 34, color, now: now(), frame });
+      if (ui.view !== 'main') last = renderDashboard(snap, { width: out.columns || 100, height: out.rows || 34, color, now: now(), frame, readLog });
       if (quit || signal?.aborted) break;
       // Once you start looking around, the screen stays until you press q.
       if (done?.(snap) && (ui.selected < 0 || !raw)) { finishedAt ??= Date.now(); if (Date.now() - finishedAt >= holdMs) break; }

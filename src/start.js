@@ -10,7 +10,8 @@ import { C, confirm, input, select } from './prompt.js';
 import { installedAgents } from './runners.js';
 import { autoAuditor, normalizeTeam, orgChart } from './team.js';
 import { isGitRepo } from './worktree.js';
-import { readText, writeText } from './util/fs.js';
+import { box, VENDORS } from './theme.js';
+import { readText, truncate, writeText } from './util/fs.js';
 import { join } from 'node:path';
 
 const wrap = (text, width = 88, indent = '     ') => String(text).split('\n').flatMap((para) => {
@@ -25,14 +26,15 @@ const wrap = (text, width = 88, indent = '     ') => String(text).split('\n').fl
 /** Show one round of the lead's questions and read the answers. Returns answers, or null to stop asking. */
 export async function askRound(questions, { round, maxRounds }, io = {}) {
   const out = io.out || process.stdout;
-  out.write(`\n${C.bold(`The lead has ${questions.length} question(s)`)} ${C.dim(`· round ${round} of at most ${maxRounds} · Enter accepts the lead's recommendation, a number picks an option, ? leaves it to the lead, "done" stops the questions`)}\n`);
+  const bar = C.accent('┃');
+  out.write(`\n${C.T.pill(`ROUND ${round}/${maxRounds}`)} ${C.bold(`The lead has ${questions.length} question${questions.length === 1 ? '' : 's'}`)}\n${C.faint('  ⏎ accepts the recommendation · a number picks an option · ? leaves it to the lead · done stops asking')}\n`);
   const answers = [];
   for (const [i, q] of questions.entries()) {
-    out.write(`\n${C.yellow('❓')} ${C.bold(`Q${i + 1}  ${q.title}`)}\n`);
-    if (q.question && q.question !== q.title) out.write(`${wrap(q.question)}\n`);
-    if (q.options.length) out.write(`${q.options.map((o, j) => `     ${C.cyan(`${j + 1})`)} ${o}`).join('\n')}\n`);
-    if (q.recommended) out.write(`     ${C.green('➡')}  ${C.green(q.recommended)}\n`);
-    const typed = await input(`     ${C.dim('›')} `, { ...io, def: '' });
+    out.write(`\n${bar} ${C.accent(C.bold(`Q${i + 1}`))}  ${C.bold(q.title)}\n`);
+    if (q.question && q.question !== q.title) out.write(`${wrap(q.question, 84, `${bar} `)}\n`);
+    if (q.options.length) out.write(`${q.options.map((o, j) => `${bar}   ${C.accent(`${j + 1}`)} ${o}`).join('\n')}\n`);
+    if (q.recommended) out.write(`${bar} ${C.green('★ recommended')} ${q.recommended}\n`);
+    const typed = await input(`${bar} ${C.accent('›')} `, { ...io, def: '' });
     if (/^(done|stop|bitti|yeter)$/i.test(typed.trim())) return answers.length ? [...answers, ...questions.slice(i).map((x) => interpretAnswer(x, '?'))] : null;
     answers.push(interpretAnswer(q, typed));
   }
@@ -57,23 +59,28 @@ export async function startWizard(cwd, { goal: givenGoal, io = {} } = {}) {
   const out = io.out || process.stdout;
   const manifest = manifestOf(cwd);
   const agents = installedAgents(manifest).filter((a) => a.installed);
-  out.write(`\n${C.bold(C.cyan('headagent'))} ${C.dim('· put one coding agent in charge of the others')}\n`);
   if (!agents.length) throw new Error('No agent CLI found on PATH (claude, codex, agy, gemini, opencode). Install one and sign in, then run headagent again.');
-  out.write(`${C.dim('Agents on this machine:')} ${agents.map((a) => a.label).join(', ')}\n\n`);
+  const T = C.T;
+  const width = Math.min(out.columns || 80, 92);
+  out.write(`\n${box(T, { width, active: true, lines: [
+    `${T.depth ? T.pill('headagent') : 'headagent'}  ${T.bold('Put one coding agent in charge of the others.')}`,
+    `${T.muted('on this machine:')} ${agents.map((a) => T.fg(VENDORS[a.id] || '#D8DEE9')(a.label)).join(T.faint(' · '))}`,
+  ] }).join('\n')}\n`);
+  const step = (n, title) => `\n${T.accent(T.bold(`${n}`))}${T.faint('/6')}  ${T.bold(title)}`;
 
   let goal = givenGoal;
-  while (!goal) goal = await input(`${C.bold('What should the team do?')}\n${C.cyan('›')} `, io);
+  while (!goal) goal = await input(`${step(1, 'What should the team do?')}\n${C.accent('›')} `, io);
 
   out.write(C.dim('Looking up the models each agent can use…\n'));
   const models = await modelsByAgent(agents.map((a) => a.id));
 
-  const leadAgent = await select('\nWho leads? It plans, assigns and reviews.', agentItems(agents, models), { initial: Math.max(0, agents.findIndex((a) => a.id === 'claude')), ...io });
+  const leadAgent = await select(`${step(2, 'Who leads?')} ${T.muted('it plans, assigns and reviews')}`, agentItems(agents, models), { initial: Math.max(0, agents.findIndex((a) => a.id === 'claude')), ...io });
   const leadModel = await pickModel(leadAgent, models, io, `  ${leadAgent.label}: which model leads?`);
 
   // By default: one member from every other vendor (Gemini CLI only if Antigravity isn't here: it serves the same models).
   const others = agents.filter((a) => a.id !== leadAgent.id && !(a.id === 'gemini' && agents.some((x) => x.id === 'antigravity')));
   const defaults = (others.length ? others : [leadAgent]).map((a) => agents.indexOf(a));
-  const memberAgents = await select('\nWho is on the team?', agentItems(agents, models), { multi: true, picked: defaults, ...io });
+  const memberAgents = await select(`${step(3, 'Who is on the team?')}`, agentItems(agents, models), { multi: true, picked: defaults, ...io });
   const members = [];
   for (const a of memberAgents) {
     const model = await pickModel(a, models, io, `  ${a.label}: which model?`);
@@ -86,21 +93,21 @@ export async function startWizard(cwd, { goal: givenGoal, io = {} } = {}) {
     { label: 'Pick one from another vendor for me', hint: 'checks the lead after it signs off', value: 'auto' },
     ...agents.map((a) => ({ label: a.label, value: a })),
   ];
-  const auditPick = await select('\nAn independent auditor to check the lead\'s result?', auditChoices, { initial: 1, ...io });
+  const auditPick = await select(`${step(4, 'An auditor?')} ${T.muted('a second opinion on the lead\'s result')}`, auditChoices, { initial: 1, ...io });
   const audit = auditPick && auditPick !== 'auto' ? { agent: auditPick.id, model: await pickModel(auditPick, models, io, `  ${auditPick.label}: which model audits?`) } : auditPick;
 
   const def = { lead: { agent: leadAgent.id, model: leadModel }, members };
   let team = normalizeTeam(def);
   if (audit) team = normalizeTeam({ ...def, auditor: audit === 'auto' ? autoAuditor(manifest, team) : audit });
 
+  out.write(`${step(5, 'How should they work?')}\n`);
   const git = isGitRepo(cwd);
   const worktrees = git && team.members.filter((m) => m.mode !== 'read').length > 1
     ? await confirm('\nLet the writers work at the same time, each in its own git worktree?', { def: true, ...io })
     : false;
   const grill = await confirm('Let the lead ask you about the goal first, so nothing is guessed?', { def: true, ...io });
 
-  out.write(`\n${C.bold('Your team')}\n${orgChart(team, manifest)}\n`);
-  out.write(`${C.dim(`worktrees: ${worktrees ? 'on' : 'off'} · questions first: ${grill ? 'yes' : 'no'}`)}\n\n`);
+  out.write(`${step(6, 'Your team')}\n${box(T, { width, title: T.muted(truncate(goal, width - 12)), lines: [...orgChart(team, manifest, T).split('\n'), '', T.muted(`worktrees ${worktrees ? T.green('on') : 'off'}  ·  questions first ${grill ? T.green('yes') : 'no'}`)] }).join('\n')}\n`);
   if (!(await confirm('Start?', { def: true, ...io }))) return null;
 
   if (hasBundle(cwd) && await confirm('Save this team as the default for this repo (.headagent/headagent.json)?', { def: false, ...io })) saveDefaultTeam(cwd, def, audit, team);

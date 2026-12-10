@@ -100,7 +100,7 @@ test('askRound: reads one answer per question from the terminal', async () => {
   const answers = await p;
   assert.deepEqual(answers.slice(0, 2), ['rec-a', 'y']);
   assert.match(answers[2], /your call/);
-  assert.match(t.text(), /Q2 {2}B/);
+  assert.match(t.text().replace(/\x1b\[[0-9;]*m/g, ''), /Q2 {2}B/);
 });
 
 test('select: arrow keys and space, and a numbered fallback without a TTY', async () => {

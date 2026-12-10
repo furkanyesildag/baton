@@ -18,7 +18,7 @@ import { claimTask, completeTask, createTask, inbox, releaseFiles, send, updateR
 import { manifestOf, verdictOf } from './orchestrate.js';
 import { MODES, delegatePrompt, getRunner, installedAgents, runAgent } from './runners.js';
 import { slugify, truncate, writeText } from './util/fs.js';
-import { applyPatch, createWorktree, isGitRepo, removeWorktree, worktreePatch } from './worktree.js';
+import { applyPatch, createWorktree, diffSince, isGitRepo, removeWorktree, snapshotCommit, worktreePatch } from './worktree.js';
 import { parseAgentSpec } from './spec.js';
 
 export { parseAgentSpec };
@@ -130,13 +130,14 @@ export function describeNode(n, manifest = {}) {
   return `${label}${n.model ? ` · ${n.model}` : ''}`;
 }
 
-/** Text org chart, for `headagent team --dry-run` and reports. */
-export function orgChart(lead, manifest = {}) {
-  const audit = lead.auditor ? [`◎ ${lead.auditor.name}  ${describeNode(lead.auditor, manifest)}  — audits the lead's final result`] : [];
+/** Text org chart, for `headagent team --dry-run` and reports. With a theme T, in color for the terminal. */
+export function orgChart(lead, manifest = {}, T = null) {
+  const c = T || { accent: String, magenta: String, faint: String, muted: String, bold: String, vendor: (a, s) => s };
+  const audit = lead.auditor ? [`${c.magenta('◎')} ${c.bold(lead.auditor.name)}  ${c.vendor(lead.auditor.agent, describeNode(lead.auditor, manifest))}  ${c.muted('— audits the lead\'s final result')}`] : [];
   return [...audit, ...flattenTeam(lead).map(({ node, depth, last, prefix }) => {
-    const branch = depth === 0 ? '★ ' : `${prefix}${last ? '└─ ' : '├─ '}`;
-    const mode = depth === 0 ? '' : `  [${node.mode}]`;
-    return `${branch}${node.name}  ${describeNode(node, manifest)}${node.role && node.role !== 'lead' ? `  — ${node.role}` : ''}${mode}${node.members.length && depth ? '  (sub-team lead)' : ''}`;
+    const branch = depth === 0 ? c.accent('★ ') : c.faint(`${prefix}${last ? '└─ ' : '├─ '}`);
+    const mode = depth === 0 ? '' : `  ${c.faint(`[${node.mode}]`)}`;
+    return `${branch}${depth === 0 ? c.bold(node.name) : node.name}  ${c.vendor(node.agent, describeNode(node, manifest))}${node.role && node.role !== 'lead' ? c.muted(`  — ${node.role}`) : ''}${mode}${node.members.length && depth ? c.muted('  (sub-team lead)') : ''}`;
   })].join('\n');
 }
 
@@ -499,7 +500,7 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
     r.tasks = [...keep, ...tasks.map((t) => ({
       id: t.busId, key: t.key, title: t.title, assignee: t.assignee, lead: lead.name, mode: t.mode, status: t.status,
       dependsOn: t.dependsOn.map((d) => byKey[d].busId), startedAt: t.startedAt || null, durationMs: t.durationMs || null,
-      prompt: truncate(t.prompt || '', 4000), result: t.result ? truncate(t.result, 4000) : null, log: t.log || null, merge: t.merge?.note || null,
+      prompt: truncate(t.prompt || '', 4000), result: t.result ? truncate(t.result, 4000) : null, log: t.log || null, merge: t.merge?.note || null, patch: t.patch || null,
     }))];
   });
   syncTasks();
@@ -569,6 +570,9 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
     }
     const sink = logSink(root, runId, `${t.busId}-${node.name}`);
     t.log = sink.name;
+    // A writer in the main tree runs alone, so the change since now is all its own: keep it for the Diff tab.
+    let base = null;
+    if (!wt && t.mode !== 'read' && isGitRepo(root)) { try { base = snapshotCommit(root); } catch { /* not fatal */ } }
     setNode(root, runId, node.name, { log: sink.name });
     sync?.();
     const r = await runAgent(node.agent, memberPrompt({ task: t, node, lead, depResults, messages: msgs, isolated: Boolean(wt) }), {
@@ -577,6 +581,12 @@ async function runTask(root, { t, byKey, lead, timeoutMs, manifest, runId, emit,
       cwd: wt ? wt.path : root, busRoot: root, mode: t.mode === 'read' ? 'check' : t.mode, timeoutMs, manifest, from: lead.name, model: node.model, name: node.name,
     });
     ({ ok, output, error, usage } = r);
+    if (base) {
+      try {
+        const d = diffSince(root, base);
+        if (d.files.length) { t.patch = `${t.busId}.patch`; writeText(join(root, '.headagent', 'runs', runId, t.patch), d.patch); }
+      } catch { /* the diff is a nicety */ }
+    }
     if (wt) {
       const merged = mergeWorktree(root, wt, { ok, runId, t });
       if (merged.note) output = `${output || ''}\n\n[headagent] ${merged.note}`;
@@ -601,6 +611,8 @@ function mergeWorktree(root, wt, { ok, runId, t }) {
   try {
     const diff = worktreePatch(wt);
     if (!diff.files.length) return { ok: true, files: [], note: 'worked in its own worktree; no file changes to merge' };
+    t.patch = `${t.busId}.patch`;
+    try { writeText(join(root, '.headagent', 'runs', runId, t.patch), diff.patch); } catch { /* the diff is a nicety */ }
     const save = join(root, '.headagent', 'runs', `${runId}-${t.key}.patch`);
     if (!ok) {
       writeText(save, diff.patch);

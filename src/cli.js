@@ -19,59 +19,57 @@ import { checkBundle, importFiles, initBundle, syncBundle } from './ops.js';
 import { agentLabel, listSessions, resolveSession } from './sessions/index.js';
 import { TARGETS, TARGET_IDS } from './targets.js';
 import { VERSION } from './version.js';
+import { theme } from './theme.js';
 
-const tty = process.stdout.isTTY && !process.env.NO_COLOR;
-const c = (code) => (s) => (tty ? `\x1b[${code}m${s}\x1b[0m` : String(s));
-const bold = c(1); const dim = c(2); const green = c(32); const yellow = c(33); const red = c(31); const cyan = c(36);
+const tty = Boolean(process.stdout.isTTY) && !process.env.NO_COLOR;
+const T = theme(tty ? true : false);
+const bold = T.bold; const dim = T.muted; const green = T.green; const yellow = T.yellow; const red = T.red; const cyan = T.accent;
 
-const HELP = `${bold('headagent')} ${dim(VERSION)} — context, handoffs and orchestration for coding agents
+const row = (cmd, desc, flags = '') => `  ${cmd.length > 32 ? `${T.accent(cmd)}\n  ${' '.repeat(34)}` : T.accent(cmd.padEnd(34))}${desc}${flags ? `\n  ${' '.repeat(34)}${T.faint(flags)}` : ''}`;
+const group = (title, note = '') => `\n ${T.bold(title)}${note ? `  ${T.muted(note)}` : ''}`;
 
-${bold('Orchestrate')} (agents working together — Claude Code · Codex · Antigravity · Gemini)
-  headagent team "<goal>"             A lead agent plans, assigns tasks to its team, reviews ⟲ follow-ups — live org chart
-                                  ${dim('[--lead claude@claude-fable-5-2] [--members codex@gpt-5.5:backend,gemini@gemini-3-pro:tests]')}
-                                  ${dim('[--audit codex@gpt-5.5|auto] [--audit-rounds 1] [--team <name>] [--rounds 1] [--worktrees] [--no-grill] [--brief <file>] [--dry-run] [--no-ui] [--demo]')}
-                                  ${dim('In a terminal the lead first asks you about the goal (--no-grill skips it). `headagent` alone opens the start screen.')}
-  headagent top                       Live dashboard: org chart, who does what, tasks, messages, cost   ${dim('[--once] [--replay <run>] [--demo]')}
-  headagent relay "<goal>"            Plan → implement → cross-review ⟲ fix, each step by a different agent
-                                  ${dim('[--chain claude:plan,codex:implement,antigravity:review] [--rounds 2]')}
-  headagent delegate <agent> "<task>" Run one agent headlessly and print its answer   ${dim('[--mode read|check|write|yolo] [--model m]')}
-  headagent fanout "<task>" --to a,b  Same task to several agents in parallel (second opinions, best-of-N)
-  headagent work --as <agent>         Run tasks assigned to <agent> on the board with its CLI   ${dim('[--loop]')}
-  headagent agents                    Who is on the bus + which agent CLIs are installed
-
-${bold('Talk')} (the agent bus — shared by every agent's MCP server)
-  headagent send <to> "<message>"     Message an agent (or "*" for everyone)   ${dim('[--as <name>]')}
-  headagent inbox                     Read your messages   ${dim('[--as <name>] [--wait <sec>] [--peek]')}
-  headagent tasks                     Show the task board
-  headagent task add "<title>"        Post a task   ${dim('[--to <agent>] [--desc "..."] [--after T1,T2] [--mode write]')}
-  headagent task done <id> "<result>" Complete a task   ${dim('[--failed]')}
-  headagent log                       Show the bus log   ${dim('[-f / --follow] [--limit N]')}
-  headagent locks                     Files agents are editing right now   ${dim('· headagent lock <file…> / headagent unlock [file…] [--as name]')}
-
-${bold('Handoff')} (move unfinished work between agents)
-  headagent switch <agent>            Hand off your latest session and launch claude|codex|antigravity|gemini|cursor|opencode
-  headagent handoff                   Summarize the latest session into .headagent/handoffs/
-                                  ${dim('[--from claude|codex|antigravity] [--session id|path] [--note "..."] [--short] [--stdout]')}
-  headagent resume [ref]              Print a ready-to-paste continuation prompt   ${dim('e.g.  codex "$(headagent resume)"')}
-  headagent sessions                  List agent sessions for this directory   ${dim('[--all]')}
-  headagent handoffs                  List saved handoffs
-
-${bold('Context')} (one source of truth → every agent's native file)
-  headagent init                      Import CLAUDE.md, AGENTS.md, Cursor/Copilot/Windsurf/Antigravity rules… into .headagent/
-  headagent sync                      Regenerate all agent files from .headagent/   ${dim('[--force] [--dry-run]')}
-  headagent check                     Exit 1 if agent files drifted (CI / pre-commit)
-  headagent import <file…>            Pull hand edits back into .headagent/
-  headagent remember "<fact>"         Append to shared memory
-  headagent context [--path f]        Print merged context
-  headagent targets                   List supported agents
-
-${bold('Setup')}
-  headagent setup                     Connect every installed agent to headagent (MCP) in one go   ${dim('[--agent a,b] [--dry-run]')}
-  headagent doctor                    What's installed, what's wired, what to fix
-  headagent mcp                       Run the MCP server (stdio)   ${dim('· headagent mcp --setup prints manual config')}
-
-Options: --cwd <dir>   -h, --help   -v, --version
-`;
+const HELP = [
+  ` ${tty ? T.pill('headagent') : 'headagent'} ${T.muted(VERSION)}   ${T.bold('Put one coding agent in charge of the others.')}`,
+  ` ${T.muted('Claude Code · Codex · Antigravity · Gemini CLI · OpenCode — one lead, one team, one terminal.')}`,
+  group('Start here'),
+  row('headagent', 'the start screen: your goal, who leads, who is on the team, the lead\'s questions, go'),
+  row('headagent team "<goal>"', 'the same in one line', '--lead claude@claude-fable-5-2 --members codex@gpt-6-luna,antigravity:tests --audit auto --worktrees'),
+  row('headagent top', 'watch a run: org chart, tasks, live activity; ↑↓ + Enter to look inside', '--replay <run> · --demo · --once'),
+  row('headagent team --demo', 'a simulated run, no agents or API calls needed'),
+  group('Team runs', 'flags for headagent team'),
+  row('--lead / --members', 'agent[@model][:role], e.g. codex@gpt-6-luna:backend; roles like review make a member read-only'),
+  row('--audit <agent@model|auto>', 'an independent auditor from another vendor checks the lead\'s result', '--audit-rounds 1'),
+  row('--worktrees', 'each writer works in its own git worktree, in parallel; changes merge back when done'),
+  row('--no-grill · --brief <file>', 'skip the lead\'s questions, or bring your own brief'),
+  row('--team <name> · --rounds 1', 'a team saved in .headagent/headagent.json · follow-up rounds after the lead\'s review', '--dry-run · --no-ui · --timeout <sec>'),
+  group('More ways to combine agents'),
+  row('headagent relay "<goal>"', 'plan → implement → cross-review ⟲ fix, each step by a different agent', '--chain claude:plan,codex:implement,antigravity:review · --rounds 2'),
+  row('headagent delegate <agent> "<task>"', 'run one agent headlessly and print its answer', '--mode read|check|write|yolo · --model m'),
+  row('headagent fanout "<task>" --to a,b', 'the same task to several agents at once'),
+  row('headagent work --as <agent>', 'run the tasks assigned to <agent> on the board', '--loop'),
+  group('The bus', 'shared by every agent\'s MCP server'),
+  row('headagent agents', 'who is on the bus, which CLIs are installed'),
+  row('headagent send <to> "<msg>"', 'message an agent, or * for everyone', '--as <name>'),
+  row('headagent inbox', 'read your messages', '--as <name> · --wait <sec> · --peek'),
+  row('headagent tasks · task add · task done', 'the task board', '--to <agent> · --after T1,T2 · --mode write · --failed'),
+  row('headagent log', 'the bus log', '-f · --limit N'),
+  row('headagent locks · lock · unlock', 'files agents are editing right now'),
+  group('Handoffs', 'move unfinished work between agents'),
+  row('headagent switch <agent>', 'hand off your latest session and open another agent'),
+  row('headagent handoff · resume', 'summarize the latest session · print a continuation prompt', '--from claude|codex|antigravity · --session <id> · --note "…"'),
+  row('headagent sessions · handoffs', 'list agent sessions · saved handoffs'),
+  group('Shared context', 'one .headagent/ folder → every agent\'s own rules file'),
+  row('headagent init · sync · check', 'import rules · write them out · fail if they drifted (CI)', '--force · --dry-run'),
+  row('headagent import <file…> · remember "<fact>"', 'pull hand edits back · add to shared memory'),
+  row('headagent context · targets', 'print the merged context · list supported agents'),
+  group('Setup'),
+  row('headagent setup', 'connect headagent\'s MCP server to every agent on this machine', '--agent a,b · --dry-run'),
+  row('headagent doctor', 'what is installed, what is connected, what to fix'),
+  row('headagent mcp', 'run the MCP server (stdio)', '--setup prints manual config'),
+  '',
+  ` ${T.muted('Options:')} --cwd <dir>  -h, --help  -v, --version   ${T.muted('·')}  ${T.muted('docs:')} ${T.under('https://furkanyesildag.github.io/headagent/')}`,
+  '',
+].join('\n');
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -349,7 +347,7 @@ const COMMANDS = {
     } else team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members, audit: args.audit });
     const manifest = manifestOf(cwd);
     if (args['dry-run'] || !goal) {
-      console.log(`${bold('Team')}\n${orgChart(team, manifest)}`);
+      console.log(`${bold('Team')}\n${orgChart(team, manifest, tty ? T : null)}`);
       if (!goal) console.log(`\n${dim('Run it:')} ${cyan('headagent team "<goal>"')}  ${dim('· watch from another terminal with')} ${cyan('headagent top')}`);
       return;
     }
@@ -358,7 +356,7 @@ const COMMANDS = {
     let plain = !ui;
     const lines = (e) => {
       if (!plain) return;
-      if (e.type === 'start') console.log(`${bold('Team')} ${dim(e.runId)}\n${orgChart(team, manifest)}\n`);
+      if (e.type === 'start') console.log(`${bold('Team')} ${dim(e.runId)}\n${orgChart(team, manifest, tty ? T : null)}\n`);
       if (e.type === 'lead') console.log(`${cyan('◆')} ${bold(e.lead)} ${e.status}`);
       if (e.type === 'audit' && e.phase === 'start') console.log(`${cyan('◎')} ${bold(e.auditor)} auditing the lead's result${e.round > 1 ? ' again' : ''}`);
       if (e.type === 'audit' && e.phase === 'end') console.log(`${e.verdict === 'APPROVE' ? green('✓') : e.ok ? yellow('!') : red('✗')} ${bold(e.auditor)} ${e.verdict || (e.ok ? 'no verdict' : 'failed')}`);

@@ -146,7 +146,7 @@ test('runTeam: lead plans, members execute with their models, lead reviews, foll
   assert.match(frame, /★ lead/);
   assert.match(frame, /├─ builder/);
   assert.match(frame, /approved/);
-  assert.match(frame, /TASKS .* 3\/3 done/);
+  assert.match(frame, /Tasks .* 3\/3 done/);
   const tl = loadTimeline(root, res.runId);
   assert.ok(tl.length > 5);
   assert.equal(tl.at(-1).snap.run.status, 'approved');
@@ -225,7 +225,7 @@ test('dashboard: demo run renders org chart, tasks and messages; fmtDuration', (
   assert.match(end, /5\/5 done/);
   for (const line of end.split('\n')) assert.ok([...line].length <= 110, `fits width: ${line}`);
   const empty = stripAnsi(renderDashboard({ agents: [], messages: [] }, { color: false }));
-  assert.match(empty, /AGENTS ON THE BUS/);
+  assert.match(empty, /Agents on the bus/);
   assert.equal(fmtDuration(65_000), '1:05');
   assert.equal(fmtDuration(3_725_000), '1:02:05');
 });
@@ -261,7 +261,7 @@ test('auditor: approves the lead, or sends findings back for another round, or r
   const frame = stripAnsi(renderDashboard(snapshot(r.root), { width: 120, color: false }));
   assert.match(frame, /◎ auditor/);
   assert.match(frame, /audited ✓/);
-  assert.match(frame, /independent auditor agreed/);
+  assert.match(frame, /the auditor agreed/);
 
   // 2. auditor finds problems → lead plans follow-ups → auditor approves
   r = repo(['alpha', 'beta', 'gamma']);
