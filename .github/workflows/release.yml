@@ -1,0 +1,66 @@
+name: Release
+
+# Push a tag like v0.6.0 (matching package.json) and this publishes everything:
+#   1. runs the tests,
+#   2. publishes the npm package `headagent` with provenance,
+#   3. publishes server.json to the MCP registry (GitHub OIDC, no secret needed),
+#   4. creates the GitHub release with the notes from CHANGELOG.md.
+#
+# One-time setup on npmjs.com, either:
+#   - Trusted publishing (recommended): package settings → Trusted publisher → GitHub Actions,
+#     repository furkanyesildag/headagent, workflow release.yml. No secret needed.
+#   - or a granular access token with publish rights saved as the repo secret NPM_TOKEN.
+# The very first publish of a new package name has to come from a token or `npm publish` by hand.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Version matches the tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          v=$(node -p "require('./package.json').version")
+          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "package.json is $v but the tag is ${GITHUB_REF_NAME}"; exit 1; }
+          s=$(node -p "require('./server.json').version")
+          [ "$s" = "$v" ] || { echo "server.json is $s but package.json is $v"; exit 1; }
+
+      - run: npm test
+
+      - name: Publish to npm
+        run: |
+          npm install -g npm@latest
+          npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Publish to the MCP registry
+        continue-on-error: true
+        run: |
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" | tar xz mcp-publisher
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
+
+      - name: GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          awk -v v="$v" '$0 ~ "^## \\[" v "\\]" {f=1; next} /^## \[/ {if (f) exit} f' CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "See CHANGELOG.md" > notes.md
+          gh release create "$GITHUB_REF_NAME" --title "headagent $GITHUB_REF_NAME" --notes-file notes.md --verify-tag || gh release edit "$GITHUB_REF_NAME" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}

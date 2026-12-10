@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
   "name": "io.github.furkanyesildag/headagent",
   "title": "headagent",
-  "description": "Agent teams for Claude Code, Codex, Gemini & Antigravity: lead, tasks, messaging, review, handoffs",
+  "description": "Agent teams for Claude Code, Codex, Antigravity & OpenCode: lead, tasks, review, audit, handoffs",
   "repository": {
     "url": "https://github.com/furkanyesildag/headagent",
     "source": "github"

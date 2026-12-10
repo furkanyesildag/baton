@@ -504,11 +504,11 @@ export function demoRun({ start = Date.now() } = {}) {
   const N = (name, agent, model, label, depth, parent, last, prefix, role, mode = 'write') =>
     ({ name, agent, model, label, depth, parent, last, prefix, role, mode, status: 'idle', task: null, since: null, costUsd: 0, tokens: 0, runs: 0 });
   const nodes = {
-    auditor: { ...N('auditor', 'codex', 'gpt-5.5', 'Codex CLI · gpt-5.5', 0, null, true, '', 'independent auditor', 'read'), auditor: true },
+    auditor: { ...N('auditor', 'codex', 'gpt-6-luna', 'Codex CLI · gpt-6-luna', 0, null, true, '', 'independent auditor', 'read'), auditor: true },
     lead: N('lead', 'claude', 'claude-fable-5-2', 'Claude Code · claude-fable-5-2', 0, null, true, '', 'lead', 'read'),
-    backend: N('backend', 'codex', 'gpt-5.5', 'Codex CLI · gpt-5.5', 1, 'lead', false, '', 'API & middleware'),
-    frontend: N('frontend', 'gemini', 'gemini-3-pro', 'Gemini CLI · gemini-3-pro', 1, 'lead', false, '', 'leads the UI sub-team'),
-    ui: N('ui', 'antigravity', null, 'Antigravity CLI (agy)', 2, 'frontend', false, '│  ', 'components'),
+    backend: N('backend', 'codex', 'gpt-6-luna', 'Codex CLI · gpt-6-luna', 1, 'lead', false, '', 'API & middleware'),
+    frontend: N('frontend', 'antigravity', 'gemini-4-hydrogen-medium', 'Antigravity · gemini-4-hydrogen-medium', 1, 'lead', false, '', 'leads the UI sub-team'),
+    ui: N('ui', 'opencode', 'ollama/qwen2.5-coder:14b', 'OpenCode · ollama/qwen2.5-coder:14b', 2, 'frontend', false, '│  ', 'components (local model)'),
     a11y: N('a11y', 'claude', 'claude-haiku-5-5', 'Claude Code · claude-haiku-5-5', 2, 'frontend', true, '│  ', 'accessibility audit', 'read'),
     review: N('review', 'claude', 'claude-sonnet-5-5', 'Claude Code · claude-sonnet-5-5', 1, 'lead', true, '', 'security review', 'read'),
   };

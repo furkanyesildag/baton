@@ -1,9 +1,9 @@
 <div align="center">
 
-<a href="https://furkanyesildag.github.io/headagent/"><img src="docs/assets/banner.png" alt="headagent: put one coding agent in charge of the others. An org chart with an auditor, a lead on Claude Fable 5.2, and members on Codex, Gemini CLI, Antigravity and Claude" width="100%"></a>
+<a href="https://furkanyesildag.github.io/headagent/"><img src="docs/assets/banner.png" alt="headagent: put one coding agent in charge of the others. An org chart with an auditor, a lead on Claude Fable 5.2, and members on Codex, Antigravity, OpenCode and Claude" width="100%"></a>
 
-**Make Claude Code, Codex, Antigravity and Gemini CLI work as one team.**<br>
-Put any model in charge: a lead (say Claude Fable 5.2) plans the work and assigns it to GPT, Gemini or other Claude models, and an optional auditor from another vendor checks the lead. They message each other, share a task board, review each other's work and hand off unfinished sessions. You watch the whole team live in your terminal.<br>
+**Make Claude Code, Codex, Antigravity and OpenCode work as one team.**<br>
+Put any model in charge: a lead (say Claude Fable 5.2) asks you what it needs to know, plans the work and assigns it to GPT, Gemini, other Claude models or a free local model, and an optional auditor from another vendor checks the lead. They message each other, share a task board, review each other's work and hand off unfinished sessions. You watch the whole team live in your terminal.<br>
 Local-first · zero dependencies · MCP server included · MIT
 
 [![CI](https://github.com/furkanyesildag/headagent/actions/workflows/ci.yml/badge.svg)](https://github.com/furkanyesildag/headagent/actions/workflows/ci.yml)
@@ -126,7 +126,7 @@ The Gemini CLI runner follows its official headless docs but hasn't been run for
 ```bash
 headagent team "Add rate limiting to the public API and a retry banner in the web app" \
   --lead claude@claude-fable-5-2 \
-  --members backend=codex@gpt-5.5,frontend=gemini@gemini-3-pro,review=claude@claude-sonnet-5-5:review
+  --members backend=codex@gpt-6-luna,frontend=antigravity@gemini-4-hydrogen-medium,review=claude@claude-sonnet-5-5:review
 ```
 
 Members are written as `[name=]agent[@model][:role]`. Roles like `review`, `audit`, `research` or `plan` make a member read-only. Models go straight to each CLI's own `--model` flag, so anything that CLI accepts works. Leave a model out to use the CLI's default.
@@ -137,8 +137,8 @@ How a run goes:
 1. **Plan.** The lead studies the repo (read-only) and returns a task plan: who does what, in which mode, and after which other tasks.
 2. **Execute.** Tasks run in waves on the shared bus. Independent tasks run in parallel and each member gets the results of the tasks it depends on. By default only one task edits files at a time. With `--worktrees`, every writing member gets its own git worktree (a private checkout of the repo as it is right now, uncommitted changes included), so writers run in parallel too; when a task finishes, its changes are merged back into your working tree. Nothing is committed or staged. If two tasks change the same lines, the second one is not merged: its patch is saved under `.headagent/runs/` and the lead sees the conflict in its review. Members can message each other and lease files while they work.
 3. **Review.** The lead reads the results and the real `git diff`, then answers `VERDICT: APPROVE` or `CHANGES` with follow-up tasks. Follow-ups run for up to `--rounds` extra rounds (default 1).
-4. **Audit (optional).** With `--audit codex@gpt-5.5` (or `--audit auto`, which picks a different vendor than the lead), an independent auditor reviews the goal, the members' reports, the real diff and the lead's sign-off. If it answers `CHANGES`, its findings go back to the lead, which plans and runs follow-ups. Then the auditor checks again, up to `--audit-rounds` times (default 1). If it still disagrees, the run ends as `audit-rejected` and the findings are in the report.
-5. **Report.** You get a full report in `.headagent/runs/`, with cost per agent wherever the CLI reports it (Claude Code, Gemini CLI).
+4. **Audit (optional).** With `--audit codex@gpt-6-luna` (or `--audit auto`, which picks a different vendor than the lead), an independent auditor reviews the goal, the members' reports, the real diff and the lead's sign-off. If it answers `CHANGES`, its findings go back to the lead, which plans and runs follow-ups. Then the auditor checks again, up to `--audit-rounds` times (default 1). If it still disagrees, the run ends as `audit-rejected` and the findings are in the report.
+5. **Report.** You get a full report in `.headagent/runs/`, with cost per agent where the CLI reports it (Claude Code) and tokens for the others.
 
 Keep your org in `.headagent/headagent.json` and run it with `headagent team "<goal>"` (or `--team <name>`):
 
@@ -147,11 +147,11 @@ Keep your org in `.headagent/headagent.json` and run it with `headagent team "<g
   "teams": {
     "default": {
       "lead": "claude@claude-fable-5-2",
-      "auditor": "codex@gpt-5.5",
+      "auditor": "codex@gpt-6-luna",
       "members": [
-        "backend=codex@gpt-5.5:API and database",
-        { "name": "frontend", "agent": "gemini", "model": "gemini-3-pro", "role": "leads the UI sub-team",
-          "members": ["ui=antigravity", "a11y=claude@claude-haiku-5-5:accessibility audit"] },
+        "backend=codex@gpt-6-luna:API and database",
+        { "name": "frontend", "agent": "antigravity", "model": "gemini-4-hydrogen-medium", "role": "leads the UI sub-team",
+          "members": ["ui=opencode@ollama/qwen2.5-coder:14b", "a11y=claude@claude-haiku-5-5:accessibility audit"] },
         "review=claude@claude-sonnet-5-5:security review"
       ]
     }
@@ -201,7 +201,7 @@ headagent delegate antigravity "Review the uncommitted diff for security issues"
 ### `headagent fanout` — second opinions in parallel
 
 ```bash
-headagent fanout "Propose a caching strategy for the product catalog" --to claude,codex,antigravity,gemini
+headagent fanout "Propose a caching strategy for the product catalog" --to claude,codex,antigravity,opencode
 ```
 
 ### Agents orchestrating agents (MCP)
@@ -403,7 +403,7 @@ headagent isn't the only way to get agents working together. Here is how it rela
 
 **Will two agents edit the same files at once?** Not by default. `team` runs one writing task at a time (readers run in parallel), `relay` is sequential, and `fanout` defaults to read-only. Agents working side by side in their own terminals lease files with `headagent_claim_files`, and `headagent locks` shows who holds what.
 
-**Which models can I use?** Any model the agent's CLI accepts. headagent passes it through to `--model`. Examples: `claude@claude-fable-5-2`, `claude@claude-sonnet-5-5`, `codex@gpt-5.5`, `gemini@gemini-3-pro`. Check `codex debug models` or Gemini's `/model` for the current names.
+**Which models can I use?** Any model the agent's CLI accepts. headagent passes it through to `--model`. Examples: `claude@claude-fable-5-2`, `claude@claude-sonnet-5-5`, `codex@gpt-6-luna`, `antigravity@gemini-4-hydrogen-medium`, `opencode@ollama/qwen2.5-coder:14b`. `codex debug models`, `agy models` and `opencode models` list the current names, and the start screen (`headagent`) shows them for you.
 
 **How stable are the transcript formats and CLI flags?** Claude Code and Codex flags follow their official headless docs; Antigravity CLI details come from its CLI reference and community guides and are newer. The formats are undocumented and change — parsers are tolerant, runners are overridable, and a broken format is a one-fixture PR. Please open an issue.
 
@@ -411,7 +411,7 @@ headagent isn't the only way to get agents working together. Here is how it rela
 
 ## Roadmap
 
-- [ ] Session readers for Gemini CLI, Cursor, OpenCode
+- [ ] Session readers for Cursor and OpenCode
 - [x] OpenCode runner (free and local models as team members)
 - [x] Git-worktree isolation for parallel `write` workers (`--worktrees`)
 - [ ] `headagent watch` — continuous handoff snapshots

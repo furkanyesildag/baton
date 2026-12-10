@@ -189,7 +189,7 @@ export const RUNNERS = {
     },
   },
   antigravity: {
-    label: 'Antigravity CLI (agy)',
+    label: 'Antigravity',
     bin: 'agy',
     // Headless agy can't ask for approval: an action without an allow-rule is denied, and if the
     // model's first step is denied it stops with an empty response. Allow the verify commands.
