@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { App, homeScreen, listRuns, renderMarkdown, sessionTitle } from '../src/app.js';
+import { stripAnsi, theme } from '../src/theme.js';
+
+function fakeApp(cols = 120, rows = 30, extra = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'headagent-app-'));
+  const runs = join(root, '.headagent', 'runs');
+  mkdirSync(join(runs, 'r1'), { recursive: true });
+  const run = { id: 'r1', goal: 'Add a pad helper', status: 'approved', started: new Date(Date.now() - 60_000).toISOString(), ended: new Date().toISOString(), costUsd: 0.42,
+    nodes: { lead: { name: 'lead', agent: 'claude', label: 'Claude Code · claude-fable-5-2', depth: 0 }, api: { name: 'api', agent: 'codex', label: 'Codex CLI', depth: 1 } }, tasks: [{ id: 'T1', status: 'done' }] };
+  writeFileSync(join(runs, 'r1.timeline.jsonl'), JSON.stringify({ t: 1, seq: 1, run }) + '\n');
+  writeFileSync(join(runs, 'r1-team.md'), '---\ngoal: x\n---\n# Team run\n\n| Task | Member |\n|---|---|\n| T1 pad | api |\n\n```\ncode\n```\n- a bullet\n');
+  writeFileSync(join(runs, 'r1', 'T1.patch'), 'diff --git a/src/pad.js b/src/pad.js\n+export const pad = 1;\n');
+  const calls = [];
+  const commands = new Proxy({}, { get: (_, name) => async (args) => { calls.push([name, args]); } });
+  const out = { columns: cols, rows, write() {}, on() {}, off() {} };
+  const app = new App(root, { commands, version: '9.9.9', out, input: { isTTY: false }, ...extra });
+  app.suspend = async (fn) => { await fn(); };
+  app.push(homeScreen());
+  const screen = () => stripAnsi(app.render());
+  return { app, root, calls, screen, keys: (...ks) => ks.forEach((k) => app.onKey(k)) };
+}
+
+test('app: every screen fits the terminal, at several sizes', () => {
+  for (const [c, r] of [[140, 40], [100, 30], [80, 24], [60, 18]]) {
+    const { screen, keys } = fakeApp(c, r);
+    const visit = (label) => {
+      const lines = screen().split('\n');
+      assert.equal(lines.length, r, `${label} at ${c}x${r}: fills the height`);
+      for (const l of lines) assert.ok([...l].length <= c - 1, `${label} at ${c}x${r}: "${l}" is too wide`);
+    };
+    visit('home');
+    keys('3'); visit('runs');
+    keys('\r'); visit('run');
+    keys('3'); visit('report');
+    keys('\u001b', '4'); visit('changes');
+    keys('\u001b', '\u001b', '\u001b', '4'); visit('agents');
+    keys('\u001b', '5'); visit('quick');
+    keys('\u001b', '6'); visit('sessions');
+    keys('\u001b', '7'); visit('rules');
+    keys('\u001b', '?'); visit('help');
+  }
+});
+
+test('app: numbers jump, enter opens, esc goes back, q quits; actions call the commands', async () => {
+  const { app, calls, screen, keys } = fakeApp();
+  assert.match(screen(), /1 {2}Start a team run[\s\S]*9 {2}Try the demo/);
+  keys('3');
+  assert.match(screen(), /Home › Runs/);
+  assert.match(screen(), /APPROVED .*Add a pad helper/);
+  keys('\r');
+  assert.match(screen(), /Home › Runs › Add a pad helper/);
+  keys('4');
+  assert.match(screen(), /\+export const pad = 1;/);
+  keys('\u001b', '3');
+  assert.match(screen(), /Team run/);
+  assert.doesNotMatch(screen(), /goal: x|```|\|---\|/, 'markdown is rendered, not shown raw');
+  keys('\u001b', '\u001b', '\u001b');
+  assert.match(screen(), /Home {2}/);
+  keys('9');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(calls.at(-1), ['team', { _: [], demo: true }]);
+  keys('1');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(calls.at(-1), ['team', { _: [] }]);
+  let quit = false;
+  app.resolve = () => { quit = true; };
+  keys('q');
+  assert.ok(quit && app.done);
+});
+
+test('app: flash messages show even when the key hints are long', () => {
+  const { app, screen } = fakeApp(80, 24);
+  app.say('No recorded changes for this run, it was read-only or older than diffs.');
+  assert.match(screen().split('\n').at(-1), /No recorded changes/);
+});
+
+test('app: runs come from the bus and from older timelines; markdown and session titles', () => {
+  const { root } = fakeApp();
+  assert.deepEqual(listRuns(root).map((r) => r.id), ['r1']);
+  const md = renderMarkdown(theme(false), '---\na: 1\n---\n## Hi\n| A | B |\n|---|---|\n| 1 | 2 |\n- item', 60).map(stripAnsi);
+  assert.deepEqual(md, ['Hi', 'A  B', '1  2', '• item']);
+  const f = join(root, 's.jsonl');
+  writeFileSync(f, [JSON.stringify({ type: 'user', isMeta: true, message: { content: '<command>x</command>' } }), JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'Fix the login bug please' }] } })].join('\n'));
+  assert.equal(sessionTitle(f), 'Fix the login bug please');
+});

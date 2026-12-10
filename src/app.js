@@ -4,7 +4,7 @@
 // dashboard, a launched agent) suspends the app and comes back to it afterwards.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { hasBundle } from './bundle.js';
 import { latestRun, readState } from './bus.js';
@@ -65,6 +65,35 @@ const runPill = (T, r) => {
   return T.pill(label, PALETTE[col] || PALETTE.muted);
 };
 
+const titles = new Map();
+/** The first thing the human asked in a transcript, as its title (best effort, first 256 KB). */
+export function sessionTitle(path) {
+  if (titles.has(path)) return titles.get(path);
+  let title = '';
+  try {
+    const fd = openSync(path, 'r');
+    const buf = Buffer.alloc(262144);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    closeSync(fd);
+    for (const line of buf.toString('utf8', 0, n).split('\n')) {
+      let j; try { j = JSON.parse(line); } catch { continue; }
+      const parts = [];
+      const m = j.message || j.payload || j;
+      if ((j.type === 'user' || m.role === 'user' || m.type === 'user_message') && !j.isMeta) {
+        const c = m.content ?? m.message;
+        if (typeof c === 'string') parts.push(c);
+        else if (Array.isArray(c)) for (const x of c) if (x?.text) parts.push(x.text);
+      }
+      const text = parts.join(' ').trim();
+      if (text && !text.startsWith('<') && !/^#?\s*(AGENTS\.md|environment_context)/i.test(text)) { title = text.replace(/\s+/g, ' ').slice(0, 200); break; }
+    }
+  } catch { /* unreadable */ }
+  titles.set(path, title);
+  return title;
+}
+
+const fromTeam = (s) => (/coordinated by headagent|INDEPENDENT AUDITOR|the LEAD of this team/.test(sessionTitle(s.path)) ? 1 : 0);
+
 // ---------------------------------------------------------------- the app
 
 export class App {
@@ -90,7 +119,7 @@ export class App {
     };
   }
 
-  get width() { return Math.max(60, (this.out.columns || 100) - 1); } // one spare column: never trigger a wrap
+  get width() { return Math.max(40, (this.out.columns || 100) - 1); } // one spare column: never trigger a wrap
   get height() { return Math.max(16, this.out.rows || 30); }
   get top() { return this.stack[this.stack.length - 1]; }
 
@@ -111,9 +140,11 @@ export class App {
   /** Give the terminal back for something interactive, then come back. */
   async suspend(fn, { pauseAfter = true } = {}) {
     this.leave();
+    this.out.write(`${ESC}2J${ESC}H`); // start the interactive part on a clean screen
     this.suspended = true;
-    try { await fn(); } catch (e) { if (!e?.cancelled) console.error(`${this.T.red('error')} ${e.message}`); }
-    if (pauseAfter && this.input.isTTY) await waitKey(this.input, this.out, this.T);
+    let cancelled = false;
+    try { await fn(); } catch (e) { cancelled = Boolean(e?.cancelled); if (!cancelled) console.error(`${this.T.red('error')} ${e.message}`); }
+    if (pauseAfter && !cancelled && this.input.isTTY) await waitKey(this.input, this.out, this.T);
     this.suspended = false;
     Object.values(this.data).forEach((d) => d?.reset?.());
     this.enter();
@@ -162,7 +193,9 @@ export class App {
     while (lines.length < bodyH) lines.push('');
     const flash = this.flash && Date.now() - this.flash.at < 6000 ? this.flash.msg : '';
     const keys = s.keys ? s.keys(this) : [['↑↓', 'move'], ['enter', 'open'], ...(this.stack.length > 1 ? [['esc', 'back']] : []), ['?', 'help'], ['q', 'quit']];
-    return [header, ...lines.slice(0, bodyH), keyBar(T, keys, flash, W)].map((l) => cut(l, W)).join('\n');
+    // A message wins over the key hints when both don't fit.
+    const bar = flash && vlen(flash) + 40 > W ? ` ${cut(flash, W - 2)}` : keyBar(T, keys, flash, W);
+    return [header, ...lines.slice(0, bodyH), bar].map((l) => cut(l, W)).join('\n');
   }
 
   async run(first) {
@@ -206,13 +239,18 @@ function menuScreen({ title, intro, items, keys }) {
       const rows = [];
       if (intro) rows.push(...[].concat(intro(app)), '');
       const firstRow = rows.length;
-      for (const it of list) {
+      // Narrow terminals show each item's hint under it while there is room, and only for the pick when there isn't.
+      const roomy = H - 2 - rows.length >= list.length * 2;
+      let selRow = -1;
+      for (const [i, it] of list.entries()) {
         const badge = it.badge ? ` ${it.badge}` : '';
+        if (i === this.sel) selRow = rows.length;
         rows.push(`${T.accent(T.bold(it.key || ' '))}  ${T.bold(it.label)}${badge}`);
-        if (!wide && it.hint) rows.push(`   ${T.muted(it.hint)}`);
+        if (!wide && it.hint && (roomy || i === this.sel)) rows.push(`   ${T.muted(it.hint)}`);
       }
-      const selRow = wide ? firstRow + this.sel : -1;
-      const leftBox = box(T, { title: T.bold(title === 'Home' ? 'What do you want to do?' : title), lines: rows, width: LW, height: H, selectRow: selRow, active: true });
+      const room = H - 2;
+      const start = rows.length > room ? Math.max(0, Math.min(selRow - Math.floor(room / 2), rows.length - room)) : 0;
+      const leftBox = box(T, { title: T.bold(title === 'Home' ? 'What do you want to do?' : title), lines: rows.slice(start, start + room), width: LW, height: H, selectRow: selRow - start, active: true });
       if (!wide) return leftBox;
       const it = list[this.sel];
       const pw = W - LW - 5;
@@ -283,6 +321,32 @@ const mdStyle = (T, l) => {
   if (h) return `${h[1]}${T.bold(T.accent(h[2]))}`;
   return l.replace(/\*\*([^*]+)\*\*/g, (_, x) => T.bold(x)).replace(/`([^`]+)`/g, (_, x) => T.cyan(x));
 };
+
+/** Markdown for the terminal: no front matter, aligned tables, dimmed code, styled headings and bullets. */
+export function renderMarkdown(T, text, width) {
+  let lines = String(text || '').replace(/\r/g, '').split('\n');
+  if (lines[0] === '---') { const end = lines.indexOf('---', 1); if (end > 0) lines = lines.slice(end + 1); }
+  const out = [];
+  let code = false;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\s*```/.test(l)) { code = !code; continue; }
+    if (code) { out.push(T.muted(`  ${cut(l, width - 2)}`)); continue; }
+    if (/^\s*\|/.test(l)) {
+      const rows = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) { rows.push(lines[i]); i++; }
+      i--;
+      const cells = rows.filter((r) => !/^\s*\|[\s:|-]+\|\s*$/.test(r)).map((r) => r.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim()));
+      const n = Math.max(...cells.map((c) => c.length));
+      const widths = Array.from({ length: n }, (_, k) => Math.min(40, Math.max(...cells.map((c) => vlen(c[k] || '')))));
+      cells.forEach((c, r) => out.push(cut(widths.map((w, k) => pad(r === 0 ? T.bold(c[k] || '') : c[k] || '', w)).join('  '), width)));
+      continue;
+    }
+    for (const w of wrap(l, width)) out.push(mdStyle(T, w.replace(/^(\s*)[-*] (?!\[)/, '$1• ')));
+  }
+  while (out.length && !stripAnsi(out[out.length - 1]).trim()) out.pop();
+  return out;
+}
 
 const diffStyle = (T, l) => (l.startsWith('diff --git') ? T.bold(T.accent(l)) : /^(index |--- |\+\+\+ )/.test(l) ? T.faint(l) : l.startsWith('@@') ? T.cyan(l) : l.startsWith('+') ? T.green(l) : l.startsWith('-') ? T.red(l) : l);
 
@@ -361,7 +425,7 @@ function previewSessions(app) {
   const { T } = app;
   const ss = (app.data.sessions() || []).slice(0, 8);
   if (!ss.length) return [T.muted('No agent sessions recorded for this folder yet.')];
-  return ss.map((s) => `${T.vendor(s.agent, pad(agentLabel(s.agent), 14))} ${T.muted(s.mtime ? ago(new Date(s.mtime).toISOString()) : '')}  ${cut(s.title || s.firstPrompt || basename(s.path || ''), 40)}`);
+  return ss.map((s) => `${T.vendor(s.agent, pad(agentLabel(s.agent), 12))} ${pad(T.muted(s.updatedAt ? ago(new Date(s.updatedAt).toISOString()) : ''), 11)} ${cut(sessionTitle(s.path) || s.id || '', 40)}`);
 }
 
 function previewRules(app) {
@@ -412,7 +476,7 @@ function runScreen(r) {
     items: (app) => [
       { key: '1', label: 'Open the dashboard', hint: r.ended ? 'The final state: org chart, tasks, each agent\'s instructions, activity and diff.' : 'It is running: watch it live.', run: (a) => a.suspend(() => a.commands.top?.({ _: [], run: r.id }, a.cwd), { pauseAfter: false }) },
       { key: '2', label: 'Replay it', hint: 'Play the run back from its recorded timeline.', run: (a) => a.suspend(() => a.commands.top?.({ _: [], replay: r.id }, a.cwd), { pauseAfter: false }) },
-      { key: '3', label: 'Read the report', hint: 'Brief, tasks, the lead\'s review, the audit and every member\'s answer.', run: (a) => (existsSync(reportPath(a)) ? a.push(textScreen('Report', (x, w) => wrap(readFileSync(reportPath(x), 'utf8'), w).map((l) => mdStyle(x.T, l)))) : a.say(a.T.yellow('This run has no report yet.'))) },
+      { key: '3', label: 'Read the report', hint: 'Brief, tasks, the lead\'s review, the audit and every member\'s answer.', run: (a) => (existsSync(reportPath(a)) ? a.push(textScreen('Report', (x, w) => renderMarkdown(x.T, readFileSync(reportPath(x), 'utf8'), w))) : a.say(a.T.yellow('This run has no report yet.'))) },
       { key: '4', label: 'See the changes', badge: patches(app).length ? app.T.muted(`${patches(app).length} patch(es)`) : '', hint: 'The diff each writing task made.', run: (a) => { const ps = patches(a); if (!ps.length) return a.say(a.T.yellow('No recorded changes (read-only run, or it ran before diffs were recorded).')); a.push(textScreen('Changes', (x) => ps.flatMap((p) => readFileSync(p, 'utf8').split('\n')).map((l) => diffStyle(x.T, l)))); } },
       ...(app.commands.ship ? [{ key: '5', label: 'Ship it', hint: 'Commit the team\'s changes to a new branch; optionally push and open a draft pull request.', run: (a) => a.suspend(() => a.commands.ship({ _: [], run: r.id }, a.cwd)) }] : []),
     ],
@@ -460,7 +524,7 @@ function agentDetail(app, a, w) {
 function quickScreen() {
   return menuScreen({
     title: 'Quick task',
-    intro: (app) => [app.T.muted('Smaller than a team run. Each one asks you a few questions first.')],
+    intro: (app) => [app.T.muted('Smaller than a team run.')],
     items: () => [
       { key: '1', label: 'Ask one agent', hint: 'Hand one task to one agent and get its answer (read-only by default).', run: (a) => a.suspend(() => quickDelegate(a)) },
       { key: '2', label: 'Ask several at once', hint: 'The same question to several agents in parallel: second opinions, best of N.', run: (a) => a.suspend(() => quickFanout(a)) },
@@ -505,10 +569,12 @@ function sessionsScreen() {
   return listScreen({
     title: 'Hand off a session',
     empty: 'No Claude Code, Codex or Antigravity sessions for this folder yet.',
-    rows: (app) => (app.data.sessions() || []).map((s) => {
+    // Your own sessions first; the ones headagent started for its team runs after them, dimmed.
+    rows: (app) => [...(app.data.sessions() || [])].sort((a, b) => fromTeam(a) - fromTeam(b)).map((s) => {
       const { T } = app;
-      const when = s.mtime ? ago(new Date(s.mtime).toISOString()) : '';
-      return { session: s, title: agentLabel(s.agent), line: `${pad(T.vendor(s.agent, agentLabel(s.agent)), 14)} ${pad(T.muted(when), 12)} ${s.title || s.firstPrompt || basename(s.path || '')}` };
+      const when = s.updatedAt ? ago(new Date(s.updatedAt).toISOString()) : '';
+      const t = sessionTitle(s.path);
+      return { session: s, title: agentLabel(s.agent), line: `${pad(T.vendor(s.agent, agentLabel(s.agent)), 13)} ${pad(T.muted(when), 11)} ${fromTeam(s) ? T.faint(`team run · ${t}`) : t || T.faint(s.id || '')}` };
     }),
     onOpen: async (row, app) => {
       await app.suspend(async () => {
@@ -521,7 +587,7 @@ function sessionsScreen() {
     preview: (row, app, w) => {
       const { T } = app;
       const s = row.session;
-      return [`${T.muted('agent')} ${agentLabel(s.agent)}`, `${T.muted('file')} ${cut(s.path || '', w - 6)}`, s.mtime ? `${T.muted('last active')} ${ago(new Date(s.mtime).toISOString())}` : '', '', ...wrap(s.firstPrompt || s.title || '', w).slice(0, 12)];
+      return [`${T.muted('agent')} ${agentLabel(s.agent)}`, s.updatedAt ? `${T.muted('last active')} ${ago(new Date(s.updatedAt).toISOString())}` : '', `${T.muted('session')} ${s.id || ''}`, '', T.bold('It started with'), ...wrap(sessionTitle(s.path) || '(no prompt found)', w).slice(0, 14), '', T.muted('Enter: pick an agent to continue it in.')];
     },
   });
 }
@@ -540,7 +606,7 @@ function rulesScreen() {
       return has ? [
         { key: '1', label: 'Sync agent files', hint: 'Write .headagent/ out to every agent\'s file. Files you edited by hand are left alone.', run: (a) => a.suspend(() => a.commands.sync?.({ _: [] }, a.cwd)) },
         { key: '2', label: 'Check', hint: 'Which agent files differ from .headagent/ (what CI would flag).', run: (a) => a.suspend(() => a.commands.check?.({ _: [] }, a.cwd)) },
-        { key: '3', label: 'Read the shared context', hint: 'What every agent is told about this project.', run: (a) => a.push(textScreen('Context', (x, w) => { try { return wrap(readFileSync(join(x.cwd, '.headagent', 'context.md'), 'utf8'), w).map((l) => mdStyle(x.T, l)); } catch { return ['(empty)']; } })) },
+        { key: '3', label: 'Read the shared context', hint: 'What every agent is told about this project.', run: (a) => a.push(textScreen('Context', (x, w) => { try { return renderMarkdown(x.T, readFileSync(join(x.cwd, '.headagent', 'context.md'), 'utf8').replace(/<!--[\s\S]*?-->/g, ''), w); } catch { return ['(empty)']; } })) },
         { key: '4', label: 'Remember something', hint: 'Add a fact to shared memory, for every agent.', run: (a) => a.suspend(async () => { const { input } = await import('./prompt.js'); const fact = await input(`${a.T.bold('What should every agent remember?')} `); if (fact) await a.commands.remember?.({ _: [fact] }, a.cwd); }) },
       ] : [
         { key: '1', label: 'Set up', hint: 'Import CLAUDE.md, AGENTS.md, GEMINI.md, Cursor/Copilot/Windsurf/Antigravity rules into one .headagent/ folder.', run: (a) => a.suspend(() => a.commands.init?.({ _: [] }, a.cwd)) },

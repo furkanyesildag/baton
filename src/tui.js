@@ -168,7 +168,8 @@ export function renderDashboard(snap, { width = 100, height = 34, color = true, 
     const order = run.order || Object.keys(run.nodes || {});
     const IW = LW - 4;
     const nameW = Math.min(24, Math.max(12, ...order.map((k) => run.nodes[k].prefix.length + k.length + 4)));
-    const labelW = Math.min(32, Math.max(16, ...order.map((k) => run.nodes[k].label.length + 1)));
+    // Narrow panels shrink the vendor/model column first, so status and cost always fit.
+    const labelW = Math.max(12, Math.min(32, Math.max(16, ...order.map((k) => run.nodes[k].label.length + 1)), IW - nameW - 16 - 8));
     const statW = 16;
     const costW = 8;
     const taskW = IW - nameW - labelW - statW - costW;
@@ -511,7 +512,7 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
   let finishedAt = null;
   try {
     const paint = (advance) => {
-      const opts = { width: out.columns || 100, height: out.rows || 34, color, now: now(), frame: advance ? frame++ : frame };
+      const opts = { width: (out.columns || 101) - 1, height: out.rows || 34, color, now: now(), frame: advance ? frame++ : frame };
       const sel = ui.selected >= 0 ? selectables(current)[ui.selected] : null;
       const talk = { steer: steer && Boolean(raw) && Boolean(current?.root), compose: ui.compose || null, notice: notice && Date.now() < notice.until ? notice.text : '' };
       const screen = ui.view === 'main' || (!sel && ui.view === 'detail')
@@ -525,7 +526,7 @@ export async function liveDashboard(getSnap, { interval = 250, signal, done, out
       const snap = getSnap();
       current = snap;
       paint(true);
-      if (ui.view !== 'main') last = renderDashboard(snap, { width: out.columns || 100, height: out.rows || 34, color, now: now(), frame, readLog });
+      if (ui.view !== 'main') last = renderDashboard(snap, { width: (out.columns || 101) - 1, height: out.rows || 34, color, now: now(), frame, readLog });
       if (quit || signal?.aborted) break;
       // Once you start looking around, the screen stays until you press q.
       if (done?.(snap) && (ui.selected < 0 || !raw)) { finishedAt ??= Date.now(); if (Date.now() - finishedAt >= holdMs) break; }
