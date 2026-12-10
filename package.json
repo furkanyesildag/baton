@@ -1,6 +1,6 @@
 {
   "name": "headagent",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Put one coding agent in charge of the others. A lead on any model asks you first, plans, routes each task to the right model (local ones too), reviews every diff, and a second vendor audits it. Claude Code, Codex, Antigravity, OpenCode, Gemini CLI. Live terminal dashboard, follow-ups, skills, shared rules, handoffs. Zero dependencies, MCP server included.",
   "mcpName": "io.github.furkanyesildag/headagent",
   "type": "module",

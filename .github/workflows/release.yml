@@ -1,14 +1,15 @@
 name: Release
 
-# Push a tag like v0.6.0 (matching package.json) and this publishes everything:
+# Push a tag like v0.6.1 (matching package.json) and this publishes everything:
 #   1. runs the tests,
 #   2. publishes the npm package `headagent` with provenance,
 #   3. publishes server.json to the MCP registry (GitHub OIDC, no secret needed),
 #   4. creates the GitHub release with the notes from CHANGELOG.md.
 #
 # One-time setup on npmjs.com, either:
-#   - Trusted publishing (recommended): package settings → Trusted publisher → GitHub Actions,
-#     repository furkanyesildag/headagent, workflow release.yml. No secret needed.
+#   - Trusted publishing (recommended), no secret needed: run once
+#       npm trust github headagent --file release.yml --repo furkanyesildag/headagent
+#     or on npmjs.com: package settings → Trusted publisher → GitHub Actions, workflow release.yml.
 #   - or a granular access token with publish rights saved as the repo secret NPM_TOKEN.
 # The very first publish of a new package name has to come from a token or `npm publish` by hand.
 
@@ -25,8 +26,8 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
@@ -38,6 +39,8 @@ jobs:
           [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "package.json is $v but the tag is ${GITHUB_REF_NAME}"; exit 1; }
           s=$(node -p "require('./server.json').version")
           [ "$s" = "$v" ] || { echo "server.json is $s but package.json is $v"; exit 1; }
+          c=$(sed -n "s/.*VERSION = '\(.*\)'.*/\1/p" src/version.js)
+          [ "$c" = "$v" ] || { echo "src/version.js is $c but package.json is $v"; exit 1; }
 
       - run: npm test
 

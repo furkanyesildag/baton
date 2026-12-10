@@ -4,8 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-10
+
 ### Changed
 - headagent is on npm: the README has an Install section (requirements, npx, update, uninstall), npm version and download badges, and absolute links and images so it renders the same on npmjs.com as on GitHub; the website links to npm, says how to run it with npx and update it, and counts the current 143 tests.
+- The CI and release workflows use actions/checkout and actions/setup-node v7 (Node 24), and the release publishes to npm through trusted publishing with provenance.
 
 ## [0.6.0] - 2026-12-10
 

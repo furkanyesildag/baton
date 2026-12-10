@@ -14,8 +14,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: [18, 20, 22]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
       - run: node --test test/bundle.test.js test/mcp.test.js test/sessions.test.js test/orchestrate.test.js test/antigravity.test.js test/setup.test.js test/team.test.js test/opencode.test.js test/worktree.test.js test/brief.test.js test/dashboard.test.js test/ship.test.js test/intro.test.js test/onboard.test.js test/steer.test.js test/app.test.js test/flow.test.js test/followup.test.js
