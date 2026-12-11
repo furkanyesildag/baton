@@ -1,9 +1,9 @@
 <div align="center">
 
-<a href="https://furkanyesildag.github.io/headagent/"><img src="https://furkanyesildag.github.io/headagent/assets/banner.png" alt="headagent: put one coding agent in charge of the others. An org chart with an auditor, a lead on Claude Fable 5.2, and members on Codex, Antigravity, OpenCode and Claude" width="100%"></a>
+<a href="https://furkanyesildag.github.io/headagent/"><img src="https://furkanyesildag.github.io/headagent/assets/banner.png" alt="headagent: your AI coding agents, working as one team. You ask the lead for rate limiting and a retry banner; the lead (Claude Fable 5.2) hands the work to Codex, Antigravity, a local OpenCode model and a Claude reviewer, a Codex auditor agrees, and the run is approved for $1.24" width="100%"></a>
 
-**Make Claude Code, Codex, Antigravity and OpenCode work as one team.**<br>
-Put any model in charge: a lead (say Claude Fable 5.2) asks you what it needs to know, plans the work and assigns it to GPT, Gemini, other Claude models or a free local model, and an optional auditor from another vendor checks the lead. They message each other, share a task board, review each other's work and hand off unfinished sessions. You watch the whole team live in your terminal.<br>
+**Your AI coding agents, working as one team.**<br>
+Talk to one lead and it runs Claude Code, Codex, Antigravity and OpenCode for you: the lead (say Claude Fable 5.2) asks you what it needs to know, plans the work and assigns it to GPT, Gemini, other Claude models or a free local model, and an optional auditor from another vendor checks the lead. They message each other, share a task board, review each other's work and hand off unfinished sessions. You watch the whole team live in your terminal, and when it is done you keep talking to the lead.<br>
 Local-first · zero dependencies · MCP server included · MIT
 
 [![npm version](https://img.shields.io/npm/v/headagent?color=cb3837&label=npm)](https://www.npmjs.com/package/headagent)
