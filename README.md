@@ -11,7 +11,7 @@ Local-first · zero dependencies · MCP server included · MIT
 [![CI](https://github.com/furkanyesildag/headagent/actions/workflows/ci.yml/badge.svg)](https://github.com/furkanyesildag/headagent/actions/workflows/ci.yml)
 ![dependencies: 0](https://img.shields.io/badge/dependencies-0-brightgreen)
 ![node ≥ 18](https://img.shields.io/badge/node-%E2%89%A518-blue)
-![MCP server](https://img.shields.io/badge/MCP-server-8A2BE2)
+[![MCP server](https://img.shields.io/badge/MCP-server-8A2BE2)](https://glama.ai/mcp/servers/furkanyesildag/headagent)
 ![Linux · macOS · Windows](https://img.shields.io/badge/os-linux%20%C2%B7%20macos%20%C2%B7%20windows-informational)
 [![license: MIT](https://img.shields.io/badge/license-MIT-black)](https://github.com/furkanyesildag/headagent/blob/main/LICENSE)
 
