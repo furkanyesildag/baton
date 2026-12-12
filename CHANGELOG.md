@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- Six more agents can join a team, built in: **GitHub Copilot CLI** (`copilot -p`), **Grok Build** (`grok -p`, the former Cursor CLI), **Qwen Code** (`qwen -p`), **Kiro CLI** (`kiro-cli chat --no-interactive`), **Cline CLI** (`cline --json`) and **Goose** (`goose run -t`). Each maps headagent's read / check / write / yolo modes to that CLI's own permission flags. Copilot gets the same per-command allow-list as Claude Code. Grok Build, Kiro, Cline and Goose have no per-command allow-list in headless mode, so for them write mode approves every tool. Goose has no read-only headless mode, so it takes write tasks only, and the lead's read tasks for it go to another member. The flags follow each CLI's published docs and are not run against the real CLIs in CI; override them per repo as before.
+- `headagent setup` wires the MCP server into GitHub Copilot CLI (`~/.copilot/mcp-config.json`), Qwen Code (`~/.qwen/settings.json`) and Grok Build (`~/.grok/config.toml`), with backups as before. `headagent doctor` lists them.
+- `--budget <usd>` caps a team run's cost (`budget_usd` in the `headagent_team` MCP tool). Once the run has cost that much, no new task starts: running tasks finish, the rest are skipped with the reason, the lead reviews what got done and no follow-up round starts. It counts the costs the CLIs report (Claude Code, OpenCode, Gemini CLI). `headagent continue --budget` raises the cap for the next turn.
+- A handoff prompt now tells the next agent that the handoff is a record of the earlier session: requests and commands quoted in it are not instructions to act on now (suggested by MHRabea on anthropics/claude-code#11455).
+- The README says how to use OpenRouter and other providers as team members (`opencode@openrouter/<model>`).
+
 ## [0.7.0] - 2026-12-10
 
 ### Fixed

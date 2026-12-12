@@ -55,6 +55,7 @@ function opencodeConfig() {
 }
 
 const codexToml = () => join(process.env.CODEX_HOME || join(home(), '.codex'), 'config.toml');
+const grokToml = () => join(home(), '.grok', 'config.toml');
 
 function run(bin, args, opts = {}) {
   const w = process.platform === 'win32' ? resolveWindowsCommand(bin, args) : { command: bin, args };
@@ -129,6 +130,30 @@ export const CLIENTS = [
   jsonClient('cursor', 'Cursor', () => join(home(), '.cursor', 'mcp.json'), {
     detect: () => onPath('cursor-agent') || existsSync(join(home(), '.cursor')),
   }),
+  jsonClient('copilot', 'GitHub Copilot CLI', () => join(process.env.COPILOT_HOME || join(home(), '.copilot'), 'mcp-config.json'), {
+    detect: () => onPath('copilot') || existsSync(process.env.COPILOT_HOME || join(home(), '.copilot')),
+    extra: { type: 'local', tools: ['*'] },
+  }),
+  jsonClient('qwen', 'Qwen Code', () => join(home(), '.qwen', 'settings.json'), {
+    detect: () => onPath('qwen') || existsSync(join(home(), '.qwen')),
+    extra: { timeout: 1_800_000 },
+  }),
+  {
+    // Grok Build keeps MCP servers in TOML, like Codex: [mcp_servers.<name>] in ~/.grok/config.toml.
+    id: 'grok',
+    label: 'Grok Build',
+    file: grokToml,
+    detect: () => onPath('grok') || existsSync(join(home(), '.grok')),
+    wired: () => /^\s*\[mcp_servers\.headagent\]/m.test(readText(grokToml()) || ''),
+    install(cmd, { dryRun }) {
+      if (this.wired()) return 'already configured';
+      const block = `\n[mcp_servers.headagent]\ncommand = ${JSON.stringify(cmd.command)}\nargs = ${JSON.stringify(cmd.args)}\ntool_timeout_sec = 1800\n`;
+      if (dryRun) return `would append [mcp_servers.headagent] to ${grokToml()}`;
+      backup(grokToml());
+      writeText(grokToml(), (readText(grokToml()) || '').replace(/\s*$/, '\n') + block);
+      return `added to ${grokToml()}`;
+    },
+  },
 ];
 
 export function setup({ only, dryRun = false } = {}) {
@@ -153,7 +178,7 @@ function version(bin) {
   return (r.stdout || r.stderr || '').trim().split('\n')[0].slice(0, 60) || 'installed';
 }
 
-const BINS = { claude: 'claude', codex: 'codex', antigravity: 'agy', gemini: 'gemini', opencode: 'opencode', cursor: 'cursor-agent' };
+const BINS = { claude: 'claude', codex: 'codex', antigravity: 'agy', gemini: 'gemini', opencode: 'opencode', cursor: 'cursor-agent', copilot: 'copilot', grok: 'grok', qwen: 'qwen', kiro: 'kiro-cli', cline: 'cline', goose: 'goose' };
 
 /**
  * Codex's Linux sandbox is bubblewrap. Where unprivileged user namespaces are blocked (Ubuntu 23.10+

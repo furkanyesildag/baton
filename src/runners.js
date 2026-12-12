@@ -328,7 +328,100 @@ export const RUNNERS = {
       return { output: pick(j, 'response', 'result', 'text') ?? stdout.trim(), isError: Boolean(j.error), usage: usageOf(j) };
     },
   },
+  // ---- The runners below follow each CLI's published headless docs (December 2026); none is
+  // exercised against the real CLI in CI. When a flag drifts, override it per repo (see the top).
+  copilot: {
+    label: 'GitHub Copilot CLI',
+    bin: 'copilot',
+    // `copilot -p` denies anything needing approval unless allowed: read/check allow plain inspection
+    // and the verify commands, with the write tool denied; write also allows edits; yolo is --allow-all.
+    // -s prints only the agent's final answer. Reads AGENTS.md and .github/copilot-instructions.md.
+    args: (prompt, mode, ctx = {}) => ['-p', prompt, '-s', ...modelFlag('--model', ctx.model), ...copilotPermissions(mode)],
+    parse: (stdout) => ({ output: plain(stdout) }),
+  },
+  grok: {
+    label: 'Grok Build',
+    bin: 'grok',
+    // Cursor's CLI became Grok Build (docs.grok.com/build). Headless: `grok -p`. It has no per-command
+    // allow-list, so write mode approves every tool (as yolo does); read and check approve none.
+    args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'json', '--no-auto-update', ...modelFlag('--model', ctx.model),
+      ...(mode === 'write' || mode === 'yolo' ? ['--always-approve'] : [])],
+    parse: parseGenericJson,
+    writeApprovesAll: true,
+  },
+  qwen: {
+    label: 'Qwen Code',
+    bin: 'qwen',
+    // A Gemini CLI fork: same -p / --approval-mode, plus a plan mode. Reads QWEN.md and AGENTS.md.
+    args: (prompt, mode, ctx = {}) => ['-p', prompt, '--output-format', 'json', ...modelFlag('--model', ctx.model),
+      '--approval-mode', { read: 'plan', check: 'default', write: 'auto-edit', yolo: 'yolo' }[mode]],
+    parse: parseGenericJson,
+  },
+  kiro: {
+    label: 'Kiro CLI',
+    bin: 'kiro-cli',
+    // `kiro-cli chat --no-interactive` denies every tool that is not trusted. It has no per-command
+    // trust in this form, so write mode trusts all tools (as yolo does); read and check trust none.
+    args: (prompt, mode, ctx = {}) => ['chat', '--no-interactive', ...modelFlag('--model', ctx.model),
+      ...(mode === 'write' || mode === 'yolo' ? ['--trust-all-tools'] : []), prompt],
+    parse: (stdout) => ({ output: plain(stdout) }),
+    writeApprovesAll: true,
+  },
+  cline: {
+    label: 'Cline CLI',
+    bin: 'cline',
+    // `cline <prompt>` runs headless and auto-approves (act mode). read and check run in plan mode,
+    // which cannot edit or run commands. --json: NDJSON events ending in { type: 'run_result', text }.
+    args: (prompt, mode, ctx = {}) => ['--json', ...modelFlag('--model', ctx.model), ...(mode === 'read' || mode === 'check' ? ['--plan'] : []), prompt],
+    parse: parseCline,
+    writeApprovesAll: true,
+  },
+  goose: {
+    label: 'Goose',
+    bin: 'goose',
+    // `goose run -t` with GOOSE_MODE=auto. Goose has no read-only headless mode (its approval modes
+    // would wait for a human), so it only takes write and yolo tasks. Reads AGENTS.md and .goosehints.
+    modes: ['write', 'yolo'],
+    args: (prompt, mode, ctx = {}) => ['run', '--no-session', '-q', ...modelFlag('--model', ctx.model), '-t', prompt],
+    env: () => ({ GOOSE_MODE: 'auto' }),
+    parse: (stdout) => ({ output: plain(stdout) }),
+    writeApprovesAll: true,
+  },
 };
+
+/** Terminal output without color codes. */
+const plain = (s) => String(s).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').trim();
+
+/** Copilot CLI tool permissions per mode. */
+export function copilotPermissions(mode) {
+  if (mode === 'yolo') return ['--allow-all'];
+  // `shell(ls:*)` allows ls with any arguments; `shell(npm test)` is that exact command (Copilot's documented forms).
+  const allow = [...LOOK_CMDS.map((c) => `shell(${c}:*)`), ...(mode === 'read' ? GIT_READ_CMDS : VERIFY_CMDS).map((c) => `shell(${c})`)];
+  return [...allow.flatMap((t) => ['--allow-tool', t]), ...(mode === 'write' ? ['--allow-tool', 'write'] : ['--deny-tool', 'write'])];
+}
+
+/** A CLI's JSON result: one object, or an array / JSONL of messages ending in { type: 'result' }. */
+function parseGenericJson(stdout) {
+  let j = lastJson(stdout);
+  if (Array.isArray(j)) j = j.findLast((m) => m?.type === 'result') || j.at(-1);
+  if (!j || typeof j !== 'object') return { output: plain(stdout) };
+  const text = pick(j, 'result', 'response', 'text', 'output', 'message', 'content');
+  const err = j.is_error || j.error ? (typeof j.error === 'string' ? j.error : j.error?.message || 'error') : null;
+  return { output: text ?? (err || plain(stdout)), isError: Boolean(err), session: pick(j, 'session_id', 'sessionId', 'conversation_id') || undefined, usage: usageOf(j) };
+}
+
+/** Cline --json: NDJSON with a final run_result, or run_aborted / error. */
+function parseCline(stdout) {
+  let text = null; const errors = []; let session;
+  for (const line of stdout.split('\n')) {
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    session ||= pick(e, 'sessionId', 'session_id', 'taskId');
+    if (e.type === 'run_result') text = pick(e, 'text', 'result') ?? text;
+    else if (e.type === 'run_aborted' || e.type === 'error') errors.push(pick(e, 'message', 'reason', 'error') || e.type);
+  }
+  return { output: text ?? (errors.join('\n') || plain(stdout)), isError: text === null && errors.length > 0, session: session || undefined };
+}
 
 export const RUNNER_IDS = Object.keys(RUNNERS);
 
@@ -470,6 +563,7 @@ export function runAgent(agent, prompt, { cwd = process.cwd(), mode = 'read', ti
   let runner;
   try { runner = getRunner(agent, manifest); } catch (e) { return fail(e.message); }
 
+  if (runner.modes && !runner.modes.includes(mode)) return fail(`${runner.label} runs only in ${runner.modes.join(' or ')} mode here, not ${mode}: give it a writing task, or another agent the ${mode} work.`);
   if (resume && !runner.resumable) return fail(`${runner.label} cannot resume a session.`);
   const ctx = { tmp: mkdtempSync(join(tmpdir(), 'headagent-run-')), model, resume, cwd };
   const args = runner.args(prompt, mode, ctx);

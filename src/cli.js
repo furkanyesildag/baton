@@ -6,7 +6,7 @@ import { buildHandoff, listHandoffs, readHandoff, renderHandoff, resumePrompt, s
 import { completeTask, createTask, inbox, listAgents, listTasks, readLog, readState, send, sleep, waitInbox } from './bus.js';
 import { serve } from './mcp.js';
 import { ROLES, defaultChain, delegate, fanout, manifestOf, parseChain, relay, work } from './orchestrate.js';
-import { installedAgents } from './runners.js';
+import { RUNNER_IDS, installedAgents } from './runners.js';
 import { parseAgentSpec } from './spec.js';
 import { followUpRun, orgChart, recoverRun, resolveTeam, runTeam, turnTasks } from './team.js';
 import { demoRun, liveDashboard, loadTimeline, renderDashboard, snapshot } from './tui.js';
@@ -53,6 +53,7 @@ const HELP = [
   row('--lead / --members', 'agent[@model][:role], e.g. codex@gpt-6-luna:backend; roles like review make a member read-only; model+model lets the lead pick per task'),
   row('--audit <agent@model|auto>', 'an independent auditor from another vendor checks the lead\'s result', '--audit-rounds 1'),
   row('--worktrees', 'each writer works in its own git worktree, in parallel; changes merge back when done'),
+  row('--budget <usd>', 'cost cap: once the run has cost this much (as the CLIs report it), no new task starts'),
   row('--no-grill · --brief <file>', 'skip the lead\'s questions, or bring your own brief'),
   row('--branch [name] · --pr', 'if approved: commit to a new branch and switch to it; --pr also pushes + opens a draft PR', '--stay: keep your branch, changes uncommitted · --push · --base <branch> · --no-draft'),
   row('--team <name> · --rounds 1', 'a team saved in .headagent/headagent.json · follow-up rounds after the lead\'s review', '--dry-run · --no-ui · --timeout <sec>'),
@@ -149,9 +150,19 @@ const LAUNCHERS = {
   gemini: (p) => ['gemini', ['-i', p]],
   cursor: (p) => ['cursor-agent', [p]],
   opencode: (p) => ['opencode', ['--prompt', p]],
+  qwen: (p) => ['qwen', ['-i', p]],
+  kiro: (p) => ['kiro-cli', ['chat', p]],
 };
 
 const timeout = (args) => (args.timeout ? Number(args.timeout) * 1000 : undefined);
+
+/** --budget 5 or --budget $5: stop starting tasks once the run has cost that many US dollars. */
+export function budgetArg(args) {
+  if (args.budget === undefined || args.budget === true) return null;
+  const n = Number(String(args.budget).replace(/^\$/, ''));
+  if (!(n > 0)) throw new Error(`--budget takes an amount in US dollars, e.g. --budget 5 (got "${args.budget}").`);
+  return n;
+}
 
 function printRun(r) {
   const head = `${r.ok ? green('✓') : red('✗')} ${bold(r.agent)} ${dim(`${Math.round(r.durationMs / 1000)}s`)}`;
@@ -376,6 +387,7 @@ const COMMANDS = {
     let goal = args._.join(' ');
     const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY && !process.env.CI);
     let team;
+    budgetArg(args); // a bad --budget fails now, not after the lead's questions
     let worktrees = Boolean(args.worktrees);
     let grill = interactive && !args['no-grill'];
     if (!goal && interactive && !args['dry-run'] && !args.lead && !args.members && !args.team) {
@@ -396,7 +408,7 @@ const COMMANDS = {
     let briefQa = [];
     let briefUsage = null; let leadSession = null;
     if (grill && !brief) ({ brief, briefQa, briefUsage, leadSession } = await interviewLead(cwd, { goal, team, manifest, timeoutMs: timeout(args) }));
-    await watchTeamJob(cwd, args, { team, manifest, interactive, start: (onEvent) => runTeam(cwd, { goal, team, rounds, auditRounds, worktrees, brief, briefQa, briefUsage, leadSession, timeoutMs: timeout(args), from: args.as || 'human', onEvent }) });
+    await watchTeamJob(cwd, args, { team, manifest, interactive, start: (onEvent) => runTeam(cwd, { goal, team, rounds, auditRounds, worktrees, brief, briefQa, briefUsage, leadSession, timeoutMs: timeout(args), from: args.as || 'human', onEvent, budget: budgetArg(args) }) });
   },
 
   /**
@@ -443,7 +455,7 @@ const COMMANDS = {
     console.log(`${cyan('◆')} ${bold('Continuing')} ${rec.goal.split('\n')[0].slice(0, 80)} ${dim(`(${rec.id})`)}${rec.leadSession ? dim(' · the lead continues its session') : ''}`);
     const rounds = args.rounds === undefined ? 1 : Number(args.rounds);
     const auditRounds = args['audit-rounds'] === undefined ? 1 : Number(args['audit-rounds']);
-    await watchTeamJob(cwd, args, { team: rec.team, manifest: manifestOf(cwd), interactive, start: (onEvent) => followUpRun(cwd, { runId: rec.id, feedback: text, from: args.as || 'human', onEvent, rounds, auditRounds, timeoutMs: timeout(args) }) });
+    await watchTeamJob(cwd, args, { team: rec.team, manifest: manifestOf(cwd), interactive, start: (onEvent) => followUpRun(cwd, { runId: rec.id, feedback: text, from: args.as || 'human', onEvent, rounds, auditRounds, timeoutMs: timeout(args), budget: budgetArg(args) }) });
   },
 
   ship(args, cwd) {
@@ -602,7 +614,7 @@ const COMMANDS = {
     console.log(`  ${ok(d.repo.bundle)} .headagent/ bundle${d.repo.bundle ? '' : dim(' → headagent init')}`);
     if (d.repo.bundle) console.log(`  ${ok(d.repo.drift === 0)} agent files in sync${d.repo.drift ? yellow(` (${d.repo.drift} drifted → headagent sync)`) : ''}`);
     console.log(`\n${bold('Bus')}  ${d.bus.agents} agent(s) seen · ${d.bus.open} open / ${d.bus.claimed} claimed task(s)`);
-    const runnable = d.agents.filter((a) => a.cli && ['claude', 'codex', 'antigravity', 'gemini', 'opencode'].includes(a.id)).length;
+    const runnable = d.agents.filter((a) => a.cli && RUNNER_IDS.includes(a.id)).length;
     console.log(`\n${runnable >= 2 ? green('Ready for cross-agent relays.') : runnable === 1 ? yellow('One agent CLI found — install a second to relay across vendors.') : yellow('No agent CLI found on PATH.')}`);
   },
 
