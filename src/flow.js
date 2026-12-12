@@ -976,7 +976,7 @@ export function conversationScreen(app, ctl) {
 }
 
 const readFileSyncSafe = (p) => { try { return readFileSync(p, 'utf8'); } catch { return ''; } };
-const agentLabelOf = (id) => ({ claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', antigravity: 'Antigravity', gemini: 'Gemini CLI' }[id] || id);
+const agentLabelOf = (id) => ({ claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', antigravity: 'Antigravity', gemini: 'Gemini CLI', copilot: 'Copilot CLI', grok: 'Grok Build', qwen: 'Qwen Code', kiro: 'Kiro CLI', cline: 'Cline', goose: 'Goose' }[id] || id);
 
 /** Open the lead's session in its own interactive CLI (claude --resume, codex resume…), or null. */
 function openLead(r) {

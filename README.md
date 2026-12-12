@@ -161,10 +161,19 @@ The Gemini CLI runner follows its official headless docs but hasn't been run for
 | **Google Antigravity** (IDE + `agy`) | `AGENTS.md` / `GEMINI.md` + `.agents/rules/` | `trigger: glob / model_decision` | brain artifacts (`task.md`, plan, walkthrough) | `agy -p` | yes |
 | **Gemini CLI** | `GEMINI.md` | inlined | — | `gemini -p` | yes |
 | **OpenCode** (any provider, incl. free and local models) | `AGENTS.md` | inlined | — | `opencode run` | yes |
-| **Cursor** | `.cursor/rules/*.mdc` | `globs` | — | via [custom runner](#custom-runners) | yes |
-| **GitHub Copilot** | `.github/copilot-instructions.md` | `applyTo` | — | — | yes (VS Code) |
+| **GitHub Copilot** (CLI + VS Code) | `.github/copilot-instructions.md` + `AGENTS.md` | `applyTo` | — | `copilot -p` | yes |
+| **Cursor** | `.cursor/rules/*.mdc` | `globs` | — | its CLI is now Grok Build ↓ | yes |
+| **Grok Build** | `AGENTS.md` | inlined | — | `grok -p` | yes |
+| **Qwen Code** | `AGENTS.md` | inlined | — | `qwen -p` | yes |
+| **Kiro CLI** | `AGENTS.md` | inlined | — | `kiro-cli chat --no-interactive` | yes |
+| **Cline CLI** | `AGENTS.md` | inlined | — | `cline --json` | yes |
+| **Goose** | `AGENTS.md` | inlined | — | `goose run -t` (write tasks only) | yes |
 | **Windsurf** | `.windsurf/rules/*.md` | `trigger` | — | — | yes |
-| **Cline**, Amp, Jules, Zed… | `.clinerules/`, `AGENTS.md` | inlined | — | via [custom runner](#custom-runners) | yes |
+| Amp, Junie, Jules, Zed, Aider… | `AGENTS.md` | inlined | — | via [custom runner](#custom-runners) | yes |
+
+The runners for Copilot CLI, Grok Build, Qwen Code, Kiro, Cline and Goose follow each CLI's published headless docs. CI does not run them against the real CLIs, so if a flag changes, override it with a [custom runner](#custom-runners) and please open an issue. Grok Build, Kiro, Cline and Goose have no per-command allow-list in headless mode, so for them **write mode approves every tool** (the same as yolo). Use `--worktrees` to keep their changes in a separate checkout. Goose has no read-only headless mode, so it only gets write tasks, and the lead's read tasks go to another member.
+
+**OpenRouter, Ollama and other model providers.** Any provider an agent's CLI supports works as a team member. With OpenCode: `opencode@openrouter/anthropic/claude-sonnet-5-5` (set `OPENROUTER_API_KEY`), `opencode@ollama/qwen2.5-coder:14b` locally. Goose, Cline and Qwen Code have their own OpenRouter providers too; set them up in that CLI and pass the model with `@model`.
 
 ## Teams: one lead, any models
 
@@ -188,6 +197,8 @@ How a run goes:
 3. **Review.** The lead reads the results and the real `git diff`, then answers `VERDICT: APPROVE` or `CHANGES` with follow-up tasks. Follow-ups run for up to `--rounds` extra rounds (default 1).
 4. **Audit (optional).** With `--audit codex@gpt-6-luna` (or `--audit auto`, which picks a different vendor than the lead), an independent auditor reviews the goal, the members' reports, the real diff and the lead's sign-off. If it answers `CHANGES`, its findings go back to the lead, which plans and runs follow-ups. Then the auditor checks again, up to `--audit-rounds` times (default 1). If it still disagrees, the run ends as `audit-rejected` and the findings are in the report.
 5. **Report.** You get a full report in `.headagent/runs/`, with cost per agent where the CLI reports it (Claude Code) and tokens for the others.
+
+**Cap the cost.** `--budget 5` (or `budget_usd` in the MCP tool) stops a run from starting new tasks once it has cost $5. Running tasks finish, the rest are skipped with the reason, and the lead reviews what got done. The cap counts the costs the CLIs report (Claude Code, OpenCode, Gemini CLI); CLIs that only report tokens are not counted. `headagent continue "…" --budget 10` raises the cap for the next turn.
 
 Keep your org in `.headagent/headagent.json` and run it with `headagent team "<goal>"` (or `--team <name>`):
 
@@ -416,6 +427,23 @@ tool_timeout_sec = 1800   # delegation can take minutes
 { "mcpServers": { "headagent": { "command": "npx", "args": ["-y", "headagent", "mcp"] } } }
 ```
 </details>
+<details><summary><b>GitHub Copilot CLI</b>: <code>~/.copilot/mcp-config.json</code> · <b>Qwen Code</b>: <code>~/.qwen/settings.json</code></summary>
+
+```json
+{ "mcpServers": { "headagent": { "type": "local", "command": "npx", "args": ["-y", "headagent", "mcp"], "tools": ["*"] } } }
+```
+Qwen Code takes the same entry without `type` and `tools`.
+</details>
+<details><summary><b>Grok Build</b>: <code>~/.grok/config.toml</code></summary>
+
+```toml
+[mcp_servers.headagent]
+command = "npx"
+args = ["-y", "headagent", "mcp"]
+tool_timeout_sec = 1800
+```
+Grok Build also reads Claude Code's `~/.claude.json` and `.cursor/mcp.json`. Kiro, Cline and Goose: add the same command with `kiro-cli mcp add`, `cline mcp add headagent -- npx -y headagent mcp` or `goose configure`.
+</details>
 <details><summary><b>OpenCode</b>: <code>~/.config/opencode/opencode.json</code></summary>
 
 ```json
@@ -498,7 +526,7 @@ headagent isn't the only way to get agents working together. Here is how it rela
 
 **Will two agents edit the same files at once?** Not by default. `team` runs one writing task at a time (readers run in parallel), `relay` is sequential, and `fanout` defaults to read-only. Agents working side by side in their own terminals lease files with `headagent_claim_files`, and `headagent locks` shows who holds what.
 
-**Which models can I use?** Any model the agent's CLI accepts. headagent passes it through to `--model`. Examples: `claude@claude-fable-5-2`, `claude@claude-sonnet-5-5`, `codex@gpt-6-luna`, `antigravity@gemini-4-hydrogen-medium`, `opencode@ollama/qwen2.5-coder:14b`. `codex debug models`, `agy models` and `opencode models` list the current names, and the start screen (`headagent`) shows them for you.
+**Which models can I use?** Any model the agent's CLI accepts. headagent passes it through to `--model`. Examples: `claude@claude-fable-5-2`, `claude@claude-sonnet-5-5`, `codex@gpt-6-luna`, `antigravity@gemini-4-hydrogen-medium`, `opencode@ollama/qwen2.5-coder:14b`, `opencode@openrouter/anthropic/claude-sonnet-5-5`, `copilot@gpt-6-luna`, `qwen@qwen3-coder-plus`. `codex debug models`, `agy models` and `opencode models` list the current names, and the start screen (`headagent`) shows them for you.
 
 **How stable are the transcript formats and CLI flags?** Claude Code and Codex flags follow their official headless docs; Antigravity CLI details come from its CLI reference and community guides and are newer. The formats are undocumented and change. Parsers are tolerant, runners are overridable, and a broken format is a one-fixture PR. Please open an issue.
 
@@ -508,6 +536,7 @@ headagent isn't the only way to get agents working together. Here is how it rela
 
 - [ ] Session readers for Cursor and OpenCode
 - [x] OpenCode runner (free and local models as team members)
+- [x] Copilot CLI, Grok Build, Qwen Code, Kiro, Cline and Goose runners
 - [x] Git-worktree isolation for parallel `write` workers (`--worktrees`)
 - [ ] `headagent watch`: continuous handoff snapshots
 - [x] Live terminal dashboard (`headagent top`)

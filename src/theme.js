@@ -85,6 +85,12 @@ export const VENDORS = {
   gemini: '#6CA0F0',
   antigravity: '#A98BF0',
   opencode: '#D7AF87',
+  copilot: '#9AA6B2',
+  grok: '#E8E8E8',
+  qwen: '#7B6CF6',
+  kiro: '#9046FF',
+  cline: '#5EC4E0',
+  goose: '#F2C14E',
 };
 
 /** 'truecolor' | '256' | null for this process (NO_COLOR and dumb terminals turn color off). */

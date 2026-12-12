@@ -325,3 +325,15 @@ test('check mode: reviewers may run tests but never edit', () => {
   assert.ok(getRunner('gemini').args('P', 'check', ctx).includes('default'));
   assert.ok(getRunner('antigravity').args('P', 'check', ctx).includes('plan'));
 });
+
+test('budget: once the run has cost its cap, no new task starts and the rest are skipped', async () => {
+  const { root, put } = repo(['alpha', 'beta']);
+  // Every fake run costs $0.01: the plan (0.01) + t1 (0.02) is under 0.025, t2 takes it to 0.03, so t3 never starts.
+  put('plan.json', { tasks: ['t1', 't2', 't3'].map((id) => ({ id, title: `Step ${id}`, assignee: 'beta', mode: 'write' })) });
+  const res = await runTeam(root, { goal: 'Three steps', team: normalizeTeam({ lead: 'alpha', members: ['beta'] }), rounds: 0, budget: 0.025 });
+  assert.deepEqual(res.tasks.map((t) => t.status), ['done', 'done', 'skipped']);
+  assert.match(res.tasks[2].error, /skipped: the run reached its budget/);
+  const rec = latestRun(root);
+  assert.equal(rec.budgetUsd, 0.025);
+  assert.ok(readLog(root).some((m) => /Budget reached/.test(m.text)));
+});

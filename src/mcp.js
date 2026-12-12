@@ -189,6 +189,7 @@ export const TOOLS = [
         brief: str('Optional brief agreed with the human before the run: decisions and acceptance criteria. Clarify the goal with your user first (ask about scope, edge cases, interfaces, what "done" means; look facts up yourself) and pass the result here. The plan, the review and the audit are checked against it.'),
         worktrees: { type: 'boolean', description: 'Give each writing member its own git worktree so writers run in parallel; changes merge back into the working tree when each task ends (default false: one writer at a time).' },
         timeout_seconds: { type: 'number', description: 'Per agent run (default 900).' },
+        budget_usd: { type: 'number', description: 'Optional cost cap in US dollars: once the run has cost this much (as the CLIs report it), no new task starts; running ones finish.' },
         branch: str('Optional: when the run is approved, commit the team\'s changes (only theirs, not uncommitted work from before the run) to a new branch and move the working tree onto it. A branch name, or "auto" for headagent/<goal-slug>.'),
         pr: { type: 'boolean', description: 'Implies branch: also push it and open a draft pull request (gh). Only when the user asked for a PR.' },
       },
@@ -251,6 +252,11 @@ export function canonicalAgent(clientName = '') {
   if (/antigravity|\bagy\b|jetski/.test(n)) return 'antigravity';
   if (/gemini/.test(n)) return 'gemini';
   if (/opencode/.test(n)) return 'opencode';
+  if (/grok/.test(n)) return 'grok';
+  if (/qwen/.test(n)) return 'qwen';
+  if (/kiro/.test(n)) return 'kiro';
+  if (/cline/.test(n)) return 'cline';
+  if (/goose/.test(n)) return 'goose';
   if (/cursor/.test(n)) return 'cursor';
   if (/windsurf|cascade/.test(n)) return 'windsurf';
   if (/copilot|vscode|visual studio code/.test(n)) return 'copilot';
@@ -393,7 +399,7 @@ export async function callTool(name, args = {}, ctx = {}) {
       const team = resolveTeam(cwd, { team: args.team, lead: args.lead, members: args.members, audit: args.audit });
       if (Object.values(flatModes(team)).includes('yolo')) checkMode('yolo');
       const res = await runTeam(cwd, {
-        goal: args.goal, team, rounds: args.rounds === undefined ? 1 : Number(args.rounds), from: me(), worktrees: Boolean(args.worktrees), brief: args.brief || null,
+        goal: args.goal, team, rounds: args.rounds === undefined ? 1 : Number(args.rounds), from: me(), worktrees: Boolean(args.worktrees), brief: args.brief || null, budget: Number(args.budget_usd) > 0 ? Number(args.budget_usd) : null,
         timeoutMs: (Number(args.timeout_seconds) || 900) * 1000,
       });
       let shipText = '';

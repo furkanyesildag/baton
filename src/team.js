@@ -18,7 +18,10 @@ import { appendMemory, bundlePath, ensureIgnored, parseMemory } from './bundle.j
 import { conversationIds, conversationRecap, conversationRel, readConversation, writeConversation } from './conversation.js';
 import { claimTask, completeTask, createTask, inbox, logOffset, readLogFrom, readState, releaseFiles, send, updateRun } from './bus.js';
 import { manifestOf, verdictOf } from './orchestrate.js';
-import { MODES, SHELL_HINT, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker } from './runners.js';
+import { MODES, RUNNERS, SHELL_HINT, delegatePrompt, getRunner, installedAgents, runSteerable, steerMarker } from './runners.js';
+
+/** Can this member take read (research / review) tasks? Goose, say, runs only in write mode. */
+const canRead = (m) => !RUNNERS[m.agent]?.modes || RUNNERS[m.agent].modes.includes('check');
 import { readText, slugify, truncate, writeText } from './util/fs.js';
 import { applyPatch, createWorktree, diffStat, rebaseSnapshot, diffSince, isGitRepo, removeWorktree, snapshotCommit, worktreePatch } from './worktree.js';
 import { parseAgentSpec } from './spec.js';
@@ -89,7 +92,7 @@ export function resolveTeam(root, opts = {}) {
 /** An auditor from a different vendor than the lead when one is installed, else the lead's own CLI. */
 export function autoAuditor(manifest, lead) {
   const have = installedAgents(manifest).filter((a) => a.installed).map((a) => a.id);
-  const other = ['codex', 'gemini', 'antigravity', 'opencode', 'claude'].find((a) => a !== lead.agent && have.includes(a));
+  const other = ['codex', 'gemini', 'antigravity', 'opencode', 'copilot', 'qwen', 'grok', 'kiro', 'claude'].find((a) => a !== lead.agent && have.includes(a));
   return other ? { agent: other, name: 'auditor' } : { agent: lead.agent, model: lead.model, name: 'auditor' };
 }
 
@@ -106,7 +109,7 @@ function pickTeam(root, { team, lead, members } = {}) {
     return normalizeTeam(teams[name]);
   }
   const have = installedAgents(manifest).filter((a) => a.installed).map((a) => a.id);
-  if (!have.length) throw new Error('No agent CLIs found on PATH (claude, codex, agy, gemini, opencode). Install one, or pass --lead/--members.');
+  if (!have.length) throw new Error('No agent CLIs found on PATH (claude, codex, agy, opencode, copilot, grok, qwen, kiro-cli, cline, goose…). Install one, or pass --lead/--members.');
   const leadId = autoLead(manifest, have);
   const others = have.filter((a) => a !== leadId);
   const auto = others.length
@@ -116,7 +119,7 @@ function pickTeam(root, { team, lead, members } = {}) {
 }
 
 function autoLead(manifest, have = installedAgents(manifest).filter((a) => a.installed).map((a) => a.id)) {
-  return ['claude', 'codex', 'antigravity', 'gemini', 'opencode'].find((a) => have.includes(a)) || have[0] || 'claude';
+  return ['claude', 'codex', 'antigravity', 'gemini', 'opencode'].find((a) => have.includes(a)) || have.find((a) => canRead({ agent: a })) || 'claude';
 }
 
 /** Flatten a team tree in display order: [{ node, depth, parent, last, prefix }]. */
@@ -152,7 +155,7 @@ export function orgChart(lead, manifest = {}, T = null) {
 function rosterText(lead, manifest) {
   return lead.members.map((m) => {
     const models = m.models?.length > 1 ? ` — models: ${m.models.map((x, i) => `${x}${i ? '' : ' (default)'}`).join(', ')}` : '';
-    return `- ${m.name}: ${describeNode({ ...m, models: undefined }, manifest)}${models}${m.role ? ` — ${m.role}` : ''} — ${m.mode === 'read' ? 'read-only (research / review)' : 'can edit files'}${m.members.length ? ` — leads a sub-team of ${m.members.length}` : ''}`;
+    return `- ${m.name}: ${describeNode({ ...m, models: undefined }, manifest)}${models}${m.role ? ` — ${m.role}` : ''} — ${m.mode === 'read' ? 'read-only (research / review)' : canRead(m) ? 'can edit files' : 'can edit files; write tasks only'}${m.members.length ? ` — leads a sub-team of ${m.members.length}` : ''}`;
   }).join('\n');
 }
 
@@ -212,8 +215,12 @@ export function parsePlan(text, lead) {
     let mode = t.mode === 'read' ? 'read' : 'write';
     if (member) assignee = member.name;
     else assignee = (mode === 'write' ? writers[0] : lead.members[0])?.name || lead.members[0].name;
-    const m = lead.members.find((x) => x.name === assignee);
+    let m = lead.members.find((x) => x.name === assignee);
     if (m.mode === 'read') mode = 'read';
+    if (mode === 'read' && !canRead(m)) {
+      const other = lead.members.find((x) => x.mode === 'read' && canRead(x)) || lead.members.find(canRead);
+      if (other) { m = other; assignee = other.name; }
+    }
     return {
       key: id,
       title: truncate(String(t.title || t.prompt || `Task ${i + 1}`), 120),
@@ -389,13 +396,13 @@ export function newRunId(goal) {
  * Everything lands in the same run (its tasks, report and dashboard); shipping afterwards ships
  * the whole change, or only the follow-up if the run was already shipped.
  */
-export async function followUpRun(root, { runId, feedback, timeoutMs, from = 'human', onEvent, rounds = 1, auditRounds = 1, via = null } = {}) {
+export async function followUpRun(root, { runId, feedback, timeoutMs, from = 'human', onEvent, rounds = 1, auditRounds = 1, via = null, budget = null } = {}) {
   if (!feedback?.trim()) throw new Error('Say what should change.');
   const rec = continuable(root, runId);
   if (!rec || rec.kind !== 'team') throw new Error(`No team run ${runId}.`);
   if (!rec.ended) throw new Error('That run is still going: message the lead or send a task back from the dashboard instead.');
   if (!rec.team) throw new Error('That run is from an older headagent that did not record its team, so it cannot be continued. Start a new run.');
-  return runTeam(root, { goal: rec.goal, team: rec.team, rounds, auditRounds, timeoutMs, from, onEvent, runId, worktrees: rec.worktrees, brief: rec.brief, followUp: feedback.trim(), followUpVia: via, leadSession: rec.leadSession || null });
+  return runTeam(root, { goal: rec.goal, team: rec.team, rounds, auditRounds, timeoutMs, from, onEvent, runId, worktrees: rec.worktrees, brief: rec.brief, followUp: feedback.trim(), followUpVia: via, leadSession: rec.leadSession || null, budget });
 }
 
 /** The tasks of one turn of a conversation: 0 is the goal, n is follow-up n (its audit rounds too). */
@@ -500,7 +507,7 @@ export function recoverRun(root, runId) {
   return isStale(rec) ? closeRun(root, runId, { reason: 'headagent stopped before the team finished (the app or terminal running it was closed, or it crashed)' }) : rec || null;
 }
 
-async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null, followUp = null, followUpVia = null, leadSession = null } = {}) {
+async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeoutMs, from = 'human', onEvent, runId = newRunId(goal), worktrees = false, brief = null, briefQa = [], briefUsage = null, followUp = null, followUpVia = null, leadSession = null, budget = null } = {}) {
   if (!goal?.trim()) throw new Error('A team needs a goal.');
   const manifest = manifestOf(root);
   const lead = team || resolveTeam(root);
@@ -539,12 +546,13 @@ async function teamTurn(root, { goal, team, rounds = 1, auditRounds = 1, timeout
       r.followUps = [...(r.followUps || []), { n: fuN, text: truncate(followUp, 4000), from, at: nowIso(), after: r.status, ...(followUpVia ? { via: followUpVia } : {}) }];
       if (r.shipped) { r.shippedBefore = [...(r.shippedBefore || []), r.shipped]; r.shipped = null; }
       Object.assign(r, { status: 'planning', ended: null, round: 1, rounds: rounds + 1, baseSnapshot, endSnapshot: null, owner: ownerNow(), leadInbox: null });
+      if (Number(budget) > 0) r.budgetUsd = Number(budget); // a follow-up may raise the cap
       if (r.audit) r.audit = { status: 'pending', round: 0 };
       for (const n of Object.values(r.nodes || {})) { n.status = 'idle'; n.task = null; }
     });
   } else updateRun(root, runId, (r) => {
     Object.assign(r, {
-      kind: 'team', goal, status: 'planning', started: nowIso(), ended: null, round: 1, rounds: rounds + 1, costUsd: 0, from,
+      kind: 'team', goal, status: 'planning', started: nowIso(), ended: null, round: 1, rounds: rounds + 1, costUsd: 0, from, budgetUsd: Number(budget) > 0 ? Number(budget) : null,
       ...teamNodes(lead, manifest),
       audit: lead.auditor ? { status: 'pending', round: 0 } : null,
       tasks: [],
@@ -826,6 +834,12 @@ async function steerableRun(root, { runId, node, sink, emit, task, sync, watch }
   });
 }
 
+/** The run when it has a budget and has spent it (costs the CLIs report: Claude Code, OpenCode, Gemini…), else null. */
+export function overBudget(root, runId) {
+  const r = readState(root).runs?.[runId];
+  return r?.budgetUsd > 0 && (r.costUsd || 0) >= r.budgetUsd ? { costUsd: r.costUsd || 0, budgetUsd: r.budgetUsd } : null;
+}
+
 function setNode(root, runId, name, patch, usage) {
   updateRun(root, runId, (r) => {
     const n = r.nodes?.[name];
@@ -935,7 +949,7 @@ async function leadLoop(root, { goal, lead, rounds, timeoutMs, manifest, runId, 
     status = verdict === 'APPROVE' ? 'approved' : verdict === 'CHANGES' ? 'changes-requested' : all.some((t) => t.status === 'failed') ? 'failed' : 'done';
     if (verdict !== 'CHANGES' || round > rounds) break;
     const follow = parsePlan(review, lead);
-    if (!follow?.length) break;
+    if (!follow?.length || overBudget(root, runId)) break;
     round += 1;
     if (top) updateRun(root, runId, (r) => { r.round = round; });
     plan = follow.map((t) => ({ ...t, key: `r${round}${t.key}`, dependsOn: t.dependsOn.map((d) => `r${round}${d}`) }));
@@ -1021,6 +1035,21 @@ async function execute(root, { tasks: plan, lead, timeoutMs, manifest, runId, em
       const t = tasks.find((x) => x.assignee === m.to && x.status !== 'running' && !(x.requeuedSeqs || new Set()).has(m.seq));
       if (!t) continue;
       requeueTask(t, `The human asked for a revision of this task:\n- ${m.from}: ${m.text}`, [m.seq]);
+    }
+    // Over the run's budget: start nothing new. Running tasks finish; the rest are skipped with the reason.
+    const spent = overBudget(root, runId);
+    if (spent) {
+      const why = `skipped: the run reached its budget ($${spent.costUsd.toFixed(2)} of $${spent.budgetUsd.toFixed(2)})`;
+      const left = tasks.filter((t) => t.status === 'waiting');
+      for (const t of left) {
+        t.status = 'skipped';
+        t.error = why;
+        try { completeTask(root, lead.name, t.busId, { result: why, failed: true }); } catch { /* ignore */ }
+      }
+      if (left.length) {
+        try { send(root, { from: 'headagent', to: '*', kind: 'status', text: `Budget reached: $${spent.costUsd.toFixed(2)} of $${spent.budgetUsd.toFixed(2)}. ${left.length} task(s) not started.`, data: { run: runId, budget: true } }); } catch { /* not fatal */ }
+        emit?.({ type: 'budget', costUsd: spent.costUsd, budgetUsd: spent.budgetUsd, skipped: left.length });
+      }
     }
     for (const t of tasks) {
       if (t.status === 'waiting' && t.dependsOn.some((d) => ['failed', 'skipped'].includes(byKey[d].status))) {
